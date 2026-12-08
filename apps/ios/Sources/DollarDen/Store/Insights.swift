@@ -319,7 +319,9 @@ public func insightsTrendKeys(sortedKeys: [String], liveKey: String) -> [String]
 /// non-opening, non-transfer rows with positive amounts, outside income
 /// categories (money IN never ages), and outside credit-card spend accounts
 /// (swiping plastic is not cash leaving; the later card PAYMENT — a
-/// transfer leg — counts, because cash really left).
+/// transfer leg — counts, because cash really left). Split parents count by
+/// their eligible (non-income) children — never the parent total, which
+/// would double-count an income share as spent.
 public func cashOutflowsForAoM(
   transactions: [BudgetTransaction],
   incomeCategoryIDs: Set<UUID>,
@@ -329,16 +331,13 @@ public func cashOutflowsForAoM(
     guard tx.isAlive, !tx.isOpeningBalance, tx.amountCents > 0 else {
       return false
     }
-    // Split children fan out like the pace curve: any income-group child
-    // disqualifies only its share — a split with ANY cash-expense share
-    // counts (conservative: the cash did leave).
+    // Split parents fan out like the pace curve: a split counts when any
+    // cash-expense share exists (conservative inclusion — the cash did
+    // leave); the aged dollars come from the children (see
+    // `outflowCashCents`), never the parent total.
     if let splits = tx.splits, !splits.isEmpty {
       guard tx.transferID == nil else { return false }
-      return splits.contains { child in
-        guard child.amountCents > 0 else { return false }
-        guard let cid = child.categoryID else { return true }
-        return !incomeCategoryIDs.contains(cid)
-      }
+      return outflowCashCents(tx, incomeCategoryIDs: incomeCategoryIDs) > 0
     }
     if let cid = tx.categoryID, incomeCategoryIDs.contains(cid) { return false }
     // Card spend excluded — unless it is a transfer leg (a payment from
@@ -349,6 +348,36 @@ public func cashOutflowsForAoM(
       return false
     }
     return true
+  }
+}
+
+/// Spendable cash dollars in one outflow row (plan 04 §2 P2): split parents
+/// contribute only their eligible (positive, non-income) children — the
+/// parent total would double-count an income share as if it were spent.
+/// Ordinary rows contribute their whole amount.
+private func outflowCashCents(
+  _ tx: BudgetTransaction, incomeCategoryIDs: Set<UUID>
+) -> Int {
+  guard let splits = tx.splits, !splits.isEmpty else { return tx.amountCents }
+  return splits.reduce(0) { sum, child in
+    guard child.amountCents > 0 else { return sum }
+    guard let cid = child.categoryID else { return sum + child.amountCents }
+    return incomeCategoryIDs.contains(cid) ? sum : sum + child.amountCents
+  }
+}
+
+/// Income dollars in one inflow row: split parents contribute only their
+/// eligible (positive, income-category) children, mirroring
+/// `outflowCashCents`. Ordinary rows contribute their whole amount.
+private func inflowCashCents(
+  _ tx: BudgetTransaction, incomeCategoryIDs: Set<UUID>
+) -> Int {
+  guard let splits = tx.splits, !splits.isEmpty else { return tx.amountCents }
+  return splits.reduce(0) { sum, child in
+    guard let cid = child.categoryID, child.amountCents > 0,
+      incomeCategoryIDs.contains(cid)
+    else { return sum }
+    return sum + child.amountCents
   }
 }
 
@@ -374,14 +403,11 @@ public func ageOfMoneyDays(
       tx.amountCents > 0, tx.date <= asOf
     else { return false }
     if let splits = tx.splits, !splits.isEmpty {
-      return splits.contains { child in
-        guard let cid = child.categoryID else { return false }
-        return child.amountCents > 0 && incomeCategoryIDs.contains(cid)
-      }
+      return inflowCashCents(tx, incomeCategoryIDs: incomeCategoryIDs) > 0
     }
     guard let cid = tx.categoryID else { return false }
     return incomeCategoryIDs.contains(cid)
-  }.map { (date: $0.date, cents: Double($0.amountCents)) }
+  }.map { (date: $0.date, cents: Double(inflowCashCents($0, incomeCategoryIDs: incomeCategoryIDs))) }
     .sorted(by: { $0.date < $1.date })
   let outflows = cashOutflowsForAoM(
     transactions: transactions, incomeCategoryIDs: incomeCategoryIDs,
@@ -397,7 +423,9 @@ public func ageOfMoneyDays(
   var agedCents = 0.0
   var weightedDays = 0.0
   for outflow in outflows.sorted(by: { $0.date < $1.date }) {
-    var need = Double(outflow.amountCents)
+    // Split parents age only their eligible children (see above) — the
+    // parent total would double-count an income share as spent.
+    var need = Double(outflowCashCents(outflow, incomeCategoryIDs: incomeCategoryIDs))
     while need > 0, head < queue.count {
       if queue[head].cents <= 0 { head += 1; continue }
       let take = min(need, queue[head].cents)

@@ -4,6 +4,10 @@ apps/ios/DollarDen.xcodeproj/xcuserdata/
 apps/ios/DollarDen.xcworkspace/xcuserdata/
 *.xcuserstate
 
+# PR screenshots are hosted attachments, never tracked files (plan 04
+# review P0-1): keep simulator captures out of the repo.
+apps/ios/Screenshots/
+
 # Slim / scratch checkouts
 .slim/
 

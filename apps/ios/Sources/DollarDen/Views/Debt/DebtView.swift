@@ -336,10 +336,10 @@ public struct DebtView: View {
   }
 
   private var creditSpendAccountIDs: Set<UUID> {
-    // No card-spend flag on accounts yet: treat off-budget accounts as
-    // credit spend (their swipes are not cash outflows; their payments,
-    // as transfer legs, still count — see `cashOutflowsForAoM`).
-    Set(store.accounts.filter { $0.offBudget && !$0.tombstone }.map(\.id))
+    // Real card marker (plan 04 review P1-2): only `creditCard`-kind accounts
+    // count as card spend. `offBudget` is NOT a card proxy — savings can be
+    // off-budget without being cards, and cards can be on-budget.
+    Set(store.accounts.filter { $0.kind == .creditCard && !$0.tombstone }.map(\.id))
   }
 
   private var ageDays: Double? {
@@ -629,6 +629,9 @@ private struct LoanFormSheet: View {
               store.deleteLoan(id: loan.id)
               dismiss()
             }
+            Text("Deletes apply to this month only — other months keep their own snapshot.")
+              .font(.caption)
+              .foregroundStyle(.secondary)
           }
         }
       }

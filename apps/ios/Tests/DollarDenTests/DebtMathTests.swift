@@ -108,6 +108,23 @@ final class DebtMathTests: XCTestCase {
     XCTAssertLessThan(extra.totalInterest, base.totalInterest)
   }
 
+  func testTailMonthFlowsToTarget() {
+    // P1-1 regression: B's $8 tail balance sits below its $10 minimum.
+    // The unneeded $2 must flow to the target — not vanish. Hand-simulated:
+    // m1 accrues $0.50 on A ($50.50), B retires ($8 applied of $10 minimum),
+    // A takes $12 ($50.50 − $12 = $38.50); m2 accrues $0.385 ($38.885) and
+    // pays $20 → $18.885; m3 accrues $0.18885 ($19.07385) and retires.
+    // Interest = 50 + 38.5 + 18.885 = 107.385 → 107; debt-free in 3.
+    // (With the `remaining -= pay` leak: A ends m1 at $40.50, retires m4
+    // with 113 interest.)
+    let a = loan(name: "A", balance: 5_000, apr: 12, minPayment: 1_000)
+    let b = loan(name: "B", balance: 800, apr: 0, minPayment: 1_000)
+    let plan = DebtMath.payoff(loans: [a, b], strategy: .avalanche, extraCents: 0)
+    XCTAssertEqual(plan.monthsToDebtFree, 3)
+    XCTAssertEqual(plan.loans.first(where: { $0.loanID == b.id })?.months, 1)
+    XCTAssertEqual(plan.loans.first(where: { $0.loanID == a.id })?.interestPaid, 107)
+  }
+
   func testPayoffDateMatchesMonths() {
     let a = loan(name: "A", balance: 120_000, apr: 0, minPayment: 10_000)
     // $1,200 @ 0% with $100/mo minimums → 12 months.
@@ -282,6 +299,31 @@ final class DebtMathTests: XCTestCase {
       ageOfMoneyDays(
         transactions: txs, incomeCategoryIDs: [incomeID],
         creditSpendAccountIDs: [], asOf: dec(15)))
+  }
+
+  func testAoMMixedSplitAgesChildAmountsOnly() {
+    // P2 pin: a split with a $600 income share + $400 spend share ages only
+    // the $400. With a $1,000 Dec-1 income and a $600 Dec-9 spend:
+    // (40_000 × 4d + 60_000 × 8d) / 100_000 = 6.4d.
+    // (Parent-total math would age $1,000 @ 4d + $0 matched = 4.0d.)
+    let (_, incomeID) = incomeCat()
+    let split = BudgetTransaction(
+      date: dec(5), payee: "Split", amountCents: 100_000, cleared: true,
+      splits: [
+        TransactionSplit(categoryID: incomeID, amountCents: 60_000),
+        TransactionSplit(amountCents: 40_000),
+      ])
+    let plain = BudgetTransaction(
+      date: dec(9), payee: "Store", amountCents: 60_000, cleared: true)
+    let age = ageOfMoneyDays(
+      transactions: [
+        BudgetTransaction(
+          date: dec(1), payee: "Employer", categoryID: incomeID,
+          amountCents: 100_000, cleared: true),
+        split, plain,
+      ], incomeCategoryIDs: [incomeID], creditSpendAccountIDs: [],
+      asOf: dec(15))
+    XCTAssertEqual(age ?? -1, 6.4, accuracy: 0.01)
   }
 
   func testBufferPercent() {
