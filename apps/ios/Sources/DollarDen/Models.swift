@@ -46,6 +46,14 @@ public struct CategoryGroup: Codable, Equatable, Identifiable {
   }
 }
 
+public enum CategoryCarryChoice: String, Codable, CaseIterable {
+  case inherit
+  case carryPositive
+  case carryNegative
+  case carryAll
+  case reset
+}
+
 public struct BudgetCategory: Codable, Equatable, Identifiable {
   public let id: UUID
   public var name: String
@@ -59,9 +67,18 @@ public struct BudgetCategory: Codable, Equatable, Identifiable {
   /// "Hidden" section instead of the main flow. Hiding warns but allows a
   /// nonzero balance; hidden rows still count in totals and stay editable.
   public var isHidden: Bool
+  /// Actual goal-template source text (plan 02 `budget_plan`): `#template`
+  /// lines live here when the category has no fund note. Derived plan cache
+  /// is computed from this, never synced separately.
+  public var goalDef: String?
+  /// Per-category rollover choice (plan 01 §5): overrides the global
+  /// `carryover` boolean in `MonthStore.previewRollover`. Tolerant decode
+  /// defaults to `inherit` (legacy behavior = carryover flag).
+  public var carryChoice: CategoryCarryChoice
   public init(
     id: UUID = UUID(), name: String, planned: Int = 0, spent: Int = 0,
-    carryover: Bool = false, isHidden: Bool = false
+    carryover: Bool = false, isHidden: Bool = false, goalDef: String? = nil,
+    carryChoice: CategoryCarryChoice = .inherit
   ) {
     self.id = id
     self.name = name
@@ -69,19 +86,23 @@ public struct BudgetCategory: Codable, Equatable, Identifiable {
     self.spent = spent
     self.carryover = carryover
     self.isHidden = isHidden
+    self.goalDef = goalDef
+    self.carryChoice = carryChoice
   }
 
   public var remaining: Int { planned - spent }
   public var isOverspent: Bool { spent > planned }
 
   private enum CodingKeys: String, CodingKey {
-    case id, name, planned, spent, carryover, isHidden
+    case id, name, planned, spent, carryover, isHidden, goalDef, carryChoice
   }
 
   /// Tolerant decoder (plan 06): pre-carryover snapshots (missing key)
   /// decode as ordinary non-rollover categories — legacy default
   /// `isFund = false` needs no migration.
   /// (plan 11): pre-hidden snapshots (missing key) decode as visible.
+  /// (plan 01/02): pre-template snapshots (missing keys) decode with no
+  /// goal text and `inherit` carry (legacy flag behavior).
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     id = try c.decode(UUID.self, forKey: .id)
@@ -90,6 +111,9 @@ public struct BudgetCategory: Codable, Equatable, Identifiable {
     spent = try c.decodeIfPresent(Int.self, forKey: .spent) ?? 0
     carryover = try c.decodeIfPresent(Bool.self, forKey: .carryover) ?? false
     isHidden = try c.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
+    goalDef = try c.decodeIfPresent(String.self, forKey: .goalDef)
+    carryChoice = (try? c.decodeIfPresent(String.self, forKey: .carryChoice))
+      .flatMap(CategoryCarryChoice.init(rawValue:)) ?? .inherit
   }
 }
 
@@ -342,6 +366,10 @@ public struct IncomeExpectation: Codable, Equatable, Identifiable {
   /// the link; schedule-driven auto-post is a follow-up — no schedule
   /// machinery exists yet, so nothing reads this today).
   public var scheduleID: UUID?
+  /// Paycheck-timeline grouping (plan 01 §3): expectations sharing a
+  /// `paycheckGroupingID` render as one check card. `nil` = own card.
+  /// Tolerant decode (pre-01 rows group solo).
+  public var paycheckGroupingID: UUID?
   /// Set aside for next month (mirrors upstream `buffered`): excluded from this
   /// month's derived income, surfaced via `heldForNextMonthTotal` for the
   /// next month's pickup (cross-month carry is plan 10's lane).
@@ -354,6 +382,7 @@ public struct IncomeExpectation: Codable, Equatable, Identifiable {
   public init(
     id: UUID = UUID(), incomeCategoryID: UUID, monthKey: String, name: String,
     expectedAmount: Int, expectedDate: Date? = nil, scheduleID: UUID? = nil,
+    paycheckGroupingID: UUID? = nil,
     heldForNextMonth: Bool = false, tombstone: Bool = false,
     updatedAt: Date = Date()
   ) {
@@ -364,12 +393,49 @@ public struct IncomeExpectation: Codable, Equatable, Identifiable {
     self.expectedAmount = expectedAmount
     self.expectedDate = expectedDate
     self.scheduleID = scheduleID
+    self.paycheckGroupingID = paycheckGroupingID
     self.heldForNextMonth = heldForNextMonth
     self.tombstone = tombstone
     self.updatedAt = updatedAt
   }
 
   public var isAlive: Bool { !tombstone }
+  public var isHeld: Bool { heldForNextMonth }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, incomeCategoryID, monthKey, name, expectedAmount, expectedDate,
+      scheduleID, paycheckGroupingID, heldForNextMonth, tombstone, updatedAt
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(UUID.self, forKey: .id)
+    incomeCategoryID = try c.decode(UUID.self, forKey: .incomeCategoryID)
+    monthKey = try c.decode(String.self, forKey: .monthKey)
+    name = try c.decode(String.self, forKey: .name)
+    expectedAmount = try c.decode(Int.self, forKey: .expectedAmount)
+    expectedDate = try c.decodeIfPresent(Date.self, forKey: .expectedDate)
+    scheduleID = try c.decodeIfPresent(UUID.self, forKey: .scheduleID)
+    paycheckGroupingID = try c.decodeIfPresent(UUID.self, forKey: .paycheckGroupingID)
+    heldForNextMonth = try c.decodeIfPresent(Bool.self, forKey: .heldForNextMonth) ?? false
+    tombstone = try c.decodeIfPresent(Bool.self, forKey: .tombstone) ?? false
+    updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(id, forKey: .id)
+    try c.encode(incomeCategoryID, forKey: .incomeCategoryID)
+    try c.encode(monthKey, forKey: .monthKey)
+    try c.encode(name, forKey: .name)
+    try c.encode(expectedAmount, forKey: .expectedAmount)
+    try c.encodeIfPresent(expectedDate, forKey: .expectedDate)
+    try c.encodeIfPresent(scheduleID, forKey: .scheduleID)
+    try c.encodeIfPresent(paycheckGroupingID, forKey: .paycheckGroupingID)
+    try c.encode(heldForNextMonth, forKey: .heldForNextMonth)
+    try c.encode(tombstone, forKey: .tombstone)
+    try c.encode(updatedAt, forKey: .updatedAt)
+  }
 }
 
 public struct Payee: Codable, Equatable, Identifiable {
@@ -560,8 +626,85 @@ public struct Account: Codable, Equatable, Identifiable {
   }
 }
 
-/// Fund attributes on a budget item (plan 06 Part A): savings with a target
-/// and rollover. One row per category (`id` = `BudgetCategory.id`, 1:1);
+/// Target cadence for a fund's monthly need (plan 01 §1): how the need
+/// replenishes. Tolerant decode: unknown/missing → nil (legacy soft target).
+public enum TargetCadence: Codable, Equatable {
+  case weekly
+  case monthly
+  case yearly
+  case custom(days: Int)
+
+  private enum Kind: String, Codable { case weekly, monthly, yearly, custom }
+
+  public init(from decoder: Decoder) throws {
+    if let single = try? decoder.singleValueContainer().decode(String.self) {
+      switch single {
+      case "weekly": self = .weekly
+      case "yearly": self = .yearly
+      default: self = .monthly
+      }
+      return
+    }
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    // Unknown kind strings fall back to monthly (never fail the load).
+    let kind: Kind
+    if let raw = try c.decodeIfPresent(String.self, forKey: .kind) {
+      kind = Kind(rawValue: raw) ?? .monthly
+    } else {
+      kind = .monthly
+    }
+    switch kind {
+    case .weekly: self = .weekly
+    case .monthly: self = .monthly
+    case .yearly: self = .yearly
+    case .custom:
+      self = .custom(days: max(1, try c.decodeIfPresent(Int.self, forKey: .days) ?? 30))
+    }
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    switch self {
+    case .weekly: try c.encode(Kind.weekly, forKey: .kind)
+    case .monthly: try c.encode(Kind.monthly, forKey: .kind)
+    case .yearly: try c.encode(Kind.yearly, forKey: .kind)
+    case .custom(let days):
+      try c.encode(Kind.custom, forKey: .kind)
+      try c.encode(days, forKey: .days)
+    }
+  }
+
+  private enum CodingKeys: String, CodingKey { case kind, days }
+}
+
+/// Target behavior (plan 01 §1): refill-up-to vs set-aside stack vs dated goal.
+public enum TargetBehavior: String, Codable, Equatable {
+  case refillUpTo
+  case setAsideAnother
+  case byDate
+}
+
+/// One fund's computed monthly need (plan 01 §1): pure output of
+/// `EnvelopeMath.targetNeed`. `funded` = already assigned this month,
+/// `needThisMonth` = fresh money required, `behind` = max(0, need - funded).
+public struct TargetNeed: Equatable {
+  public var needThisMonth: Int
+  public var funded: Int
+  public var behind: Int
+  public var dueLabel: String
+  public var priority: Int
+
+  public init(needThisMonth: Int, funded: Int, behind: Int, dueLabel: String, priority: Int) {
+    self.needThisMonth = needThisMonth
+    self.funded = funded
+    self.behind = behind
+    self.dueLabel = dueLabel
+    self.priority = priority
+  }
+}
+/// Fund attributes on a budget item (plan 06 Part A + plan 01 targets):
+/// savings with a target and rollover. One row per category
+/// (`id` = `BudgetCategory.id`, 1:1);
 /// absence means ordinary envelope (`isFund = false`).
 ///
 /// `Current Balance` is derived (category leftover incl. rollover), never
@@ -581,13 +724,29 @@ public struct FundState: Codable, Equatable, Identifiable {
   public var targetAmount: Int?
   public var dueDate: Date?
   public var isFavorite: Bool
+  /// Target cadence/behavior (plan 01 §1, all optional, tolerant decode).
+  /// `nil` = legacy soft target (monthly progress display only).
+  public var cadence: TargetCadence?
+  public var behavior: TargetBehavior?
+  /// Dated-goal deadline for `byDate` behavior (mirrors `dueDate`; kept
+  /// separate so legacy `dueDate` display never changes meaning).
+  public var targetDate: Date?
+  /// Weekly need override (cents/week) for `weekly` cadence display.
+  public var weeklyAmount: Int?
+  /// Raw `#template` source lines for this fund (plan 02 §1). The compiled
+  /// plan cache derives from this + `BudgetCategory.goalDef`, never synced
+  /// separately.
+  public var noteTemplate: String?
   public var tombstone: Bool
   /// LWW clock. Bumped on every local mutation.
   public var updatedAt: Date
 
   public init(
     id: UUID, isFund: Bool = false, targetAmount: Int? = nil,
-    dueDate: Date? = nil, isFavorite: Bool = false, tombstone: Bool = false,
+    dueDate: Date? = nil, isFavorite: Bool = false,
+    cadence: TargetCadence? = nil, behavior: TargetBehavior? = nil,
+    targetDate: Date? = nil, weeklyAmount: Int? = nil,
+    noteTemplate: String? = nil, tombstone: Bool = false,
     updatedAt: Date = Date()
   ) {
     self.id = id
@@ -595,8 +754,54 @@ public struct FundState: Codable, Equatable, Identifiable {
     self.targetAmount = targetAmount
     self.dueDate = dueDate
     self.isFavorite = isFavorite
+    self.cadence = cadence
+    self.behavior = behavior
+    self.targetDate = targetDate
+    self.weeklyAmount = weeklyAmount
+    self.noteTemplate = noteTemplate
     self.tombstone = tombstone
     self.updatedAt = updatedAt
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, isFund, targetAmount, dueDate, isFavorite, cadence, behavior,
+      targetDate, weeklyAmount, noteTemplate, tombstone, updatedAt
+  }
+
+  /// Tolerant decoder: pre-01 snapshots (missing target keys) decode as
+  /// legacy soft targets; unknown cadence strings fall back to monthly via
+  /// `TargetCadence`'s own tolerance.
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(UUID.self, forKey: .id)
+    isFund = try c.decodeIfPresent(Bool.self, forKey: .isFund) ?? false
+    targetAmount = try c.decodeIfPresent(Int.self, forKey: .targetAmount)
+    dueDate = try c.decodeIfPresent(Date.self, forKey: .dueDate)
+    isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+    cadence = try c.decodeIfPresent(TargetCadence.self, forKey: .cadence)
+    behavior = (try? c.decodeIfPresent(String.self, forKey: .behavior))
+      .flatMap(TargetBehavior.init(rawValue:))
+    targetDate = try c.decodeIfPresent(Date.self, forKey: .targetDate)
+    weeklyAmount = try c.decodeIfPresent(Int.self, forKey: .weeklyAmount)
+    noteTemplate = try c.decodeIfPresent(String.self, forKey: .noteTemplate)
+    tombstone = try c.decodeIfPresent(Bool.self, forKey: .tombstone) ?? false
+    updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(id, forKey: .id)
+    try c.encode(isFund, forKey: .isFund)
+    try c.encodeIfPresent(targetAmount, forKey: .targetAmount)
+    try c.encodeIfPresent(dueDate, forKey: .dueDate)
+    try c.encode(isFavorite, forKey: .isFavorite)
+    try c.encodeIfPresent(cadence, forKey: .cadence)
+    try c.encodeIfPresent(behavior, forKey: .behavior)
+    try c.encodeIfPresent(targetDate, forKey: .targetDate)
+    try c.encodeIfPresent(weeklyAmount, forKey: .weeklyAmount)
+    try c.encodeIfPresent(noteTemplate, forKey: .noteTemplate)
+    try c.encode(tombstone, forKey: .tombstone)
+    try c.encode(updatedAt, forKey: .updatedAt)
   }
 
   /// Counts for the balancer/worklist: flagged and not deleted.
@@ -625,6 +830,244 @@ public struct FundAssignment: Codable, Equatable, Identifiable {
   }
 
   public var isAlive: Bool { !tombstone }
+}
+
+/// Recurring schedule (plan 02 §3): materialize-on-open generator.
+/// Month-scoped `recur-schedule` envelopes, LWW on `updatedAt`, tombstone
+/// in-row. Deterministic ids for synthesized clones (rollover/schedule links).
+public enum ScheduleFrequency: String, Codable, Equatable {
+  case daily, weekly, biweekly, monthly, yearly
+}
+
+public enum ScheduleEndMode: String, Codable, Equatable {
+  case never, afterCount, onDate
+}
+
+public struct RecurSchedule: Codable, Equatable, Identifiable {
+  public let id: UUID
+  public var name: String
+  public var ruleID: UUID?
+  public var frequency: ScheduleFrequency
+  /// Every N periods (≥1).
+  public var interval: Int
+  public var skipWeekend: Bool
+  public var start: Date
+  public var endMode: ScheduleEndMode
+  public var endCount: Int?
+  public var endDate: Date?
+  /// Fixed amount per occurrence (cents). Variable schedules store nil.
+  public var amountCents: Int?
+  public var categoryID: UUID?
+  /// Auto-post vs rail-only (`upcoming/due/missed`).
+  public var postsTransaction: Bool
+  public var nextDate: Date?
+  public var tombstone: Bool
+  public var updatedAt: Date
+
+  public init(
+    id: UUID = UUID(), name: String, ruleID: UUID? = nil,
+    frequency: ScheduleFrequency = .monthly, interval: Int = 1,
+    skipWeekend: Bool = false, start: Date = Date(),
+    endMode: ScheduleEndMode = .never, endCount: Int? = nil,
+    endDate: Date? = nil, amountCents: Int? = nil,
+    categoryID: UUID? = nil, postsTransaction: Bool = false,
+    nextDate: Date? = nil, tombstone: Bool = false, updatedAt: Date = Date()
+  ) {
+    self.id = id
+    self.name = name
+    self.ruleID = ruleID
+    self.frequency = frequency
+    self.interval = max(1, interval)
+    self.skipWeekend = skipWeekend
+    self.start = start
+    self.endMode = endMode
+    self.endCount = endCount
+    self.endDate = endDate
+    self.amountCents = amountCents
+    self.categoryID = categoryID
+    self.postsTransaction = postsTransaction
+    self.nextDate = nextDate ?? start
+    self.tombstone = tombstone
+    self.updatedAt = updatedAt
+  }
+
+  public var isAlive: Bool { !tombstone }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, name, ruleID, frequency, interval, skipWeekend, start, endMode,
+      endCount, endDate, amountCents, categoryID, postsTransaction, nextDate,
+      tombstone, updatedAt
+  }
+
+  /// Tolerant decoder: pre-02 rows (missing schedule keys) still decode —
+  /// unknown frequency/end strings fall back to monthly/never.
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(UUID.self, forKey: .id)
+    name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+    ruleID = try c.decodeIfPresent(UUID.self, forKey: .ruleID)
+    // Unknown enum strings fall back (never fail the load).
+    frequency = (try? c.decodeIfPresent(String.self, forKey: .frequency))
+      .flatMap(ScheduleFrequency.init(rawValue:)) ?? .monthly
+    interval = max(1, try c.decodeIfPresent(Int.self, forKey: .interval) ?? 1)
+    skipWeekend = try c.decodeIfPresent(Bool.self, forKey: .skipWeekend) ?? false
+    start = try c.decodeIfPresent(Date.self, forKey: .start) ?? Date()
+    endMode = (try? c.decodeIfPresent(String.self, forKey: .endMode))
+      .flatMap(ScheduleEndMode.init(rawValue:)) ?? .never
+    endCount = try c.decodeIfPresent(Int.self, forKey: .endCount)
+    endDate = try c.decodeIfPresent(Date.self, forKey: .endDate)
+    amountCents = try c.decodeIfPresent(Int.self, forKey: .amountCents)
+    categoryID = try c.decodeIfPresent(UUID.self, forKey: .categoryID)
+    postsTransaction = try c.decodeIfPresent(Bool.self, forKey: .postsTransaction) ?? false
+    nextDate = try c.decodeIfPresent(Date.self, forKey: .nextDate) ?? start
+    tombstone = try c.decodeIfPresent(Bool.self, forKey: .tombstone) ?? false
+    updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
+  }
+}
+
+/// Rule engine rows (plan 02 §2): 3-stage (`pre/default/post`) automation.
+/// Month-scoped `rule` envelopes, LWW on `updatedAt`, tombstone in-row.
+/// Reuses `PayeeAlias`-style deterministic ids for synthesized rows.
+public enum RuleStage: String, Codable, Equatable { case pre, `default`, post }
+
+public enum RuleConditionOp: String, Codable, Equatable {
+  case is_, isNot, contains, notOneOf, matches, between, gt, gte, lt, lte, hasTags
+}
+
+public struct RuleCondition: Codable, Equatable {
+  public var field: String
+  public var op: RuleConditionOp
+  public var value: String
+
+  public init(field: String, op: RuleConditionOp, value: String) {
+    self.field = field
+    self.op = op
+    self.value = value
+  }
+
+  private enum CodingKeys: String, CodingKey { case field, op, value }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    field = try c.decodeIfPresent(String.self, forKey: .field) ?? "payee"
+    // `is` is a keyword: wire form is "is"; legacy "is_" also accepted.
+    if let raw = try? c.decode(String.self, forKey: .op) {
+      op = RuleConditionOp(rawValue: raw) ?? (raw == "is" ? .is_ : .contains)
+    } else {
+      op = .contains
+    }
+    value = try c.decodeIfPresent(String.self, forKey: .value) ?? ""
+  }
+}
+
+public struct RuleAction: Codable, Equatable {
+  public var kind: String
+  public var value: String
+
+  public init(kind: String, value: String) {
+    self.kind = kind
+    self.value = value
+  }
+}
+
+public struct Rule: Codable, Equatable, Identifiable {
+  public let id: UUID
+  public var name: String
+  public var stage: RuleStage
+  /// "all" (AND) or "any" (OR).
+  public var conditionsOp: String
+  public var conditions: [RuleCondition]
+  public var actions: [RuleAction]
+  public var tombstone: Bool
+  public var updatedAt: Date
+
+  public init(
+    id: UUID = UUID(), name: String = "", stage: RuleStage = .default,
+    conditionsOp: String = "all", conditions: [RuleCondition] = [],
+    actions: [RuleAction] = [], tombstone: Bool = false,
+    updatedAt: Date = Date()
+  ) {
+    self.id = id
+    self.name = name
+    self.stage = stage
+    self.conditionsOp = conditionsOp
+    self.conditions = conditions
+    self.actions = actions
+    self.tombstone = tombstone
+    self.updatedAt = updatedAt
+  }
+
+  public var isAlive: Bool { !tombstone }
+
+  /// Specificity rank (plan 02 §2): `is` beats `contains` — lower rank runs
+  /// first, higher (more specific) wins ties. Pure for testing.
+  public var specificity: Int {
+    conditions.reduce(0) { acc, cond in
+      acc + (cond.op == .is_ ? 10 : cond.op == .matches ? 8 : cond.op == .contains ? 1 : 4)
+    } + (conditionsOp == "all" ? conditions.count : 0)
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, name, stage, conditionsOp, conditions, actions, tombstone, updatedAt
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(UUID.self, forKey: .id)
+    name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+    stage = (try? c.decodeIfPresent(String.self, forKey: .stage))
+      .flatMap(RuleStage.init(rawValue:)) ?? .default
+    conditionsOp = try c.decodeIfPresent(String.self, forKey: .conditionsOp) ?? "all"
+    conditions = try c.decodeIfPresent([RuleCondition].self, forKey: .conditions) ?? []
+    actions = try c.decodeIfPresent([RuleAction].self, forKey: .actions) ?? []
+    tombstone = try c.decodeIfPresent(Bool.self, forKey: .tombstone) ?? false
+    updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
+  }
+}
+
+/// Loan / debt row (plan 04 Reflect + ED Roadmap): month-scoped `loan`
+/// envelopes, LWW on `updatedAt`, tombstone in-row. Blind pipeline only —
+/// all payoff math is client-side (`Insights` selectors).
+public struct Loan: Codable, Equatable, Identifiable {
+  public let id: UUID
+  public var name: String
+  public var balanceCents: Int
+  public var paymentCents: Int
+  /// Annual percent (e.g. 6.5 = 6.5%). Nil = interest-free.
+  public var aprPercent: Double?
+  public var tombstone: Bool
+  public var updatedAt: Date
+
+  public init(
+    id: UUID = UUID(), name: String, balanceCents: Int,
+    paymentCents: Int = 0, aprPercent: Double? = nil,
+    tombstone: Bool = false, updatedAt: Date = Date()
+  ) {
+    self.id = id
+    self.name = name
+    self.balanceCents = balanceCents
+    self.paymentCents = paymentCents
+    self.aprPercent = aprPercent
+    self.tombstone = tombstone
+    self.updatedAt = updatedAt
+  }
+
+  public var isAlive: Bool { !tombstone }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, name, balanceCents, paymentCents, aprPercent, tombstone, updatedAt
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(UUID.self, forKey: .id)
+    name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+    balanceCents = try c.decodeIfPresent(Int.self, forKey: .balanceCents) ?? 0
+    paymentCents = try c.decodeIfPresent(Int.self, forKey: .paymentCents) ?? 0
+    aprPercent = try c.decodeIfPresent(Double.self, forKey: .aprPercent)
+    tombstone = try c.decodeIfPresent(Bool.self, forKey: .tombstone) ?? false
+    updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
+  }
 }
 
 /// Deterministic entity ids for synthesized rows (plan 03 §3).
@@ -715,6 +1158,113 @@ public enum EnvelopeMath {
     // Income groups excluded (plan 05): over-receiving is good news (shown
     // as negative remaining on the paycheck row), never a cover warning.
     month.groups.filter { !$0.isIncomeGroup }.flatMap(\.categories).filter(\.isOverspent)
+  }
+
+  // MARK: - Plan 01: targets + waterfall (pure, unit-testable, no I/O)
+
+  /// Compute one fund's monthly need from its target fields.
+  /// - `refillUpTo`: max(0, target - carryIn - fundedThisMonth)
+  /// - `setAsideAnother`: target regardless of balance
+  /// - `byDate`: ceil((total - savedSoFar) / monthsLeft), min 0
+  /// - `weekly`: amount × weeksLeftInMonth
+  /// Legacy (no behavior/target): need 0 (soft progress only).
+  public static func targetNeed(
+    state: FundState, category: BudgetCategory?,
+    carryIn: Int = 0, fundedThisMonth: Int = 0, savedSoFar: Int = 0,
+    monthsLeft: Int = 1, weeksLeftInMonth: Int = 4,
+    now: Date = Date(), calendar: Calendar = .current
+  ) -> TargetNeed {
+    let funded = fundedThisMonth
+    let target = state.targetAmount ?? 0
+    let priority = state.isFavorite ? 0 : 1
+    guard let behavior = state.behavior, target > 0 || behavior == .setAsideAnother else {
+      return TargetNeed(
+        needThisMonth: 0, funded: funded, behind: 0,
+        dueLabel: state.dueDate.map { dueLabel(for: $0, now: now) } ?? "",
+        priority: priority)
+    }
+    switch behavior {
+    case .refillUpTo:
+      let need = max(0, target - carryIn - funded)
+      return TargetNeed(
+        needThisMonth: need, funded: funded, behind: max(0, need - funded),
+        dueLabel: "refill up to \(target)", priority: priority)
+    case .setAsideAnother:
+      let need = max(0, target)
+      return TargetNeed(
+        needThisMonth: need, funded: funded, behind: max(0, need - funded),
+        dueLabel: "set aside \(target)", priority: priority)
+    case .byDate:
+      let due = state.targetDate ?? state.dueDate ?? now
+      let need = monthsLeft > 0 ? max(0, (target - savedSoFar + monthsLeft - 1) / monthsLeft) : max(0, target - savedSoFar)
+      return TargetNeed(
+        needThisMonth: need, funded: funded, behind: max(0, need - funded),
+        dueLabel: dueLabel(for: due, now: now), priority: 0)
+    }
+  }
+
+  /// Weekly-cadence helper (plan 01 §1): amount × weeksLeftInMonth.
+  public static func weeklyNeed(weeklyAmount: Int, weeksLeftInMonth: Int) -> Int {
+    max(0, weeklyAmount) * max(0, weeksLeftInMonth)
+  }
+
+  private static func dueLabel(for date: Date, now: Date) -> String {
+    let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: now), to: Calendar.current.startOfDay(for: date)).day ?? 0
+    if days < 0 { return "overdue" }
+    if days == 0 { return "due today" }
+    if days == 1 { return "due tomorrow" }
+    if days < 7 { return "in \(days)d" }
+    return "in \(days / 7)w"
+  }
+
+  /// One waterfall line: the store builds these from funds + history.
+  public struct WaterfallLine: Equatable {
+    public var categoryID: UUID
+    public var need: Int
+    public var priority: Int
+    /// Due-this-week / scheduled bills sort ahead within a priority.
+    public var dueSoon: Bool
+    public var lastAssigned: Int
+    public var avgSpent: Int
+
+    public init(categoryID: UUID, need: Int, priority: Int = 1, dueSoon: Bool = false, lastAssigned: Int = 0, avgSpent: Int = 0) {
+      self.categoryID = categoryID
+      self.need = need
+      self.priority = priority
+      self.dueSoon = dueSoon
+      self.lastAssigned = lastAssigned
+      self.avgSpent = avgSpent
+    }
+  }
+
+  public struct WaterfallOutcome: Equatable {
+    public var assignments: [UUID: Int]
+    public var unfunded: [UUID]
+    public var leftover: Int
+    public var appliedOrder: [UUID]
+  }
+
+  /// One-tap auto-assign preview (plan 01 §2): never overdraws — every line
+  /// gets at most min(need, remaining). Order: priority asc, dueSoon first,
+  /// larger need first (stable by id for determinism). Pure.
+  public static func waterfall(toAssign: Int, lines: [WaterfallLine]) -> WaterfallOutcome {
+    var remaining = max(0, toAssign)
+    var assignments: [UUID: Int] = [:]
+    var order: [UUID] = []
+    let sorted = lines.sorted {
+      if $0.priority != $1.priority { return $0.priority < $1.priority }
+      if $0.dueSoon != $1.dueSoon { return $0.dueSoon && !$1.dueSoon }
+      if $0.need != $1.need { return $0.need > $1.need }
+      return $0.categoryID.uuidString < $1.categoryID.uuidString
+    }
+    for line in sorted {
+      let grant = min(max(0, line.need), remaining)
+      assignments[line.categoryID] = grant
+      order.append(line.categoryID)
+      remaining -= grant
+    }
+    let unfunded = sorted.filter { (assignments[$0.categoryID] ?? 0) < max(0, $0.need) }.map(\.categoryID)
+    return WaterfallOutcome(assignments: assignments, unfunded: unfunded, leftover: remaining, appliedOrder: order)
   }
 }
 

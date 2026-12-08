@@ -344,3 +344,105 @@ public func trendPoints(
   }
   .sorted(by: { $0.monthKey < $1.monthKey })
 }
+
+// MARK: - Plan 01/02/04 forecasting: burn-rate, variance, age-of-money
+//
+// All pure selectors (no I/O, no envelopes). Forecast derives from the same
+// spend totals as the Budget summary (parity-tested); variance compares
+// planned vs actual per category; age-of-money is the mean days from income
+// receipt to spend.
+
+/// Burn-rate forecast (plan 01 §3 + plan 04): current daily burn, projected
+/// month-end spend, and days left. Pure.
+public struct BurnRateForecast: Equatable {
+  public var dailyBurn: Double
+  public var projectedSpend: Int
+  public var daysElapsed: Int
+  public var daysInMonth: Int
+  public var onTrack: Bool
+
+  public init(dailyBurn: Double, projectedSpend: Int, daysElapsed: Int, daysInMonth: Int, onTrack: Bool) {
+    self.dailyBurn = dailyBurn
+    self.projectedSpend = projectedSpend
+    self.daysElapsed = daysElapsed
+    self.daysInMonth = daysInMonth
+    self.onTrack = onTrack
+  }
+}
+
+public func burnRateForecast(
+  month: BudgetMonth, transactions: [BudgetTransaction],
+  expungedUnassignedCents: Int = 0, now: Date = Date(),
+  calendar: Calendar = .current
+) -> BurnRateForecast? {
+  let parts = month.monthKey.split(separator: "-").compactMap { Int($0) }
+  guard parts.count == 2,
+    let start = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: 1)),
+    let range = calendar.range(of: .day, in: .month, for: start)
+  else { return nil }
+  let daysInMonth = range.count
+  let elapsed = max(1, min(daysInMonth, calendar.component(.day, from: now)))
+  let spent = EnvelopeMath.totalSpentIncludingUnassigned(month, transactions: transactions)
+    + expungedUnassignedCents
+  let daily = Double(spent) / Double(elapsed)
+  let projected = Int((daily * Double(daysInMonth)).rounded())
+  let planned = EnvelopeMath.totalPlanned(month)
+  return BurnRateForecast(
+    dailyBurn: daily, projectedSpend: projected,
+    daysElapsed: elapsed, daysInMonth: daysInMonth,
+    onTrack: projected <= planned)
+}
+
+/// Per-category planned-vs-actual variance (plan 02 reporting): positive =
+/// under plan (left), negative = over. Pure; income groups excluded (same
+/// rule as the Budget list).
+public struct CategoryVariance: Equatable {
+  public var id: UUID
+  public var name: String
+  public var planned: Int
+  public var spent: Int
+  public var variance: Int
+}
+
+public func categoryVariances(month: BudgetMonth) -> [CategoryVariance] {
+  month.groups.filter { !$0.isIncomeGroup }.flatMap(\.categories)
+    .map {
+      CategoryVariance(
+        id: $0.id, name: $0.name, planned: $0.planned, spent: $0.spent,
+        variance: $0.planned - $0.spent)
+    }
+    .sorted(by: { $0.variance < $1.variance })
+}
+
+/// Age of money in days (plan 04): mean age of spent dollars = average days
+/// between each income receipt and the spend date, weighted by spend.
+/// Simplified pure selector: pairs spends (oldest-first) against incomes
+/// (oldest-first); unpaired spend ages from the month start. Returns nil
+/// when nothing was spent.
+public func ageOfMoneyDays(
+  incomes: [(date: Date, amount: Int)],
+  spends: [(date: Date, amount: Int)],
+  monthStart: Date, calendar: Calendar = .current
+) -> Double? {
+  let totalSpend = spends.reduce(0) { $0 + $1.amount }
+  guard totalSpend > 0 else { return nil }
+  var pool = incomes.sorted(by: { $0.date < $1.date }).map { (date: $0.date, left: $0.amount) }
+  var weightedDays = 0.0
+  for spend in spends.sorted(by: { $0.date < $1.date }) {
+    var need = spend.amount
+    while need > 0 {
+      if let i = pool.firstIndex(where: { $0.left > 0 }), pool[i].date <= spend.date {
+        let take = min(need, pool[i].left)
+        let days = max(0, calendar.dateComponents([.day], from: pool[i].date, to: spend.date).day ?? 0)
+        weightedDays += Double(take) * Double(days)
+        pool[i].left -= take
+        need -= take
+      } else {
+        let days = max(0, calendar.dateComponents([.day], from: monthStart, to: spend.date).day ?? 0)
+        weightedDays += Double(need) * Double(days)
+        need = 0
+      }
+    }
+  }
+  return weightedDays / Double(totalSpend)
+}

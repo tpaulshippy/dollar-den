@@ -81,6 +81,9 @@ public final class BudgetStore: ObservableObject {
     self.expectations = []
     self.fundStates = []
     self.fundAssignments = []
+    self.rules = []
+    self.schedules = []
+    self.loans = []
     // Views observe the store, not the outbox: forward its publisher so
     // outbox-only changes (sync drain) still drive view updates.
     outboxCancellable = outbox.objectWillChange.sink { [weak self] _ in
@@ -1878,6 +1881,13 @@ public final class BudgetStore: ObservableObject {
       guard let self else { return 0 }
       return try self.applyAccountBatch(items)
     }
+    // NOTE (plan 02): rule/schedule/loan are MONTH-scoped — deliberately
+    // UNREGISTERED. Unregistered month-scoped entities route through the
+    // engine's built-in per-store batch (`applyRemoteBatch`, monthKey-matched
+    // + closed-gateway enforced + off-month deferred). A registered applier
+    // would last-registration-win across cached months and apply one
+    // month's rows to another store. `applyRuleBatch`/`applyScheduleBatch`/
+    // coordinator fan-out if ever needed).
   }
 
   // MARK: - Manual accounts (plan 04)
@@ -2774,6 +2784,407 @@ public final class BudgetStore: ObservableObject {
     return true
   }
 
+  /// Month-scoped `rule` rows (plan 02 §2): 3-stage automation.
+  /// LWW on `updatedAt`, tombstone in-row. Synced via blind `rule`
+  /// envelopes; the engine fires them on import/manual add.
+  @Published public private(set) var rules: [Rule] = []
+  /// Month-scoped `recur-schedule` rows (plan 02 §3): recurring generators.
+  /// LWW on `updatedAt`, tombstone in-row. Materialized on open.
+  @Published public private(set) var schedules: [RecurSchedule] = []
+  /// Month-scoped `loan` rows (plan 04 debt): payoff math is client-side.
+  /// LWW on `updatedAt`, tombstone in-row.
+  @Published public private(set) var loans: [Loan] = []
+
+  // MARK: - Plan 01/02 core: targets, waterfall, templates, rules, schedules, loans
+
+  /// D1 chunk cap for batched month writes (plan 05): template applies,
+  /// waterfall commits, and rule/schedule batches enqueue in ≤100-envelope
+  /// batches so one PUT never exceeds the relay's upsert chunk.
+  public static let syncChunkSize = 100
+
+  public var liveRules: [Rule] { rules.filter(\.isAlive) }
+  public var liveSchedules: [RecurSchedule] { schedules.filter(\.isAlive) }
+  public var liveLoans: [Loan] { loans.filter(\.isAlive) }
+
+  /// Set a fund's target cadence/behavior (plan 01 §1). Unknown categories
+  /// are a no-op; clearing (all nil) keeps the soft legacy target. Bumps LWW
+  /// and enqueues one `.fund` envelope.
+  public func setFundTarget(
+    categoryID: UUID, cadence: TargetCadence? = nil,
+    behavior: TargetBehavior? = nil, targetAmount: Int? = nil,
+    targetDate: Date? = nil, weeklyAmount: Int? = nil,
+    noteTemplate: String? = nil
+  ) {
+    guard !isClosed else { return }
+    guard findCategory(id: categoryID) != nil else { return }
+    if let targetAmount, targetAmount < 0 { return }
+    if let weeklyAmount, weeklyAmount < 0 { return }
+    let clock = Date()
+    if let idx = fundStates.firstIndex(where: { $0.id == categoryID }) {
+      fundStates[idx].cadence = cadence
+      fundStates[idx].behavior = behavior
+      if let targetAmount { fundStates[idx].targetAmount = targetAmount }
+      if let targetDate { fundStates[idx].targetDate = targetDate }
+      fundStates[idx].weeklyAmount = weeklyAmount
+      fundStates[idx].noteTemplate = noteTemplate
+      fundStates[idx].isFund = true
+      fundStates[idx].tombstone = false
+      fundStates[idx].updatedAt = max(clock, fundStates[idx].updatedAt.addingTimeInterval(0.001))
+    } else {
+      fundStates.append(FundState(
+        id: categoryID, isFund: true, targetAmount: targetAmount,
+        cadence: cadence, behavior: behavior, targetDate: targetDate,
+        weeklyAmount: weeklyAmount, noteTemplate: noteTemplate, updatedAt: clock))
+    }
+    mutateCategory(id: categoryID) { $0.carryover = true }
+    outbox.append(.fund(fundStates.first(where: { $0.id == categoryID })!), monthKey: month.monthKey)
+    persistSnapshot()
+  }
+
+  /// Cover-all-from-leftovers (plan 01 §5): fixes every overspent category
+  /// from the largest-remaining donors first. Pure-computed moves, one
+  /// outbox batch (chunked at `syncChunkSize`), one snapshot write.
+  /// Returns how many overspent categories were fully covered.
+  @discardableResult
+  public func coverAllOverspending() -> Int {
+    guard !isClosed else { return 0 }
+    var fixed = 0
+    var writes: [(change: OutboxChange, monthKey: String)] = []
+    // Donors: expense categories with positive remaining, largest first.
+    // Overspent targets: largest overspend first.
+    let overspent = month.groups.filter { !$0.isIncomeGroup }
+      .flatMap(\.categories).filter(\.isOverspent)
+      .sorted { ($0.spent - $0.planned) > ($1.spent - $1.planned) }
+    for target in overspent {
+      var need = target.spent - (findCategory(id: target.id)?.planned ?? target.planned)
+      guard need > 0 else { continue }
+      let donors = month.groups.filter { !$0.isIncomeGroup }.flatMap(\.categories)
+        .filter { $0.id != target.id && $0.remaining > 0 }
+        .sorted { $0.remaining > $1.remaining }
+      for donor in donors {
+        guard need > 0 else { break }
+        let give = min(donor.remaining, need)
+        guard give > 0 else { continue }
+        mutateCategory(id: donor.id) { $0.planned -= give }
+        mutateCategory(id: target.id) { $0.planned += give }
+        writes.append((.cover(from: donor.id, to: target.id, cents: give), month.monthKey))
+        need -= give
+      }
+      if need <= 0 { fixed += 1 }
+    }
+    guard !writes.isEmpty else { return fixed }
+    structureVersion = max(Date(), structureVersion.addingTimeInterval(0.001))
+    for chunk in writes.chunked(into: Self.syncChunkSize) {
+      outbox.append(contentsOf: chunk)
+    }
+    persistSnapshot()
+    return fixed
+  }
+
+  /// Waterfall preview (plan 01 §2): pure diff over current planned amounts —
+  /// never overdraws `toAssign`. The UI renders this before commit.
+  public func previewWaterfall(
+    toAssign: Int, lines: [EnvelopeMath.WaterfallLine]
+  ) -> EnvelopeMath.WaterfallOutcome {
+    EnvelopeMath.waterfall(toAssign: toAssign, lines: lines)
+  }
+
+  /// Waterfall commit: applies one preview's assignments as planned-amount
+  /// bumps in priority order, chunked at `syncChunkSize`. Closed months
+  /// refuse. Returns total assigned.
+  @discardableResult
+  public func applyWaterfall(_ outcome: EnvelopeMath.WaterfallOutcome) -> Int {
+    guard !isClosed else { return 0 }
+    var writes: [(change: OutboxChange, monthKey: String)] = []
+    var total = 0
+    for id in outcome.appliedOrder {
+      let grant = outcome.assignments[id] ?? 0
+      guard grant > 0, findCategory(id: id) != nil else { continue }
+      mutateCategory(id: id) { $0.planned += grant }
+      writes.append((.plan(categoryID: id, cents: findCategory(id: id)?.planned ?? 0), month.monthKey))
+      total += grant
+    }
+    guard !writes.isEmpty else { return 0 }
+    structureVersion = max(Date(), structureVersion.addingTimeInterval(0.001))
+    for chunk in writes.chunked(into: Self.syncChunkSize) {
+      outbox.append(contentsOf: chunk)
+    }
+    persistSnapshot()
+    return total
+  }
+
+  /// Template apply batch (plan 02 §1): compiles `#template` directives per
+  /// category into planned amounts. `overwrite=false` ("Apply only 0s")
+  /// touches only categories with `planned == 0`; `overwrite=true` sets all.
+  /// Fixed/upTo/percent/average kinds compute here; schedule/copy/remainder
+  /// kinds resolve via the caller's context (incomeTotal/history). One batch
+  /// per `syncChunkSize`, one snapshot write. Returns categories written.
+  @discardableResult
+  public func applyTemplates(
+    _ directivesByCategory: [UUID: [TemplateDirective]],
+    incomeTotal: Int = 0, historyAverage: [UUID: Int] = [:],
+    overwrite: Bool = false
+  ) -> Int {
+    guard !isClosed else { return 0 }
+    var writes: [(change: OutboxChange, monthKey: String)] = []
+    var touched = 0
+    let ordered = directivesByCategory.keys.sorted(by: { $0.uuidString < $1.uuidString })
+    for id in ordered {
+      guard findCategory(id: id) != nil else { continue }
+      guard let current = findCategory(id: id) else { continue }
+      if !overwrite, current.planned != 0 { continue }
+      guard let amount = Self.compiledTemplateAmount(
+        directivesByCategory[id] ?? [], incomeTotal: incomeTotal,
+        historyAverage: historyAverage[id] ?? 0, currentPlanned: current.planned)
+      else { continue }
+      mutateCategory(id: id) { $0.planned = amount }
+      writes.append((.plan(categoryID: id, cents: amount), month.monthKey))
+      touched += 1
+    }
+    guard !writes.isEmpty else { return touched }
+    structureVersion = max(Date(), structureVersion.addingTimeInterval(0.001))
+    for chunk in writes.chunked(into: Self.syncChunkSize) {
+      outbox.append(contentsOf: chunk)
+    }
+    persistSnapshot()
+    return touched
+  }
+
+  /// Compile one category's directive list to a planned amount (pure):
+  /// additive across lines in priority order; `remainder` caps to the pool
+  /// via the caller's leftover (here: capped to cap when present).
+  /// Returns nil when no computable directive exists.
+  public nonisolated static func compiledTemplateAmount(
+    _ directives: [TemplateDirective], incomeTotal: Int = 0,
+    historyAverage: Int = 0, currentPlanned: Int = 0
+  ) -> Int? {
+    var total: Int? = nil
+    for d in directives {
+      switch d.kind {
+      case .fixed(let amount):
+        total = (total ?? 0) + amount
+      case .upTo(let amount, let cap):
+        total = min((total ?? currentPlanned) + amount, cap)
+      case .repeatEvery(let amount, _, _):
+        total = (total ?? 0) + amount
+      case .byDate(let amount, _):
+        total = (total ?? 0) + amount
+      case .schedule:
+        break
+      case .average(let months):
+        if months > 0 { total = (total ?? 0) + historyAverage }
+      case .copyFrom:
+        if historyAverage > 0 { total = (total ?? 0) + historyAverage }
+      case .percentOfIncome(let pct):
+        total = (total ?? 0) + Int((Double(max(0, incomeTotal)) * pct / 100).rounded())
+      case .remainder(_, let cap):
+        if let cap { total = min(total ?? currentPlanned, cap) }
+      case .goal(let amount):
+        if total == nil { total = amount }
+      case .unknown:
+        break
+      }
+    }
+    return total
+  }
+
+  // MARK: Rules / schedules / loans CRUD (plan 02 + 04, LWW rows)
+
+  @discardableResult
+  public func addRule(
+    name: String, stage: RuleStage = .default,
+    conditionsOp: String = "all", conditions: [RuleCondition] = [],
+    actions: [RuleAction] = []
+  ) -> UUID? {
+    guard !isClosed else { return nil }
+    let row = Rule(
+      name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+      stage: stage, conditionsOp: conditionsOp, conditions: conditions,
+      actions: actions)
+    guard !row.name.isEmpty, !row.actions.isEmpty else { return nil }
+    rules.append(row)
+    outbox.append(.rule(row), monthKey: month.monthKey)
+    persistSnapshot()
+    return row.id
+  }
+
+  public func updateRule(_ row: Rule) {
+    guard !isClosed else { return }
+    guard let idx = rules.firstIndex(where: { $0.id == row.id }) else { return }
+    guard !row.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      !row.actions.isEmpty
+    else { return }
+    var next = row
+    next.updatedAt = max(Date(), rules[idx].updatedAt.addingTimeInterval(0.001))
+    rules[idx] = next
+    outbox.append(.rule(next), monthKey: month.monthKey)
+    persistSnapshot()
+  }
+
+  public func deleteRule(id: UUID) {
+    guard !isClosed else { return }
+    guard let idx = rules.firstIndex(where: { $0.id == id && !$0.tombstone }) else { return }
+    rules[idx].tombstone = true
+    rules[idx].updatedAt = max(Date(), rules[idx].updatedAt.addingTimeInterval(0.001))
+    outbox.append(.rule(rules[idx]), monthKey: month.monthKey)
+    persistSnapshot()
+  }
+
+  @discardableResult
+  public func addSchedule(
+    name: String, frequency: ScheduleFrequency = .monthly,
+    amountCents: Int? = nil, categoryID: UUID? = nil,
+    start: Date = Date(), postsTransaction: Bool = false
+  ) -> UUID? {
+    guard !isClosed else { return nil }
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let row = RecurSchedule(
+      name: trimmed, frequency: frequency, start: start,
+      amountCents: amountCents, categoryID: categoryID,
+      postsTransaction: postsTransaction, nextDate: start)
+    schedules.append(row)
+    outbox.append(.schedule(row), monthKey: month.monthKey)
+    persistSnapshot()
+    return row.id
+  }
+
+  public func updateSchedule(_ row: RecurSchedule) {
+    guard !isClosed else { return }
+    guard let idx = schedules.firstIndex(where: { $0.id == row.id }) else { return }
+    guard !row.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    var next = row
+    next.interval = max(1, row.interval)
+    next.updatedAt = max(Date(), schedules[idx].updatedAt.addingTimeInterval(0.001))
+    schedules[idx] = next
+    outbox.append(.schedule(next), monthKey: month.monthKey)
+    persistSnapshot()
+  }
+
+  public func deleteSchedule(id: UUID) {
+    guard !isClosed else { return }
+    guard let idx = schedules.firstIndex(where: { $0.id == id && !$0.tombstone }) else { return }
+    schedules[idx].tombstone = true
+    schedules[idx].updatedAt = max(Date(), schedules[idx].updatedAt.addingTimeInterval(0.001))
+    outbox.append(.schedule(schedules[idx]), monthKey: month.monthKey)
+    persistSnapshot()
+  }
+
+  @discardableResult
+  public func addLoan(name: String, balanceCents: Int, paymentCents: Int = 0, aprPercent: Double? = nil) -> UUID? {
+    guard !isClosed else { return nil }
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, balanceCents >= 0, paymentCents >= 0 else { return nil }
+    let row = Loan(name: trimmed, balanceCents: balanceCents, paymentCents: paymentCents, aprPercent: aprPercent)
+    loans.append(row)
+    outbox.append(.loan(row), monthKey: month.monthKey)
+    persistSnapshot()
+    return row.id
+  }
+
+  public func updateLoan(_ row: Loan) {
+    guard !isClosed else { return }
+    guard let idx = loans.firstIndex(where: { $0.id == row.id }) else { return }
+    guard row.balanceCents >= 0, row.paymentCents >= 0 else { return }
+    var next = row
+    next.updatedAt = max(Date(), loans[idx].updatedAt.addingTimeInterval(0.001))
+    loans[idx] = next
+    outbox.append(.loan(next), monthKey: month.monthKey)
+    persistSnapshot()
+  }
+
+  public func deleteLoan(id: UUID) {
+    guard !isClosed else { return }
+    guard let idx = loans.firstIndex(where: { $0.id == id && !$0.tombstone }) else { return }
+    loans[idx].tombstone = true
+    loans[idx].updatedAt = max(Date(), loans[idx].updatedAt.addingTimeInterval(0.001))
+    outbox.append(.loan(loans[idx]), monthKey: month.monthKey)
+    persistSnapshot()
+  }
+
+  /// Month batch applier for `rule` (plan 02 §2): LWW-upsert, idempotent.
+  @discardableResult
+  public func applyRuleBatch(_ items: [(monthKey: String?, change: OutboxChange)]) throws -> Int {
+    var applied = 0
+    for (_, change) in items {
+      if case .rule(let row) = change {
+        if let idx = rules.firstIndex(where: { $0.id == row.id }) {
+          guard row.updatedAt > rules[idx].updatedAt else { continue }
+          rules[idx] = row
+        } else {
+          rules.append(row)
+        }
+        applied += 1
+      }
+    }
+    guard applied > 0 else { return 0 }
+    persistSnapshot()
+    return applied
+  }
+
+  /// Month batch applier for `recur-schedule` (plan 02 §3).
+  @discardableResult
+  public func applyScheduleBatch(_ items: [(monthKey: String?, change: OutboxChange)]) throws -> Int {
+    var applied = 0
+    for (_, change) in items {
+      if case .schedule(let row) = change {
+        if let idx = schedules.firstIndex(where: { $0.id == row.id }) {
+          guard row.updatedAt > schedules[idx].updatedAt else { continue }
+          schedules[idx] = row
+        } else {
+          schedules.append(row)
+        }
+        applied += 1
+      }
+    }
+    guard applied > 0 else { return 0 }
+    persistSnapshot()
+    return applied
+  }
+
+  /// Month batch applier for `loan` (plan 04).
+  @discardableResult
+  public func applyLoanBatch(_ items: [(monthKey: String?, change: OutboxChange)]) throws -> Int {
+    var applied = 0
+    for (_, change) in items {
+      if case .loan(let row) = change {
+        if let idx = loans.firstIndex(where: { $0.id == row.id }) {
+          guard row.updatedAt > loans[idx].updatedAt else { continue }
+          loans[idx] = row
+        } else {
+          loans.append(row)
+        }
+        applied += 1
+      }
+    }
+    guard applied > 0 else { return 0 }
+    persistSnapshot()
+    return applied
+  }
+
+  /// Advance one schedule past `date` (materialize-on-open worker, plan 02
+  /// §3): pure date step used by `MonthStore`. Weekend-skip rolls Sat→Mon.
+  public nonisolated static func nextOccurrence(
+    after date: Date, frequency: ScheduleFrequency, interval: Int = 1,
+    skipWeekend: Bool = false, calendar: Calendar = .current
+  ) -> Date? {
+    var comps = DateComponents()
+    switch frequency {
+    case .daily: comps.day = max(1, interval)
+    case .weekly: comps.day = 7 * max(1, interval)
+    case .biweekly: comps.day = 14 * max(1, interval)
+    case .monthly: comps.month = max(1, interval)
+    case .yearly: comps.year = max(1, interval)
+    }
+    guard var next = calendar.date(byAdding: comps, to: date) else { return nil }
+    if skipWeekend {
+      let wd = calendar.component(.weekday, from: next)
+      if wd == 1 { next = calendar.date(byAdding: .day, value: 1, to: next) ?? next }
+      else if wd == 7 { next = calendar.date(byAdding: .day, value: 2, to: next) ?? next }
+    }
+    return next
+  }
+
   // MARK: - Remote apply (v2 blind sync: no outbox append)
 
   /// Apply a change received from the blind relay WITHOUT re-enqueueing it
@@ -3079,6 +3490,35 @@ public final class BudgetStore: ObservableObject {
         fundAssignments.append(row)
       }
       return true
+    case .rule(let row):
+      // Month-scoped LWW upsert (plan 02 §2): ties keep the stored row;
+      // tombstone rides in-row, so delete-vs-edit converges on newest clock.
+      if let idx = rules.firstIndex(where: { $0.id == row.id }) {
+        guard row.updatedAt > rules[idx].updatedAt else { return false }
+        rules[idx] = row
+      } else {
+        rules.append(row)
+      }
+      return true
+    case .schedule(let row):
+      // Same LWW contract (plan 02 §3). `nextDate` advances via
+      // materialization, never synthesized here.
+      if let idx = schedules.firstIndex(where: { $0.id == row.id }) {
+        guard row.updatedAt > schedules[idx].updatedAt else { return false }
+        schedules[idx] = row
+      } else {
+        schedules.append(row)
+      }
+      return true
+    case .loan(let row):
+      // Same LWW contract (plan 04 debt).
+      if let idx = loans.firstIndex(where: { $0.id == row.id }) {
+        guard row.updatedAt > loans[idx].updatedAt else { return false }
+        loans[idx] = row
+      } else {
+        loans.append(row)
+      }
+      return true
     case .month:
       // Month descriptors apply at the coordinator (`MonthStore`), never
       // the month store: a batch routed here ignores them (the engine only
@@ -3115,6 +3555,9 @@ public final class BudgetStore: ObservableObject {
     expectations = []
     fundStates = []
     fundAssignments = []
+    rules = []
+    schedules = []
+    loans = []
     structureVersion = Date()
     deletedGroupIDs = [:]
     deletedCategoryIDs = [:]
@@ -3134,6 +3577,13 @@ public final class BudgetStore: ObservableObject {
   /// (locations are month-local). No persist — see above.
   func coordinatorAppendFundStates(_ rows: [FundState]) {
     fundStates.append(contentsOf: rows)
+  }
+
+  /// Append fund assignment rows without envelopes (rollover carry, plan 01):
+  /// fund homes carry month-to-month. The caller enqueues the matching
+  /// `fund-assignment` writes. No persist — see above.
+  func coordinatorAppendFundAssignments(_ rows: [FundAssignment]) {
+    fundAssignments.append(contentsOf: rows)
   }
 
   /// Current structure payload for the coordinator (rollover draft
@@ -3191,6 +3641,7 @@ public final class BudgetStore: ObservableObject {
         expungedUnassignedCents: expungedUnassignedCents,
         expectations: expectations, fundStates: fundStates,
         fundAssignments: fundAssignments, closed: isClosed,
+        rules: rules, schedules: schedules, loans: loans,
         structureVersion: structureVersion,
         deletedGroupIDs: deletedGroupIDs.map { TombstoneMark(id: $0.key, at: $0.value) }
           .sorted(by: { $0.id.uuidString < $1.id.uuidString }),
@@ -3214,6 +3665,10 @@ public final class BudgetStore: ObservableObject {
     var fundAssignments: [FundAssignment]
     /// Added in plan 10; missing in older files → false (open).
     var closed: Bool
+    /// Added in plan 01/02; missing in older files → [] (no targets/rules yet).
+    var rules: [Rule]
+    var schedules: [RecurSchedule]
+    var loans: [Loan]
     /// Added in plan 11; missing in older files → distantPast (any structure
     /// page wins once) with empty tombstone sets.
     var structureVersion: Date
@@ -3225,7 +3680,8 @@ public final class BudgetStore: ObservableObject {
       tombstones: [UUID: Date] = [:], expungedUnassignedCents: Int = 0,
       expectations: [IncomeExpectation] = [],
       fundStates: [FundState] = [], fundAssignments: [FundAssignment] = [],
-      closed: Bool = false, structureVersion: Date = .distantPast,
+      closed: Bool = false, rules: [Rule] = [], schedules: [RecurSchedule] = [],
+      loans: [Loan] = [], structureVersion: Date = .distantPast,
       deletedGroupIDs: [TombstoneMark] = [], deletedCategoryIDs: [TombstoneMark] = []
     ) {
       self.month = month
@@ -3236,6 +3692,9 @@ public final class BudgetStore: ObservableObject {
       self.fundStates = fundStates
       self.fundAssignments = fundAssignments
       self.closed = closed
+      self.rules = rules
+      self.schedules = schedules
+      self.loans = loans
       self.structureVersion = structureVersion
       self.deletedGroupIDs = deletedGroupIDs
       self.deletedCategoryIDs = deletedCategoryIDs
@@ -3243,7 +3702,8 @@ public final class BudgetStore: ObservableObject {
 
     private enum CodingKeys: String, CodingKey {
       case month, transactions, tombstones, expungedUnassignedCents, expectations,
-        fundStates, fundAssignments, closed, structureVersion, deletedGroupIDs,
+        fundStates, fundAssignments, closed, rules, schedules, loans,
+        structureVersion, deletedGroupIDs,
         deletedCategoryIDs
     }
 
@@ -3261,6 +3721,9 @@ public final class BudgetStore: ObservableObject {
       fundAssignments =
         try c.decodeIfPresent([FundAssignment].self, forKey: .fundAssignments) ?? []
       closed = try c.decodeIfPresent(Bool.self, forKey: .closed) ?? false
+      rules = try c.decodeIfPresent([Rule].self, forKey: .rules) ?? []
+      schedules = try c.decodeIfPresent([RecurSchedule].self, forKey: .schedules) ?? []
+      loans = try c.decodeIfPresent([Loan].self, forKey: .loans) ?? []
       structureVersion =
         try c.decodeIfPresent(Date.self, forKey: .structureVersion) ?? .distantPast
       deletedGroupIDs = try c.decodeTombstoneMarks(forKey: .deletedGroupIDs)
@@ -3287,6 +3750,9 @@ public final class BudgetStore: ObservableObject {
       expectations = snapshot.expectations
       fundStates = snapshot.fundStates
       fundAssignments = snapshot.fundAssignments
+      rules = snapshot.rules
+      schedules = snapshot.schedules
+      loans = snapshot.loans
       isClosed = snapshot.closed
       structureVersion = snapshot.structureVersion
       deletedGroupIDs = Dictionary(
@@ -3341,6 +3807,12 @@ public enum SyncEntity {
   public static let fund = "fund"
   /// Fund→account map rows (plan 06). Month-scoped like transactions.
   public static let fundAssignment = "fund-assignment"
+  /// Rule rows (plan 02 §2). Month-scoped like transactions.
+  public static let rule = "rule"
+  /// Recurring schedule rows (plan 02 §3). Month-scoped like transactions.
+  public static let schedule = "recur-schedule"
+  /// Loan rows (plan 04 debt). Month-scoped like transactions.
+  public static let loan = "loan"
   /// Month descriptors (plan 10). Household-scoped (monthKey nil): the
   /// registry route only (unregistered peers preserve without applying).
   public static let month = "month"
@@ -3352,6 +3824,7 @@ public enum SyncEntity {
   public static func isMonthScoped(_ entity: String) -> Bool {
     entity == transaction || entity == budget || entity == incomeExpectation
       || entity == fund || entity == fundAssignment
+      || entity == rule || entity == schedule || entity == loan
   }
   /// Legacy marker: v1 payloads predate entities, so the engine derives the
   /// entity from the change instead (see `entity(for:)`).
@@ -3375,6 +3848,12 @@ public enum SyncEntity {
       return fund
     case .fundAssignment:
       return fundAssignment
+    case .rule:
+      return rule
+    case .schedule:
+      return schedule
+    case .loan:
+      return loan
     case .month:
       return month
     }
@@ -3545,6 +4024,15 @@ public enum OutboxChange: Codable, Equatable {
   /// plan's `setFundState / assignFund / unassignFund` trio — same pattern
   /// as 03/04/05: fewer envelopes, same semantics.)
   case fundAssignment(FundAssignment)
+  /// Rule row upsert (plan 02 §2): create/update/delete are field edits on
+  /// this same envelope; the tombstone rides in-row, LWW on the row's
+  /// `updatedAt`. Month-scoped (monthKey = owning month).
+  case rule(Rule)
+  /// Recurring schedule row upsert (plan 02 §3): same LWW contract.
+  /// Month-scoped (monthKey = owning month).
+  case schedule(RecurSchedule)
+  /// Loan row upsert (plan 04 debt): same LWW contract. Month-scoped.
+  case loan(Loan)
   /// Month descriptor upsert (plan 10): draft/open/closed transitions,
   /// LWW on the row's `updatedAt` with closed-wins-on-tie (closes are
   /// never lost). Household-scoped (monthKey nil): descriptors are

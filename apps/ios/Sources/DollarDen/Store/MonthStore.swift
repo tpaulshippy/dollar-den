@@ -282,6 +282,56 @@ public final class MonthStore: ObservableObject {
     if applied > 0 {
       noteActivity(monthKey: monthKey, applied: applied)
     }
+    // Schedule materialize-on-open (plan 02 §3): posts due occurrences for
+    // OPEN months only — closed months skip silently (local edits rejected,
+    // envelopes already retained). Deterministic post ids keep offline
+    // devices converged; errors never fail the open.
+    if !isClosed {
+      let calendar = Calendar.current
+      var posted = 0
+      for schedule in store.liveSchedules where posted < 100 {
+        var cursor = schedule.nextDate ?? schedule.start
+        let now = Date()
+        var occurrences: [Date] = []
+        var steps = 0
+        while cursor <= now, steps < 32 {
+          occurrences.append(cursor)
+          guard let next = BudgetStore.nextOccurrence(
+            after: cursor, frequency: schedule.frequency,
+            interval: schedule.interval, skipWeekend: schedule.skipWeekend,
+            calendar: calendar)
+          else { break }
+          if schedule.endMode == .onDate, let end = schedule.endDate, next > end { break }
+          cursor = next
+          steps += 1
+        }
+        if schedule.postsTransaction,
+          let amount = schedule.amountCents,
+          let categoryID = schedule.categoryID, amount >= 0
+        {
+          for date in occurrences {
+            guard posted < 100 else { break }
+            let key = "\(schedule.id.uuidString):\(Int(date.timeIntervalSince1970 / 86400))"
+            let postID = DeterministicID.uuid(domain: "schedule-post", key: key)
+            if !store.transactions.contains(where: { $0.id == postID }) {
+              store.addTransaction(BudgetTransaction(
+                id: postID, date: date, payee: schedule.name,
+                categoryID: categoryID, amountCents: amount,
+                note: "Scheduled: \(schedule.name)"))
+              posted += 1
+            }
+          }
+        }
+        if cursor != (schedule.nextDate ?? schedule.start) {
+          var next = schedule
+          next.nextDate = cursor
+          store.updateSchedule(next)
+        }
+      }
+      if posted > 0 {
+        noteActivity(monthKey: monthKey, applied: posted)
+      }
+    }
     if descriptor(for: monthKey) == nil {
       var d = MonthDescriptor(monthKey: monthKey)
       d.updatedAt = Date()
@@ -359,9 +409,25 @@ public final class MonthStore: ObservableObject {
   static func previewRollover(source: BudgetStore, newMonthKey: String) -> RolloverPreview {
     var carried: [CarriedAmount] = []
     for group in source.month.groups {
-      for cat in group.categories where cat.carryover {
-        let amount = max(0, cat.planned - cat.spent)
-        if amount > 0 {
+      for cat in group.categories {
+        // Per-category carry choice (plan 01 §5): explicit choice wins;
+        // legacy rows fall back to the `carryover` flag (positive only).
+        let choice: CategoryCarryChoice =
+          cat.carryChoice != .inherit ? cat.carryChoice
+          : cat.carryover ? .carryPositive : .reset
+        let remaining = cat.planned - cat.spent
+        let amount: Int
+        switch choice {
+        case .inherit, .reset:
+          continue
+        case .carryPositive:
+          amount = max(0, remaining)
+        case .carryNegative:
+          amount = min(0, remaining)
+        case .carryAll:
+          amount = remaining
+        }
+        if amount != 0 {
           carried.append(CarriedAmount(categoryID: cat.id, name: cat.name, amount: amount))
         }
       }
@@ -463,6 +529,22 @@ public final class MonthStore: ObservableObject {
       fundWrites.append((.fund(clone), nextKey))
     }
     draft.coordinatorAppendFundStates(clonedFunds)
+    // Fund assignment carry (plan 01): fund homes carry month-to-month.
+    // Only live mappings to extant accounts ride; dangling rows fall back
+    // to the worklist in the new month (same as `assignedAccountID`).
+    var assignmentWrites: [(change: OutboxChange, monthKey: String)] = []
+    var carriedAssignments: [FundAssignment] = []
+    let liveFundIDs = Set(clonedFunds.map(\.id))
+    for mapping in source.fundAssignments where !mapping.tombstone {
+      guard liveFundIDs.contains(mapping.id),
+        draft.accounts.contains(where: { $0.id == mapping.accountID && !$0.tombstone })
+      else { continue }
+      var clone = mapping
+      clone.updatedAt = Date()
+      carriedAssignments.append(clone)
+      assignmentWrites.append((.fundAssignment(clone), nextKey))
+    }
+    draft.coordinatorAppendFundAssignments(carriedAssignments)
     // Announce the draft's structure alongside the descriptor (P1-3): without
     // this, a peer opening the draft month has no `.structure` page and sees
     // an empty plan until a later edit enqueues one. Row envelopes (above)
@@ -474,7 +556,7 @@ public final class MonthStore: ObservableObject {
     descriptors.append(d)
     monthVersions[nextKey] = SyncEngine.v2ISO.string(from: d.updatedAt)
     persistLedger()
-    outbox.append(contentsOf: [(.month(d), "")] + [(.structure(draftStructure), nextKey)] + expectationWrites + fundWrites)
+    outbox.append(contentsOf: [(.month(d), "")] + [(.structure(draftStructure), nextKey)] + expectationWrites + fundWrites + assignmentWrites)
     // Single snapshot persist for the whole draft (structure + rows above
     // mutate in-memory only).
     draft.saveSnapshotForCoordinator()
@@ -723,6 +805,74 @@ public final class MonthStore: ObservableObject {
       }
     }
     return total
+  }
+
+  /// Materialize due schedules on open (plan 02 §3): for each live schedule
+  /// whose `nextDate` is due as of `asOf`, post one transaction per
+  /// occurrence (deterministic ids, so two devices converging offline mint
+  /// the same rows) and advance `nextDate` past today. Rail-only schedules
+  /// (`postsTransaction == false`) advance silently without posting.
+  ///
+  /// Closed months never materialize (plan 10 gateway): the descriptor stays
+  /// closed, no local writes happen, and due occurrences simply wait for
+  /// reopen — the deferred queue already retained their envelopes.
+  /// Capped at 100 posts per call (plan 05 chunk respect).
+  /// Returns how many transactions were posted.
+  @discardableResult
+  public func materializeSchedules(monthKey: String, asOf: Date = Date()) async throws -> Int {
+    guard SyncEngine.isValidMonthKey(monthKey) else {
+      throw MonthEditError.unknownMonth(monthKey: monthKey)
+    }
+    if descriptor(for: monthKey)?.state == .closed { return 0 }
+    let store = try await open(monthKey)
+    if store.isClosed { return 0 }
+    var posted = 0
+    let calendar = Calendar.current
+    for schedule in store.liveSchedules {
+      guard posted < 100 else { break }
+      var cursor = schedule.nextDate ?? schedule.start
+      var advanced = cursor
+      var occurrences: [Date] = []
+      // Step past every due occurrence (cap 32 per schedule per open).
+      var steps = 0
+      while cursor <= asOf, steps < 32 {
+        occurrences.append(cursor)
+        guard let next = BudgetStore.nextOccurrence(
+          after: cursor, frequency: schedule.frequency,
+          interval: schedule.interval, skipWeekend: schedule.skipWeekend,
+          calendar: calendar)
+        else { break }
+        // End-mode brake.
+        if schedule.endMode == .onDate, let end = schedule.endDate, next > end { break }
+        cursor = next
+        steps += 1
+      }
+      advanced = cursor
+      if schedule.postsTransaction,
+        let amount = schedule.amountCents,
+        let categoryID = schedule.categoryID, amount >= 0
+      {
+        for date in occurrences {
+          guard posted < 100 else { break }
+          let key = "\(schedule.id.uuidString):\(Int(date.timeIntervalSince1970 / 86400))"
+          let postID = DeterministicID.uuid(domain: "schedule-post", key: key)
+          let exists = store.transactions.contains(where: { $0.id == postID })
+          if !exists {
+            store.addTransaction(BudgetTransaction(
+              id: postID, date: date, payee: schedule.name,
+              categoryID: categoryID, amountCents: amount,
+              note: "Scheduled: \(schedule.name)"))
+            posted += 1
+          }
+        }
+      }
+      if advanced != (schedule.nextDate ?? schedule.start) {
+        var next = schedule
+        next.nextDate = advanced
+        store.updateSchedule(next)
+      }
+    }
+    return posted
   }
 
   // MARK: - Activity + persistence
