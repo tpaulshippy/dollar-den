@@ -69,4 +69,27 @@ final class QuickAddTests: XCTestCase {
     XCTAssertNil(parseLogCoffeeAmount(""))
     XCTAssertNil(parseLogCoffeeAmount("free"))
   }
+
+  func testInboxSingleClaim() {
+    QuickAddInbox.resetForTesting()
+    XCTAssertNil(QuickAddInbox.claim())
+    QuickAddInbox.post(LogCoffeeRequest(payee: "Coffee", cents: 450))
+    let first = QuickAddInbox.claim()
+    XCTAssertEqual(first?.payee, "Coffee")
+    XCTAssertEqual(first?.cents, 450)
+    // Exactly-once: the second claim finds nothing (no fan-out).
+    XCTAssertNil(QuickAddInbox.claim())
+    QuickAddInbox.resetForTesting()
+  }
+
+  func testInboxLatestPostWins() {
+    QuickAddInbox.resetForTesting()
+    QuickAddInbox.post(LogCoffeeRequest(payee: "First", cents: 100))
+    QuickAddInbox.post(LogCoffeeRequest(payee: "Second", cents: 200))
+    let claimed = QuickAddInbox.claim()
+    XCTAssertEqual(claimed?.payee, "Second")
+    XCTAssertEqual(claimed?.cents, 200)
+    XCTAssertNil(QuickAddInbox.claim())
+    QuickAddInbox.resetForTesting()
+  }
 }

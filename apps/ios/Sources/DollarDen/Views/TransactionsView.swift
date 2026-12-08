@@ -383,6 +383,11 @@ public struct TransactionsView: View {
         }
       }
       .onAppear(perform: consumeEditRequest)
+      .onAppear {
+        // Cold-start launches (P1-3): a request staged before hosts existed
+        // is claimed by the visible tab on appear.
+        claimQuickAdd()
+      }
       .onChange(of: router.editTransactionID) { _, _ in consumeEditRequest() }
       .sheet(item: $detailTransaction) { tx in
         NavigationStack {
@@ -415,23 +420,8 @@ public struct TransactionsView: View {
           selection.removeAll()
         }
       }
-      // Home quick actions + Siri "log coffee" (plan 03): every host
-      // presents the same amount-first sheet, prefilled when the request
-      // carries values.
       .onReceive(NotificationCenter.default.publisher(for: .quickAddRequested)) { _ in
-        quickAddPayee = ""
-        quickAddCents = nil
-        showingQuickAdd = true
-      }
-      .onReceive(NotificationCenter.default.publisher(for: .logCoffeeRequested)) { note in
-        if let req = note.object as? LogCoffeeRequest {
-          quickAddPayee = req.payee
-          quickAddCents = req.cents
-        } else {
-          quickAddPayee = "Coffee"
-          quickAddCents = nil
-        }
-        showingQuickAdd = true
+        claimQuickAdd()
       }
     }
   }
@@ -560,6 +550,21 @@ public struct TransactionsView: View {
     if let tx = store.transactions.first(where: { $0.id == id }) {
       editingTransaction = tx
     }
+  }
+
+  /// Claim a staged quick-add launch (P1-3): only the visible tab's host
+  /// claims, so hidden tabs never arm stale sheets. A sheet already open
+  /// claims-and-drops (the user is mid-add; nothing goes stale).
+  private func claimQuickAdd() {
+    guard router.tab == .track else { return }
+    guard !showingQuickAdd else {
+      _ = QuickAddInbox.claim()
+      return
+    }
+    guard let req = QuickAddInbox.claim() else { return }
+    quickAddPayee = req.payee
+    quickAddCents = req.cents
+    showingQuickAdd = true
   }
 
   /// Transient deep-link chip (plan 14 §2): explains which filter opened

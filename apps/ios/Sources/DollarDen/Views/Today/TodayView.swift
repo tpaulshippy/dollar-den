@@ -373,19 +373,10 @@ public struct TodayView: View {
           onMoreOptions: nil)
       }
       .onReceive(NotificationCenter.default.publisher(for: .quickAddRequested)) { _ in
-        quickAddPayee = ""
-        quickAddCents = nil
-        showingQuickAdd = true
+        claimQuickAdd()
       }
-      .onReceive(NotificationCenter.default.publisher(for: .logCoffeeRequested)) { note in
-        if let req = note.object as? LogCoffeeRequest {
-          quickAddPayee = req.payee
-          quickAddCents = req.cents
-        } else {
-          quickAddPayee = "Coffee"
-          quickAddCents = nil
-        }
-        showingQuickAdd = true
+      .onAppear {
+        claimQuickAdd()
       }
       .onAppear {
         claimQuickAdd()
@@ -445,6 +436,21 @@ public struct TodayView: View {
     } else {
       withAnimation(.easeInOut(duration: 0.2), apply)
     }
+  }
+
+  /// Claim a staged quick-add launch (P1-3): only when Today is the visible
+  /// tab, so hidden tabs never arm stale sheets. Cold-start requests staged
+  /// before hosts existed are picked up on appear.
+  private func claimQuickAdd() {
+    guard router.tab == .today else { return }
+    guard !showingQuickAdd else {
+      _ = QuickAddInbox.claim()
+      return
+    }
+    guard let req = QuickAddInbox.claim() else { return }
+    quickAddPayee = req.payee
+    quickAddCents = req.cents
+    showingQuickAdd = true
   }
 
   /// Digest column without navigation/scroll chrome, for the screenshot

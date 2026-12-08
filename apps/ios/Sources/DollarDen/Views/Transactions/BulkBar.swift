@@ -141,8 +141,8 @@ public struct BulkUndoBanner: View {
       RoundedRectangle(cornerRadius: 12)
         .fill(Color.secondary.opacity(0.12))
     )
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(appliedCount) transactions updated. Undo available.")
+    // No `.combine` (matches SingleUndoBanner): Undo and Dismiss stay
+    // separately reachable for VoiceOver.
   }
 }
 

@@ -31,15 +31,14 @@ import Foundation
       UIApplication.shared.shortcutItems = [expense, coffee]
     }
 
-    /// Route a tapped item: post the same notifications the Siri intent uses
-    /// so every quick-add host responds identically.
+    /// Route a tapped item: stage the launch in the inbox (cold-start safe)
+    /// and wake the hosts — exactly one visible-tab host claims it.
     public static func handle(_ item: UIApplicationShortcutItem) {
       switch item.type {
       case logCoffeeType:
-        NotificationCenter.default.post(
-          name: .logCoffeeRequested, object: LogCoffeeRequest(payee: "Coffee"))
+        QuickAddInbox.post(LogCoffeeRequest(payee: "Coffee"))
       default:
-        NotificationCenter.default.post(name: .quickAddRequested, object: nil)
+        QuickAddInbox.post(LogCoffeeRequest(payee: ""))
       }
     }
   }

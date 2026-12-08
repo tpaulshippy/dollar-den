@@ -1,25 +1,24 @@
 import Foundation
 import SwiftUI
 
-#if canImport(PhotosUI)
-  import PhotosUI
-#endif
 #if canImport(UIKit)
   import UIKit
 #endif
 
-// MARK: - Quick-add notifications (plan 03, micro-interaction 1 + 2)
+// MARK: - Quick-add launch transport (plan 03, micro-interaction 1 + 2)
 //
-// Home quick actions and the LogCoffee Siri intent land here: they post a
-// notification, and every quick-add host (Today / Budget / Track) observes it
-// and presents the same amount-first `QuickAddSheet` prefilled. No Budget-math
-// changes — this file is entry UI only.
+// Home quick actions and the LogCoffee Siri intent call `QuickAddInbox.post`:
+// the payload is retained (cold-start safe) and a wake notification is posted.
+// Each quick-add host (Today / Budget / Track) claims in its wake handler and
+// on appear — but only when its own tab is selected, so exactly one host
+// presents and hidden tabs never arm stale sheets. `claim` single-takes: the
+// first claim wins, later callers get nil. No Budget-math changes — this file
+// is entry UI only.
 
 public extension Notification.Name {
-  /// Present the quick-add sheet (optionally prefilled via `userInfo`).
+  /// Wake signal: a quick-add request is (or may be) waiting in the inbox.
+  /// Hosts must `QuickAddInbox.claim()` — never assume a payload exists.
   static let quickAddRequested = Notification.Name("dd.quickAddRequested")
-  /// Siri/Shortcuts "log coffee": `object` is a `LogCoffeeRequest`.
-  static let logCoffeeRequested = Notification.Name("dd.logCoffeeRequested")
 }
 
 /// Prefill payload for Siri / quick-action launches. Pure value — the views
@@ -30,6 +29,38 @@ public struct LogCoffeeRequest {
   public init(payee: String = "Coffee", cents: Int? = nil) {
     self.payee = payee
     self.cents = cents
+  }
+}
+
+/// Single-claim inbox for quick-add launches (fixes fan-out + cold-start
+/// loss): `post` retains the newest request and wakes hosts; `claim` takes it
+/// exactly once (first claimer wins, later claims return nil). Lock-guarded —
+/// posts can arrive from intent/extension contexts. Covered by QuickAddTests.
+public final class QuickAddInbox {
+  private static let lock = NSLock()
+  private static var pending: LogCoffeeRequest?
+
+  public static func post(_ request: LogCoffeeRequest) {
+    lock.lock()
+    pending = request
+    lock.unlock()
+    NotificationCenter.default.post(name: .quickAddRequested, object: nil)
+  }
+
+  /// Take the pending request, if any. Exactly-once: the first claim wins.
+  public static func claim() -> LogCoffeeRequest? {
+    lock.lock()
+    defer { lock.unlock() }
+    let request = pending
+    pending = nil
+    return request
+  }
+
+  /// Test-only reset so suites never leak staged requests into each other.
+  public static func resetForTesting() {
+    lock.lock()
+    pending = nil
+    lock.unlock()
   }
 }
 
@@ -154,8 +185,8 @@ public struct SingleUndoBanner: View {
       RoundedRectangle(cornerRadius: 12)
         .fill(Color.secondary.opacity(0.12))
     )
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(message). Undo available.")
+    // No `.combine` here (or on BulkUndoBanner): the Undo and Dismiss
+    // buttons must stay separately reachable for VoiceOver.
   }
 }
 
@@ -207,11 +238,16 @@ public struct ConfettiBurst: View {
 // MARK: - Amount-first quick-add sheet (plan 03, micro-interaction 1)
 
 /// Amount-first quick-add: big keypad, currency-aware total, recents-ordered
-/// category grid, optional note + receipt photo. Prefilled date = today,
+/// category grid, optional note. Prefilled date = today,
 /// account = `defaultAccountID()`. Single-category spending/income fast path —
 /// transfers, splits, and edits stay in `TransactionEntrySheet` ("More
 /// options"). Validation-first Save with an inline error (never a blocking
-/// alert); success plays a haptic and, on an envelope win, confetti.
+/// alert); on an envelope win the sheet celebrates (~1s confetti card +
+/// success haptic) before dismissing, otherwise it dismisses immediately with
+/// a light haptic.
+/// Receipt photos were deliberately removed (P1-1): collecting image data with
+/// no `BudgetTransaction` attachment field or sync story would silently drop
+/// the photo on save. Re-add only with a persisted attachment + sync story.
 public struct QuickAddSheet: View {
   @ObservedObject var store: BudgetStore
   public var presetPayee: String
@@ -223,13 +259,11 @@ public struct QuickAddSheet: View {
   @State private var payee = ""
   @State private var categoryID: UUID?
   @State private var note = ""
-  @State private var receiptData: Data?
-  #if canImport(PhotosUI)
-    @State private var receiptItem: PhotosPickerItem?
-  #endif
   @State private var accountID: UUID?
   @State private var didSeed = false
   @State private var celebratedWin = false
+  /// Amount size scales with Dynamic Type (XXXL must not clip the total).
+  @ScaledMetric private var amountSize: CGFloat = 48
 
   public init(
     store: BudgetStore, presetPayee: String = "", presetCents: Int? = nil,
@@ -343,7 +377,7 @@ public struct QuickAddSheet: View {
         .accessibilityLabel("Payee")
         .accessibilityHint("Who you paid, e.g. Coffee")
       Text(Money.string(cents: cents))
-        .font(.system(size: 48, weight: .bold, design: .rounded))
+        .font(.system(size: amountSize, weight: .bold, design: .rounded))
         .monospacedDigit()
         .lineLimit(1)
         .minimumScaleFactor(0.5)
@@ -412,7 +446,7 @@ public struct QuickAddSheet: View {
                 Text(entry.category.name)
                   .font(.subheadline.bold())
                   .foregroundStyle(.primary)
-                  .lineLimit(1)
+                  .lineLimit(2)
                 Text(Money.string(cents: entry.category.remaining) + " left")
                   .font(.caption)
                   .monospacedDigit()
@@ -443,41 +477,6 @@ public struct QuickAddSheet: View {
       TextField("Note (optional)", text: $note)
         .textFieldStyle(.roundedBorder)
         .accessibilityLabel("Note, optional")
-      #if canImport(PhotosUI)
-        if let data = receiptData, let image = platformImage(data: data) {
-          HStack {
-            image
-              .resizable()
-              .scaledToFill()
-              .frame(width: 56, height: 56)
-              .clipShape(RoundedRectangle(cornerRadius: 8))
-              .accessibilityLabel("Receipt photo")
-            Text("Receipt attached — kept on this device only.")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-            Spacer()
-            Button("Remove") { receiptData = nil }
-              .font(.footnote)
-              .foregroundStyle(.red)
-          }
-        } else {
-          PhotosPicker(selection: $receiptItem, matching: .images) {
-            Label("Add receipt photo (optional)", systemImage: "camera")
-              .font(.footnote)
-              .foregroundStyle(.blue)
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel("Add receipt photo, optional")
-          .onChange(of: receiptItem) { _, new in
-            guard let new else { return }
-            Task {
-              if let data = try? await new.loadTransferable(type: Data.self) {
-                await MainActor.run { receiptData = data }
-              }
-            }
-          }
-        }
-      #endif
       if onMoreOptions != nil {
         Button("More options (transfer, split, check…)") {
           dismiss()
@@ -507,6 +506,7 @@ public struct QuickAddSheet: View {
     .frame(maxWidth: .infinity)
     .padding()
     .background(RoundedRectangle(cornerRadius: 12).fill(Color.green.opacity(0.12)))
+    .transition(.scale.combined(with: .opacity))
   }
 
   // MARK: Seed + save
@@ -535,19 +535,21 @@ public struct QuickAddSheet: View {
         note: note.trimmingCharacters(in: .whitespacesAndNewlines),
         accountID: accountID
       ))
-    BudgetHaptics.success()
+    // The win card renders inside this sheet: on a win, celebrate visibly
+    // (~1.2s confetti + success haptic) before dismissing; otherwise dismiss
+    // immediately with a light haptic. Haptics are gated on the actual win —
+    // no success buzz for over-budget saves.
     if quickAddEnvelopeWin(remainingBefore: remainingBefore, addedCents: cents) {
-      celebratedWin = true
+      BudgetHaptics.success()
+      withAnimation(quickAddReduceMotion() ? nil : .spring(response: 0.4)) {
+        celebratedWin = true
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+        dismiss()
+      }
+    } else {
+      BudgetHaptics.light()
+      dismiss()
     }
-    dismiss()
   }
-
-  #if canImport(PhotosUI)
-    private func platformImage(data: Data) -> Image? {
-      #if canImport(UIKit)
-        if UIImage(data: data) != nil { return Image(uiImage: UIImage(data: data)!) }
-      #endif
-      return nil
-    }
-  #endif
 }

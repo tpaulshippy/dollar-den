@@ -52,9 +52,12 @@ public func parseLogCoffeeAmount(_ text: String) -> Int? {
     }
 
     public func perform() async throws -> some IntentResult & ProvidesDialog {
+      // Round to whole cents at the boundary (P2): `String(Double)` can print
+      // float dust ("19.989999…") that mis-parses; integer cents never do.
       let cents: Int?
       if let amount {
-        cents = parseLogCoffeeAmount(String(amount))
+        let rounded = Int((amount * 100).rounded())
+        cents = (rounded > 0 && rounded <= maxAmountCents) ? rounded : nil
       } else {
         cents = nil
       }
@@ -64,7 +67,7 @@ public func parseLogCoffeeAmount(_ text: String) -> Int? {
         } ?? "Coffee",
         cents: cents)
       await MainActor.run {
-        NotificationCenter.default.post(name: .logCoffeeRequested, object: request)
+        QuickAddInbox.post(request)
       }
       if let cents {
         return .result(

@@ -80,7 +80,7 @@ public struct MonthlyPlanView: View {
         .tag(DenTab.today)
       BudgetHomeView(
         store: store, outbox: outbox, coordinator: coordinator,
-        onSelectMonth: onSelectMonth
+        onSelectMonth: onSelectMonth, router: router
       )
       .tabItem { Label("Budget", systemImage: "chart.pie") }
       .tag(DenTab.budget)
@@ -121,6 +121,10 @@ public struct BudgetHomeView: View {
   @ObservedObject var outbox: OutboxStore
   var coordinator: MonthStore?
   var onSelectMonth: ((String) -> Void)?
+  /// Shared tab router (plan 03 quick-add claim): optional so previews and
+  /// legacy call sites keep compiling; without it the Budget host never
+  /// claims staged launches (Today/Track still cover them).
+  @ObservedObject var router: DenRouter = DenRouter()
   @State private var editingIncome = false
   @State private var editingCategory: BudgetCategory?
   @State private var coveringCategory: BudgetCategory?
@@ -160,12 +164,13 @@ public struct BudgetHomeView: View {
 
   public init(
     store: BudgetStore, outbox: OutboxStore, coordinator: MonthStore? = nil,
-    onSelectMonth: ((String) -> Void)? = nil
+    onSelectMonth: ((String) -> Void)? = nil, router: DenRouter = DenRouter()
   ) {
     self.store = store
     self.outbox = outbox
     self.coordinator = coordinator
     self.onSelectMonth = onSelectMonth
+    self.router = router
   }
 
   /// View-level undo payload (plan 11 §4.2): the last deleted group or
@@ -178,6 +183,21 @@ public struct BudgetHomeView: View {
   /// First unsettled failure across the snapshot and outbox stores, if any.
   private var syncErrorMessage: String? {
     store.lastLoadError ?? outbox.lastLoadError ?? outbox.lastPersistError
+  }
+
+  /// Claim a staged quick-add launch (P1-3): only when Budget is the
+  /// visible tab, so hidden tabs never arm stale sheets. Locked (closed)
+  /// months never claim — the sheet is read-only there.
+  private func claimQuickAdd() {
+    guard router.tab == .budget, !isLocked else { return }
+    guard !showingQuickAdd else {
+      _ = QuickAddInbox.claim()
+      return
+    }
+    guard let req = QuickAddInbox.claim() else { return }
+    quickAddPayee = req.payee
+    quickAddCents = req.cents
+    showingQuickAdd = true
   }
 
   public var body: some View {
@@ -248,21 +268,10 @@ public struct BudgetHomeView: View {
           onMoreOptions: nil)
       }
       .onReceive(NotificationCenter.default.publisher(for: .quickAddRequested)) { _ in
-        guard !isLocked else { return }
-        quickAddPayee = ""
-        quickAddCents = nil
-        showingQuickAdd = true
+        claimQuickAdd()
       }
-      .onReceive(NotificationCenter.default.publisher(for: .logCoffeeRequested)) { note in
-        guard !isLocked else { return }
-        if let req = note.object as? LogCoffeeRequest {
-          quickAddPayee = req.payee
-          quickAddCents = req.cents
-        } else {
-          quickAddPayee = "Coffee"
-          quickAddCents = nil
-        }
-        showingQuickAdd = true
+      .onAppear {
+        claimQuickAdd()
       }
       .sheet(isPresented: $editingIncome) {
         EditIncomeSheet(store: store)
