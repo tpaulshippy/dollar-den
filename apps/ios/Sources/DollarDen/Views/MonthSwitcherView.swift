@@ -245,8 +245,7 @@ public struct RolloverPreviewCard: View {
       .accessibilityHint("Confirm the rollover draft and open the new month")
     }
     .padding()
-    .background(Color.denCard)
-    .clipShape(RoundedRectangle(cornerRadius: 12))
+    .budgetCard()
     .padding(.horizontal)
   }
 }

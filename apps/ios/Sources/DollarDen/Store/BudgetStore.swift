@@ -285,16 +285,39 @@ public final class BudgetStore: ObservableObject {
 
   /// Add a category to a group. Unknown groups and blank names are a no-op
   /// (`nil`). Tombstoned ids never resurrect here (fresh ids only).
+  /// Identity (emoji/colorHex) is optional and normalized — blanks become
+  /// nil rather than errors.
   @discardableResult
-  public func addCategory(groupID: UUID, name: String, planned: Int = 0) -> UUID? {
+  public func addCategory(
+    groupID: UUID, name: String, planned: Int = 0, emoji: String? = nil,
+    colorHex: String? = nil
+  ) -> UUID? {
     guard !isClosed else { return nil }
     guard let gi = month.groups.firstIndex(where: { $0.id == groupID }) else { return nil }
     let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, planned >= 0 else { return nil }
-    let cat = BudgetCategory(name: trimmed, planned: planned)
+    let cat = BudgetCategory(
+      name: trimmed, planned: planned,
+      emoji: CategoryIdentity.normalizeEmoji(emoji ?? ""),
+      colorHex: CategoryIdentity.normalizeHex(colorHex))
     month.groups[gi].categories.append(cat)
     touchStructure()
     return cat.id
+  }
+
+  /// Update a category's identity (emoji + color, both optional and
+  /// independently clearable). Unknown ids and no-op writes skip the write.
+  public func setCategoryIdentity(id: UUID, emoji: String?, colorHex: String?) {
+    guard !isClosed else { return }
+    guard let (gi, ci) = locateCategory(id: id) else { return }
+    let nextEmoji = emoji.map { CategoryIdentity.normalizeEmoji($0) } ?? nil
+    let nextHex = CategoryIdentity.normalizeHex(colorHex)
+    guard month.groups[gi].categories[ci].emoji != nextEmoji
+      || month.groups[gi].categories[ci].colorHex != nextHex
+    else { return }
+    month.groups[gi].categories[ci].emoji = nextEmoji
+    month.groups[gi].categories[ci].colorHex = nextHex
+    touchStructure()
   }
 
   /// Rename a category. Unknown ids and blank names are a no-op.

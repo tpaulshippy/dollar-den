@@ -59,9 +59,15 @@ public struct BudgetCategory: Codable, Equatable, Identifiable {
   /// "Hidden" section instead of the main flow. Hiding warns but allows a
   /// nonzero balance; hidden rows still count in totals and stay editable.
   public var isHidden: Bool
+  /// Optional identity (envelope grid 2.0, plan 03): user emoji + palette
+  /// hex (`RRGGBB`). Both optional — emoji is never required (Dime gripe
+  /// fix). Tolerant decode keeps pre-identity snapshots visible.
+  public var emoji: String?
+  public var colorHex: String?
   public init(
     id: UUID = UUID(), name: String, planned: Int = 0, spent: Int = 0,
-    carryover: Bool = false, isHidden: Bool = false
+    carryover: Bool = false, isHidden: Bool = false,
+    emoji: String? = nil, colorHex: String? = nil
   ) {
     self.id = id
     self.name = name
@@ -69,19 +75,23 @@ public struct BudgetCategory: Codable, Equatable, Identifiable {
     self.spent = spent
     self.carryover = carryover
     self.isHidden = isHidden
+    self.emoji = emoji
+    self.colorHex = colorHex
   }
 
   public var remaining: Int { planned - spent }
   public var isOverspent: Bool { spent > planned }
 
   private enum CodingKeys: String, CodingKey {
-    case id, name, planned, spent, carryover, isHidden
+    case id, name, planned, spent, carryover, isHidden, emoji, colorHex
   }
 
   /// Tolerant decoder (plan 06): pre-carryover snapshots (missing key)
   /// decode as ordinary non-rollover categories — legacy default
   /// `isFund = false` needs no migration.
   /// (plan 11): pre-hidden snapshots (missing key) decode as visible.
+  /// (envelope grid 2.0): pre-identity snapshots (missing keys) decode as
+  /// no-emoji/default-color.
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     id = try c.decode(UUID.self, forKey: .id)
@@ -90,6 +100,8 @@ public struct BudgetCategory: Codable, Equatable, Identifiable {
     spent = try c.decodeIfPresent(Int.self, forKey: .spent) ?? 0
     carryover = try c.decodeIfPresent(Bool.self, forKey: .carryover) ?? false
     isHidden = try c.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
+    emoji = try c.decodeIfPresent(String.self, forKey: .emoji)
+    colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex)
   }
 }
 

@@ -123,6 +123,9 @@ public struct BudgetHomeView: View {
   @State private var collapsedHidden = true
   @State private var draftPreview: RolloverPreview?
   @State private var monthMenuKey = ""
+  /// Envelope grid 2.0 display prefs (per-device, never synced).
+  @AppStorage("dd.discreetMode") private var discreet = false
+  @AppStorage("dd.compactRows") private var compact = false
 
   public init(
     store: BudgetStore, outbox: OutboxStore, coordinator: MonthStore? = nil,
@@ -173,12 +176,28 @@ public struct BudgetHomeView: View {
           .disabled(isLocked)
         }
         ToolbarItem(placement: .secondaryAction) {
-          if !store.month.groups.isEmpty {
-            Button(isReordering ? "Done" : "Reorder") {
-              isReordering.toggle()
+          HStack(spacing: 16) {
+            Button {
+              discreet.toggle()
+            } label: {
+              Image(systemName: discreet ? "eye.slash.fill" : "eye")
             }
-            .disabled(isLocked)
-            .accessibilityLabel(isReordering ? "Finish reordering" : "Reorder groups and categories")
+            .accessibilityLabel(discreet ? "Show amounts" : "Hide amounts")
+            .accessibilityHint("Discreet mode masks every money figure")
+            Button {
+              compact.toggle()
+            } label: {
+              Image(systemName: compact ? "list.bullet.indent" : "list.bullet")
+            }
+            .accessibilityLabel(compact ? "Comfortable rows" : "Compact rows")
+            .accessibilityHint("Compact rows fit more envelopes on screen")
+            if !store.month.groups.isEmpty {
+              Button(isReordering ? "Done" : "Reorder") {
+                isReordering.toggle()
+              }
+              .disabled(isLocked)
+              .accessibilityLabel(isReordering ? "Finish reordering" : "Reorder groups and categories")
+            }
           }
         }
       }
@@ -331,6 +350,7 @@ public struct BudgetHomeView: View {
       LeftToAssignHero(
         left: EnvelopeMath.leftToAssign(store.month),
         hasPlan: hasPlan,
+        discreet: discreet,
         onAddIncome: { showingAddIncome = true },
         onFixOverspend: scrollToOverspent
       )
@@ -519,10 +539,7 @@ public struct BudgetHomeView: View {
       .accessibilityLabel("Dismiss")
     }
     .padding()
-    .background(
-      RoundedRectangle(cornerRadius: 12)
-        .fill(Color.denCard)
-    )
+    .budgetCard()
   }
 
   private func undoMessage(_ backup: DeletedBackup) -> String {
@@ -574,10 +591,7 @@ public struct BudgetHomeView: View {
           }
         }
       }
-      .background(
-        RoundedRectangle(cornerRadius: 12)
-          .fill(Color.denCardSubtle)
-      )
+      .budgetCard(.subtle)
     }
   }
 
@@ -588,7 +602,7 @@ public struct BudgetHomeView: View {
           .font(.subheadline)
           .foregroundStyle(.secondary)
         Text(
-          "spent \(Money.string(cents: category.spent)) · \(Money.string(cents: category.remaining)) left"
+          "spent \(DiscreetMode.string(cents: category.spent, discreet: discreet)) · \(DiscreetMode.string(cents: category.remaining, discreet: discreet)) left"
         )
         .font(.caption)
         .monospacedDigit()
@@ -653,10 +667,7 @@ public struct BudgetHomeView: View {
         }
       }
       .padding()
-      .background(
-        RoundedRectangle(cornerRadius: 12)
-          .fill(Color.denCard)
-      )
+      .budgetCard()
     }
   }
 
@@ -682,7 +693,7 @@ public struct BudgetHomeView: View {
             .foregroundStyle(.secondary)
         }
         Spacer()
-        Text(Money.string(cents: balance))
+        Text(DiscreetMode.string(cents: balance, discreet: discreet))
           .font(.subheadline)
           .monospacedDigit()
           .foregroundStyle(.secondary)
@@ -691,7 +702,7 @@ public struct BudgetHomeView: View {
         Text("Difference")
           .font(.footnote.bold())
         Spacer()
-        Text(Money.string(cents: difference))
+        Text(DiscreetMode.string(cents: difference, discreet: discreet))
           .font(.footnote.bold())
           .monospacedDigit()
           .foregroundStyle(difference == 0 ? .green : .orange)
@@ -708,7 +719,7 @@ public struct BudgetHomeView: View {
       .font(.caption)
       .foregroundStyle(.secondary)
       VStack(alignment: .leading, spacing: 4) {
-        Text("Total Funds Balance: \(Money.string(cents: assignedTotal))")
+        Text("Total Funds Balance: \(DiscreetMode.string(cents: assignedTotal, discreet: discreet))")
           .font(.caption.bold())
           .foregroundStyle(.secondary)
         ForEach(assigned, id: \.state.id) { entry in
@@ -720,7 +731,7 @@ public struct BudgetHomeView: View {
             }
             .buttonStyle(.plain)
             Spacer()
-            Text(Money.string(cents: entry.category.remaining))
+            Text(DiscreetMode.string(cents: entry.category.remaining, discreet: discreet))
               .font(.caption)
               .monospacedDigit()
               .foregroundStyle(.secondary)
@@ -746,10 +757,7 @@ public struct BudgetHomeView: View {
       .disabled(isLocked)
     }
     .padding()
-    .background(
-      RoundedRectangle(cornerRadius: 10)
-        .fill(Color.denCardSubtle)
-    )
+    .budgetCard(.subtle)
   }
 
   // MARK: Hero banner — the zero-based answer: plannedIncome - totalPlanned.
@@ -801,14 +809,11 @@ public struct BudgetHomeView: View {
         Spacer()
         summaryStat(label: "On hand", cents: remaining, tintRedWhenNegative: true)
       }
-      BudgetProgressBar(progress: progress, tint: .green)
+      BudgetProgressBar(progress: progress, pace: monthPaceFraction())
         .accessibilityLabel("Spent \(Money.string(cents: spent)) of \(Money.string(cents: planned)) budgeted")
     }
     .padding()
-    .background(
-      RoundedRectangle(cornerRadius: 12)
-        .fill(Color.denCard)
-    )
+    .budgetCard()
   }
 
   private func summaryStat(label: String, cents: Int, tintRedWhenNegative: Bool = false) -> some View {
@@ -816,7 +821,7 @@ public struct BudgetHomeView: View {
       Text(label)
         .font(.caption)
         .foregroundStyle(.secondary)
-      Text(Money.string(cents: cents))
+      Text(DiscreetMode.string(cents: cents, discreet: discreet))
         .font(.headline)
         .monospacedDigit()
         .foregroundStyle(tintRedWhenNegative && cents < 0 ? .red : .primary)
@@ -866,10 +871,7 @@ public struct BudgetHomeView: View {
         .disabled(isLocked)
         .accessibilityHint("Add the first expected paycheck")
       }
-      .background(
-        RoundedRectangle(cornerRadius: 12)
-          .fill(Color.denCard)
-      )
+      .budgetCard()
     } else {
       incomeLineItemsCard
     }
@@ -885,7 +887,7 @@ public struct BudgetHomeView: View {
           .font(.headline)
           .foregroundStyle(.primary)
         Spacer()
-        Text(Money.string(cents: store.effectivePlannedIncome))
+        Text(DiscreetMode.string(cents: store.effectivePlannedIncome, discreet: discreet))
           .font(.headline)
           .monospacedDigit()
           .foregroundStyle(.primary)
@@ -908,7 +910,7 @@ public struct BudgetHomeView: View {
       if store.heldForNextMonthTotal > 0 {
         Divider().padding(.horizontal)
         Text(
-          "\(Money.string(cents: store.heldForNextMonthTotal)) held for next month"
+          "\(DiscreetMode.string(cents: store.heldForNextMonthTotal, discreet: discreet)) held for next month"
         )
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -916,10 +918,7 @@ public struct BudgetHomeView: View {
         .padding(.vertical, 8)
       }
     }
-    .background(
-      RoundedRectangle(cornerRadius: 12)
-        .fill(Color.denCard)
-    )
+    .budgetCard()
     .sheet(isPresented: $showingAddIncome) {
       AddIncomeSheet(store: store)
     }
@@ -953,14 +952,14 @@ public struct BudgetHomeView: View {
                   .foregroundStyle(.orange)
               }
             }
-            Text("received \(Money.string(cents: received)) of \(Money.string(cents: expectation.expectedAmount))")
+            Text("received \(DiscreetMode.string(cents: received, discreet: discreet)) of \(DiscreetMode.string(cents: expectation.expectedAmount, discreet: discreet))")
               .font(.caption)
               .monospacedDigit()
               .foregroundStyle(.secondary)
           }
           Spacer()
           VStack(alignment: .trailing, spacing: 2) {
-            Text(Money.string(cents: remaining))
+            Text(DiscreetMode.string(cents: remaining, discreet: discreet))
               .font(.subheadline.bold())
               .monospacedDigit()
               .foregroundStyle(remaining < 0 ? .red : .primary)
@@ -1005,10 +1004,7 @@ public struct BudgetHomeView: View {
         .foregroundStyle(.green)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
-        .background(
-          RoundedRectangle(cornerRadius: 12)
-            .fill(Color.denCard)
-        )
+        .budgetCard()
     } else {
       VStack(alignment: .leading, spacing: 8) {
         Label("Overspent — cover the gap", systemImage: "exclamationmark.circle")
@@ -1018,7 +1014,7 @@ public struct BudgetHomeView: View {
           HStack {
             VStack(alignment: .leading) {
               Text(category.name).font(.subheadline.bold())
-              Text("Over by \(Money.string(cents: category.spent - category.planned))")
+              Text("\(DiscreetMode.string(cents: category.spent - category.planned, discreet: discreet)) over — adjust or roll over?")
                 .font(.footnote)
                 .foregroundStyle(.red)
             }
@@ -1035,10 +1031,7 @@ public struct BudgetHomeView: View {
         }
       }
       .padding()
-      .background(
-        RoundedRectangle(cornerRadius: 12)
-          .fill(Color.denCard)
-      )
+      .budgetCard()
     }
   }
 
@@ -1065,18 +1058,18 @@ public struct BudgetHomeView: View {
             Spacer()
             if group.isIncomeGroup {
               VStack(alignment: .trailing, spacing: 2) {
-                Text("received \(Money.string(cents: spent))")
+                Text("received \(DiscreetMode.string(cents: spent, discreet: discreet))")
                   .font(.subheadline.bold())
                   .monospacedDigit()
                   .foregroundStyle(.green)
               }
             } else {
               VStack(alignment: .trailing, spacing: 2) {
-                Text(Money.string(cents: planned))
+                Text(DiscreetMode.string(cents: planned, discreet: discreet))
                   .font(.subheadline.bold())
                   .monospacedDigit()
                   .foregroundStyle(.primary)
-                Text("spent \(Money.string(cents: spent))")
+                Text("spent \(DiscreetMode.string(cents: spent, discreet: discreet))")
                   .font(.caption)
                   .monospacedDigit()
                   .foregroundStyle(.secondary)
@@ -1143,10 +1136,7 @@ public struct BudgetHomeView: View {
         }
       }
     }
-    .background(
-      RoundedRectangle(cornerRadius: 12)
-        .fill(Color.denCard)
-    )
+    .budgetCard()
   }
 
   /// Group up/down movers (edit mode): reorder affordance that works with
@@ -1193,16 +1183,31 @@ public struct BudgetHomeView: View {
     let remaining = category.remaining
     let remainingProgress =
       category.planned > 0 ? Double(remaining) / Double(category.planned) : 0
-    return VStack(alignment: .leading, spacing: 6) {
-      HStack {
+    // Optimal-burn marker: where spend should be at this point in the month.
+    // Expense envelopes only — income rows track receipts, not burn.
+    let pace: Double? = income ? nil : monthPaceFraction()
+    return VStack(alignment: .leading, spacing: compact ? 4 : 6) {
+      HStack(alignment: .top) {
         Button {
           openDetail(category)
         } label: {
           VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
+              if let emoji = category.displayEmoji {
+                Text(emoji)
+                  .font(.subheadline)
+                  .accessibilityHidden(true)
+              } else if category.colorHex != nil {
+                Circle()
+                  .fill(category.accentColor)
+                  .frame(width: 8, height: 8)
+                  .accessibilityHidden(true)
+              }
               Text(category.name)
                 .font(.subheadline)
                 .foregroundStyle(.primary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
               if !income, let fund = store.fundState(for: category.id), fund.isAlive {
                 if fund.isFavorite {
                   Image(systemName: "star.fill")
@@ -1214,10 +1219,21 @@ public struct BudgetHomeView: View {
               dueChip(for: category)
             }
             lensCaption(category, income: income)
+            if !income, category.isOverspent {
+              Text(
+                "\(DiscreetMode.string(cents: category.spent - category.planned, discreet: discreet)) over — adjust or roll over?"
+              )
+              .font(.caption)
+              .foregroundStyle(.red)
+              .accessibilityLabel(
+                "\(category.name) is \(Money.string(cents: category.spent - category.planned)) over budget. Adjust the plan or roll the overspend over."
+              )
+            }
           }
         }
         .buttonStyle(.plain)
-        .accessibilityHint("Show details for \(category.name)")
+        .accessibilityLabel(envelopeAccessibilityLabel(category, income: income, pace: lens == .remaining ? nil : pace))
+        .accessibilityHint("Show ledger for \(category.name)")
         if isReordering, let group {
           categoryReorderButtons(category, in: group)
         }
@@ -1231,14 +1247,14 @@ public struct BudgetHomeView: View {
       case .planned:
         BudgetProgressBar(
           progress: income && category.planned == 0 && category.spent > 0 ? 1 : progress,
-          tint: income ? .green : (category.isOverspent ? .red : .green)
+          tint: income ? .green : nil,
+          pace: income ? nil : pace
         )
       case .spent:
-        BudgetProgressBar(
-          progress: progress,
-          tint: category.isOverspent ? .red : .green
-        )
+        BudgetProgressBar(progress: progress, pace: pace)
       case .remaining:
+        // Remaining reads as leftover (full → empty), so the burn-pace
+        // triangle doesn't apply — the blue bar + red-over state carry it.
         BudgetProgressBar(
           progress: remainingProgress,
           tint: category.isOverspent ? .red : .blue
@@ -1246,7 +1262,9 @@ public struct BudgetHomeView: View {
       }
     }
     .padding(.horizontal)
-    .padding(.vertical, 8)
+    .padding(.vertical, compact ? 4 : 8)
+    .contentShape(Rectangle())
+    .onTapGesture { openDetail(category) }
     .contextMenu {
       if !isLocked {
         Button("Details") { openDetail(category) }
@@ -1292,13 +1310,15 @@ public struct BudgetHomeView: View {
     // label/hint). The caption + value texts read as native elements.
   }
 
-  /// Due-date chip for funds (plan 11 §2): quiet countdown next to the name.
+  /// Due-date chip for funds (plan 11 §2, grid 2.0 countdown): quiet
+  /// relative countdown next to the name — "in 9d" far out, "due Fri"
+  /// inside the week, "due today" / "overdue" when it matters most.
   @ViewBuilder
   private func dueChip(for category: BudgetCategory) -> some View {
     if let fund = store.fundState(for: category.id), fund.isAlive,
       let due = fund.dueDate
     {
-      Text("Due \(due.formatted(.dateTime.month(.abbreviated).day()))")
+      Text(envelopeDueLabel(due: due))
         .font(.caption2.bold())
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
@@ -1349,22 +1369,23 @@ public struct BudgetHomeView: View {
     store.moveCategory(id: category.id, toGroup: group.id, at: idx + delta)
   }
 
-  /// Caption line under the name per lens (plan 11 §2).
+  /// Caption line under the name per lens (plan 11 §2). Discreet masks
+  /// every figure; the layout stays put so toggling doesn't jump rows.
   private func lensCaption(_ category: BudgetCategory, income: Bool) -> some View {
     Group {
       if income {
-        Text("received \(Money.string(cents: category.spent))")
+        Text("received \(DiscreetMode.string(cents: category.spent, discreet: discreet))")
           .foregroundStyle(.secondary)
       } else {
         switch lens {
         case .planned:
-          Text("spent \(Money.string(cents: category.spent)) · \(Money.string(cents: category.remaining)) left")
+          Text("spent \(DiscreetMode.string(cents: category.spent, discreet: discreet)) · \(DiscreetMode.string(cents: category.remaining, discreet: discreet)) left")
             .foregroundStyle(category.isOverspent ? .red : .secondary)
         case .spent:
-          Text("of \(Money.string(cents: category.planned)) planned")
+          Text("of \(DiscreetMode.string(cents: category.planned, discreet: discreet)) planned")
             .foregroundStyle(.secondary)
         case .remaining:
-          Text("spent \(Money.string(cents: category.spent)) of \(Money.string(cents: category.planned))")
+          Text("spent \(DiscreetMode.string(cents: category.spent, discreet: discreet)) of \(DiscreetMode.string(cents: category.planned, discreet: discreet))")
             .foregroundStyle(category.isOverspent ? .red : .secondary)
         }
       }
@@ -1373,14 +1394,44 @@ public struct BudgetHomeView: View {
     .monospacedDigit()
   }
 
+  /// Single VoiceOver label for the whole envelope row (tap-to-ledger):
+  /// name, figures, and pace position. Real amounts always read aloud even
+  /// in discreet mode — masking is visual only, and VoiceOver users opted
+  /// into hearing values through the rotor, not the screen.
+  private func envelopeAccessibilityLabel(
+    _ category: BudgetCategory, income: Bool, pace: Double?
+  ) -> String {
+    var parts = [category.name]
+    if income {
+      parts.append("received \(Money.string(cents: category.spent))")
+    } else {
+      switch lens {
+      case .planned:
+        parts.append(
+          "spent \(Money.string(cents: category.spent)) of \(Money.string(cents: category.planned)) planned, \(Money.string(cents: category.remaining)) left")
+      case .spent:
+        parts.append("spent \(Money.string(cents: category.spent))")
+      case .remaining:
+        parts.append("\(Money.string(cents: category.remaining)) left")
+      }
+      if category.isOverspent {
+        parts.append("over budget")
+      } else if let pace, category.planned > 0 {
+        let progress = Double(category.spent) / Double(category.planned)
+        parts.append(progress <= pace ? "on pace" : "ahead of pace")
+      }
+    }
+    return parts.joined(separator: ", ")
+  }
+
   /// Trailing value per lens: planned pill (tap to edit/cover), spent
-  /// actual, or remaining math.
+  /// actual, or remaining math. Discreet masks every figure.
   @ViewBuilder
   private func lensValue(
     _ category: BudgetCategory, income: Bool, progress: Double
   ) -> some View {
     if income {
-      Text(Money.string(cents: category.spent))
+      Text(DiscreetMode.string(cents: category.spent, discreet: discreet))
         .font(.subheadline.bold())
         .monospacedDigit()
         .foregroundStyle(.green)
@@ -1394,7 +1445,7 @@ public struct BudgetHomeView: View {
           if isLocked { return }
           if category.isOverspent { coveringCategory = category } else { editingCategory = category }
         } label: {
-          Text(Money.string(cents: category.planned))
+          Text(DiscreetMode.string(cents: category.planned, discreet: discreet))
             .font(.subheadline.bold())
             .monospacedDigit()
             .foregroundStyle(category.isOverspent ? .red : .primary)
@@ -1409,14 +1460,14 @@ public struct BudgetHomeView: View {
         .disabled(isLocked)
         .accessibilityHint(category.isOverspent ? "Cover the gap in \(category.name)" : "Edit planned amount for \(category.name)")
       case .spent:
-        Text(Money.string(cents: category.spent))
+        Text(DiscreetMode.string(cents: category.spent, discreet: discreet))
           .font(.subheadline.bold())
           .monospacedDigit()
           .foregroundStyle(category.isOverspent ? .red : .primary)
           .padding(.horizontal, 10)
           .padding(.vertical, 6)
       case .remaining:
-        Text(Money.string(cents: category.remaining))
+        Text(DiscreetMode.string(cents: category.remaining, discreet: discreet))
           .font(.subheadline.bold())
           .monospacedDigit()
           .foregroundStyle(category.isOverspent ? .red : .blue)
@@ -1481,10 +1532,7 @@ public struct BudgetHomeView: View {
     .frame(maxWidth: .infinity)
     .padding(.vertical, 24)
     .padding(.horizontal)
-    .background(
-      RoundedRectangle(cornerRadius: 12)
-        .fill(Color.denCard)
-    )
+    .budgetCard()
   }
 }
 

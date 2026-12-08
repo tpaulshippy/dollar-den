@@ -36,15 +36,18 @@ public enum LensMemory {
 public struct LeftToAssignHero: View {
   public var left: Int
   public var hasPlan: Bool
+  public var discreet: Bool
   public var onAddIncome: () -> Void
   public var onFixOverspend: () -> Void
 
   public init(
-    left: Int, hasPlan: Bool, onAddIncome: @escaping () -> Void = {},
+    left: Int, hasPlan: Bool, discreet: Bool = false,
+    onAddIncome: @escaping () -> Void = {},
     onFixOverspend: @escaping () -> Void = {}
   ) {
     self.left = left
     self.hasPlan = hasPlan
+    self.discreet = discreet
     self.onAddIncome = onAddIncome
     self.onFixOverspend = onFixOverspend
   }
@@ -73,7 +76,7 @@ public struct LeftToAssignHero: View {
           .font(.subheadline)
           .foregroundStyle(.secondary)
           .accessibilityAddTraits(.isHeader)
-        Text(Money.string(cents: left))
+        Text(DiscreetMode.string(cents: left, discreet: discreet))
           .font(.largeTitle.bold())
           .monospacedDigit()
           .foregroundStyle(heroColor)
@@ -85,7 +88,7 @@ public struct LeftToAssignHero: View {
       }
       .accessibilityElement(children: .combine)
       .accessibilityLabel(
-        "Ready to place, \(Money.string(cents: left)). \(heroMessage)")
+        "Ready to place, \(Money.string(cents: left)). \(message(discreet: false))")
       if state == .empty || state == .over {
         Button(state == .empty ? "Add planned income" : "Fix overspending") {
           if state == .empty { onAddIncome() } else { onFixOverspend() }
@@ -102,10 +105,7 @@ public struct LeftToAssignHero: View {
     }
     .frame(maxWidth: .infinity)
     .padding(.vertical, 20)
-    .background(
-      RoundedRectangle(cornerRadius: 12)
-        .fill(Color.denCard)
-    )
+    .budgetCard()
   }
 
   private var heroColor: Color {
@@ -117,16 +117,22 @@ public struct LeftToAssignHero: View {
     }
   }
 
-  private var heroMessage: String {
+  private var heroMessage: String { message(discreet: discreet) }
+
+  /// VoiceOver always hears real amounts (masking is visual only); the
+  /// visible string masks when discreet is on.
+  private func message(discreet: Bool) -> String {
+    let masked = DiscreetMode.string(cents: left, discreet: discreet)
+    let absMasked = DiscreetMode.string(cents: -left, discreet: discreet)
     switch state {
     case .empty:
       return "Set your planned income, then put every dollar somewhere."
     case .assigned:
       return "Every dollar's spoken for 🎉"
     case .unassigned:
-      return "\(Money.string(cents: left)) still looking for a home"
+      return "\(masked) still looking for a home"
     case .over:
-      return "Over by \(Money.string(cents: -left)) — trim a plan or cover the gap"
+      return "Over by \(absMasked) — trim a plan or cover the gap"
     }
   }
 }
@@ -187,34 +193,68 @@ public struct LensToggle: View {
 
 // MARK: Progress bar
 
-/// Thin rounded progress bar with semantic tint. Custom shapes (not
-/// `ProgressView`) so completed/remaining render identically on-device and
-/// in the CPU screenshot renderer, with no animation to gate for Reduce
-/// Motion (the value just renders).
+/// Thin rounded progress bar with semantic tint + optimal-pace marker.
+/// Custom shapes (not `ProgressView`) so completed/remaining render
+/// identically on-device and in the CPU screenshot renderer, with no
+/// animation to gate for Reduce Motion (the value just renders).
+///
+/// - `tint`: explicit override (legacy call sites). `nil` (default) uses
+///   `EnvelopeSpendStyle` — green, amber at 85% as a gentle nudge, red over.
+/// - `pace`: optimal-burn fraction (0...1, e.g. `monthPaceFraction()`).
+///   Renders a small downward triangle above the bar. `nil` hides it.
 public struct BudgetProgressBar: View {
   public var progress: Double
-  public var tint: Color
+  public var tint: Color?
+  public var pace: Double?
 
-  public init(progress: Double, tint: Color = .green) {
+  public init(progress: Double, tint: Color? = nil, pace: Double? = nil) {
     self.progress = progress
     self.tint = tint
+    self.pace = pace
+  }
+
+  private var resolvedTint: Color {
+    if let tint { return tint }
+    let clamped = min(max(progress, 0), 1)
+    let overspent = progress > 1
+    return EnvelopeSpendStyle.tint(progress: clamped, overspent: overspent)
   }
 
   public var body: some View {
-    GeometryReader { proxy in
-      let clamped = min(max(progress, 0), 1)
-      ZStack(alignment: .leading) {
-        RoundedRectangle(cornerRadius: 3)
-          .fill(Color.denCardSubtle)
-          .frame(height: 6)
-        RoundedRectangle(cornerRadius: 3)
-          .fill(tint)
-          .frame(width: proxy.size.width * clamped, height: 6)
+    VStack(spacing: 1) {
+      if let pace {
+        GeometryReader { proxy in
+          let clampedPace = min(max(pace, 0), 1)
+          PaceTriangle()
+            .position(
+              x: markerX(clampedPace, width: proxy.size.width),
+              y: 4
+            )
+        }
+        .frame(height: 8)
+      }
+      GeometryReader { proxy in
+        let clamped = min(max(progress, 0), 1)
+        ZStack(alignment: .leading) {
+          RoundedRectangle(cornerRadius: 3)
+            .fill(Color.denCardSubtle)
+            .frame(height: 6)
+          RoundedRectangle(cornerRadius: 3)
+            .fill(resolvedTint)
+            .frame(width: proxy.size.width * clamped, height: 6)
+        }
+        .frame(height: 6)
       }
       .frame(height: 6)
     }
-    .frame(height: 6)
     .accessibilityHidden(true)
+  }
+
+  /// Keeps the 9pt triangle fully inside the bar at the 0/1 edges.
+  private func markerX(_ pace: Double, width: CGFloat) -> CGFloat {
+    let half: CGFloat = 4.5
+    guard width > half * 2 else { return width / 2 }
+    return half + pace * (width - half * 2)
   }
 }
 
