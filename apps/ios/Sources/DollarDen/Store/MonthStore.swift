@@ -308,6 +308,13 @@ public final class MonthStore: ObservableObject {
     if applied > 0 {
       noteActivity(monthKey: monthKey, applied: applied)
     }
+    // Recurring schedules materialize on open (plan 02 §3): due in-month
+    // occurrences post once (deterministic ids — replays never dupe).
+    // Closed months stay immutable (the call no-ops when closed).
+    let posted = store.materializeSchedules()
+    if posted > 0 {
+      noteActivity(monthKey: monthKey, applied: posted)
+    }
     if descriptor(for: monthKey) == nil {
       var d = MonthDescriptor(monthKey: monthKey)
       d.updatedAt = Date()
@@ -491,9 +498,10 @@ public final class MonthStore: ObservableObject {
         categories: group.categories.map { cat in
           BudgetCategory(
             id: cat.id, name: cat.name,
-            // Negative carries (debt) bite the draft plan, floored at zero.
+<            // Negative carries (debt) bite the draft plan, floored at zero.
             planned: max(0, cat.planned + (carriedByID[cat.id] ?? 0)), spent: 0,
-            carryover: cat.carryover, isHidden: cat.isHidden)
+            carryover: cat.carryover, isHidden: cat.isHidden,
+            goalDef: cat.goalDef)
         })
     }
     let draft = BudgetStore(monthKey: nextKey, directory: directoryURL, outbox: outbox)
@@ -548,7 +556,7 @@ public final class MonthStore: ObservableObject {
       fundWrites.append((.fund(clone), nextKey))
     }
     draft.coordinatorAppendFundStates(clonedFunds)
-    // Clone live debts (plan 04 §2): balances carry forward month-to-month
+<    // Clone live debts (plan 04 §2): balances carry forward month-to-month
     // (same ids, new month scope, fresh clock) so the new month opens with
     // the same payoff picture. Each month is an independent snapshot after
     // that — edits and deletes apply to that month only and do NOT fan out
@@ -564,6 +572,17 @@ public final class MonthStore: ObservableObject {
       loanWrites.append((.loan(clone), nextKey))
     }
     draft.coordinatorAppendLoans(clonedLoans)
+    // Automation carries forward (plan 02): rules + schedules clone with
+    // stable ids (posting keys include schedule id + day and only fire
+    // in-month occurrences — no dupes). Tombstoned rows stay behind.
+    var ruleWrites: [(change: OutboxChange, monthKey: String)] = []
+    let clonedRules = source.rules.filter(\.isAlive)
+    draft.coordinatorAppendRules(clonedRules)
+    for row in clonedRules { ruleWrites.append((.rule(row), nextKey)) }
+    var scheduleWrites: [(change: OutboxChange, monthKey: String)] = []
+    let clonedSchedules = source.schedules.filter(\.isAlive)
+    draft.coordinatorAppendSchedules(clonedSchedules)
+    for row in clonedSchedules { scheduleWrites.append((.recurSchedule(row), nextKey)) }
     // Announce the draft's structure alongside the descriptor (P1-3): without
     // this, a peer opening the draft month has no `.structure` page and sees
     // an empty plan until a later edit enqueues one. Row envelopes (above)
@@ -575,7 +594,7 @@ public final class MonthStore: ObservableObject {
     descriptors.append(d)
     monthVersions[nextKey] = SyncEngine.v2ISO.string(from: d.updatedAt)
     persistLedger()
-    outbox.append(contentsOf: [(.month(d), "")] + [(.structure(draftStructure), nextKey)] + expectationWrites + fundWrites + loanWrites)
+<    outbox.append(contentsOf: [(.month(d), "")] + [(.structure(draftStructure), nextKey)] + expectationWrites + fundWrites + loanWrites + ruleWrites + scheduleWrites)
     // Single snapshot persist for the whole draft (structure + rows above
     // mutate in-memory only).
     draft.saveSnapshotForCoordinator()

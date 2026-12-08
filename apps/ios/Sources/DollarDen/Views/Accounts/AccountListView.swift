@@ -90,6 +90,8 @@ public struct AccountListView: View {
         }
       }
       balancerSection
+      // Recurring rail (plan 02 §3): upcoming/due/missed schedules.
+      SchedulesRailCard(store: store)
     }
     .padding()
   }
