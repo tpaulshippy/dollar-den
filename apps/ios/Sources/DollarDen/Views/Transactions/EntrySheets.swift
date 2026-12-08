@@ -361,8 +361,11 @@ public struct TransactionEntrySheet: View {
             Button {
               go()
             } label: {
-              Label("Add account", systemImage: "plus.circle")
-                .frame(minHeight: 44)
+              HStack(spacing: 6) {
+                Image(systemName: "plus.circle")
+                Text("Add account")
+              }
+              .frame(minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
             .accessibilityLabel("Add account")
