@@ -145,15 +145,24 @@ public struct InsightsView: View {
     let (income, expense) = breakdown
     let leaders = leaderboard
     let donut = donutRows
+    let spentTotal = points.last?.spentCumulative ?? 0
     return VStack(spacing: 16) {
       paceCard(points: points)
       forecastCard(points: points)
       donutCard(rows: donut)
+      // Trust · Delight (plan 03 lane G): additive playful layer. All three
+      // cards read the same derived selectors (paceCurve read-only) — no
+      // new store math, no new loads.
+      WorkHoursCard(spent: spentTotal, planned: EnvelopeMath.totalPlanned(store.month))
+      SpendHeatmapCard(monthKey: store.month.monthKey, points: points)
       breakdownCard(income: income, expense: expense)
       incomeSpendCard
       cashFlowCard
       netWorthCard
       trendCard
+      AwarenessQuizCard(
+        monthKey: store.month.monthKey, month: store.month,
+        transactions: store.transactions)
       leaderboardCard(leaders: leaders)
       balancesCard
       savedReportsCard
