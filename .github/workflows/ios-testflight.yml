@@ -21,7 +21,7 @@ name: Trigger Xcode Cloud (iOS only)
 on:
   workflow_dispatch:
   push:
-    branches: [master]
+    branches: [main]
     paths:
       - "apps/ios/**"
       - "apps/ios/DollarDen.xcodeproj/**"

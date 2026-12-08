@@ -6,7 +6,7 @@ on:
       - 'api/**'
       - '.github/workflows/api.yml'
   push:
-    branches: [master]
+    branches: [main]
     paths:
       - 'api/**'
       - '.github/workflows/api.yml'
@@ -34,9 +34,9 @@ jobs:
 
   deploy:
     name: deploy (D1 + worker to production)
-    # Production deploys only from master, and only after the unit tests and
+    # Production deploys only from main, and only after the unit tests and
     # the deploy dry-run gate pass on the same workflow run.
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-latest
     concurrency:
