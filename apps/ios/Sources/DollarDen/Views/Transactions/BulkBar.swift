@@ -119,6 +119,7 @@ public struct BulkUndoBanner: View {
     HStack {
       Text("\(appliedCount) transaction\(appliedCount == 1 ? "" : "s") updated")
         .font(.footnote)
+        .accessibilityLabel("\(appliedCount) transactions updated. Undo available.")
       Spacer()
       Button("Undo", action: onUndo)
         .font(.footnote.bold())
@@ -143,7 +144,7 @@ public struct BulkUndoBanner: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
     // Not `.combine`: with `.contain` above, Undo and Dismiss stay
     // separately reachable for VoiceOver.
@@ -183,6 +184,7 @@ public struct BulkCategoryPicker: View {
         }
       }
       .navigationTitle("Move to budget item")
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }
@@ -217,6 +219,7 @@ public struct BulkAccountPicker: View {
         }
       }
       .navigationTitle("Move to account")
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }

@@ -324,7 +324,7 @@ public struct InsightsView: View {
       .padding()
       .background(
         RoundedRectangle(cornerRadius: 12)
-          .fill(Color.secondary.opacity(0.12))
+          .fill(Color.denCard)
       )
     }
     .buttonStyle(.plain)
@@ -868,7 +868,7 @@ public struct InsightsView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -935,7 +935,7 @@ public struct InsightsView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -966,7 +966,7 @@ public struct InsightsView: View {
                     .padding(.vertical, 2)
                     .background(
                       RoundedRectangle(cornerRadius: 6)
-                        .fill(Color.secondary.opacity(0.15)))
+                        .fill(Color.denCardSubtle))
                     .foregroundStyle(.secondary)
                     .accessibilityLabel("Usually \(chip)")
                 }
@@ -996,7 +996,7 @@ public struct InsightsView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -1026,7 +1026,7 @@ public struct InsightsView: View {
                     .padding(.vertical, 2)
                     .background(
                       RoundedRectangle(cornerRadius: 6)
-                        .fill(Color.secondary.opacity(0.2)))
+                        .fill(Color.denCardSubtle))
                     .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -1056,7 +1056,7 @@ public struct InsightsView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 }

@@ -411,6 +411,8 @@ public struct BudgetHomeView: View {
       }
   }
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
   /// Home content without the navigation chrome (plan 11): the body wraps
   /// this in a `NavigationStack`; the screenshot harness renders it inside a
   /// plain `ScrollView` because `ImageRenderer` cannot host navigation
@@ -419,9 +421,7 @@ public struct BudgetHomeView: View {
     ScrollViewReader { proxy in
       ScrollView {
         homeVStack {
-          withAnimation {
-            proxy.scrollTo("overspent", anchor: .top)
-          }
+          denScroll(proxy, to: "overspent", reduceMotion: reduceMotion)
         }
       }
     }
@@ -668,7 +668,7 @@ public struct BudgetHomeView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -723,7 +723,7 @@ public struct BudgetHomeView: View {
       }
       .background(
         RoundedRectangle(cornerRadius: 12)
-          .fill(Color.secondary.opacity(0.08))
+          .fill(Color.denCardSubtle)
       )
     }
   }
@@ -811,7 +811,7 @@ public struct BudgetHomeView: View {
       .padding()
       .background(
         RoundedRectangle(cornerRadius: 12)
-          .fill(Color.secondary.opacity(0.12))
+          .fill(Color.denCard)
       )
     }
   }
@@ -834,7 +834,7 @@ public struct BudgetHomeView: View {
             .padding(.vertical, 2)
             .background(
               RoundedRectangle(cornerRadius: 6)
-                .fill(Color.secondary.opacity(0.2)))
+                .fill(Color.denCardSubtle))
             .foregroundStyle(.secondary)
         }
         Spacer()
@@ -904,7 +904,7 @@ public struct BudgetHomeView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 10)
-        .fill(Color.secondary.opacity(0.08))
+        .fill(Color.denCardSubtle)
     )
   }
 
@@ -963,7 +963,7 @@ public struct BudgetHomeView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -1024,7 +1024,7 @@ public struct BudgetHomeView: View {
       }
       .background(
         RoundedRectangle(cornerRadius: 12)
-          .fill(Color.secondary.opacity(0.12))
+          .fill(Color.denCard)
       )
     } else {
       incomeLineItemsCard
@@ -1083,7 +1083,7 @@ public struct BudgetHomeView: View {
     }
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
     .sheet(isPresented: $showingAddIncome) {
       AddIncomeSheet(store: store)
@@ -1200,7 +1200,7 @@ public struct BudgetHomeView: View {
         .padding()
         .background(
           RoundedRectangle(cornerRadius: 12)
-            .fill(Color.secondary.opacity(0.12))
+            .fill(Color.denCard)
         )
     } else {
       let gap = overspent.reduce(0) { $0 + ($1.spent - $1.planned) }
@@ -1256,7 +1256,7 @@ public struct BudgetHomeView: View {
       .padding()
       .background(
         RoundedRectangle(cornerRadius: 12)
-          .fill(Color.secondary.opacity(0.12))
+          .fill(Color.denCard)
       )
     }
   }
@@ -1364,7 +1364,7 @@ public struct BudgetHomeView: View {
     }
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -1685,7 +1685,7 @@ public struct BudgetHomeView: View {
             .padding(.vertical, 6)
             .background(
               RoundedRectangle(cornerRadius: 8)
-                .fill(Color.secondary.opacity(0.15))
+                .fill(Color.denCardSubtle)
             )
         }
         .buttonStyle(.plain)
@@ -1720,7 +1720,7 @@ public struct BudgetHomeView: View {
         .padding(.vertical, 6)
         .background(
           RoundedRectangle(cornerRadius: 8)
-            .fill(isLive ? Color.green.opacity(0.2) : Color.secondary.opacity(0.12))
+            .fill(isLive ? Color.green.opacity(0.2) : Color.denCard)
         )
         .foregroundStyle(isLive ? .green : .secondary)
     }
@@ -1770,7 +1770,7 @@ public struct BudgetHomeView: View {
     .padding(.horizontal)
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 }
@@ -1845,6 +1845,7 @@ private struct EditIncomeSheet: View {
         }
       }
       .navigationTitle("Planned income")
+      .denFullCard()
       .onAppear {
         draft = dollarsText(cents: store.month.plannedIncome)
       }
@@ -1972,6 +1973,7 @@ struct AddIncomeSheet: View {
         }
       }
       .navigationTitle("Add income")
+      .denFullCard()
       .onAppear {
         if categoryID == nil {
           // Prefer an untracked income category so Save is valid immediately.
@@ -2037,6 +2039,7 @@ struct IncomeDetailSheet: View {
         }
       }
       .navigationTitle(expectation?.name ?? "Paycheck")
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Done") { dismiss() }
@@ -2179,6 +2182,7 @@ struct FundDetailsSheet: View {
         }
       }
       .navigationTitle(category?.name ?? "Fund")
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }
@@ -2286,6 +2290,7 @@ struct AssignFundsSheet: View {
         }
       }
       .navigationTitle("Place Funds")
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }
@@ -2413,6 +2418,7 @@ private struct EditPlannedSheet: View {
         }
       }
       .navigationTitle("Place dollars")
+      .denFullCard()
       .onAppear {
         draft = dollarsText(cents: category.planned)
       }
@@ -2495,6 +2501,7 @@ public struct MoveMoneySheet: View {
         }
       }
       .navigationTitle("Cover the gap")
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }
