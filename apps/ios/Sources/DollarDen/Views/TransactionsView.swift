@@ -262,7 +262,7 @@ public struct TransactionsView: View {
             }
           }
         }
-        if !selectMode, !store.aliveTransactions.isEmpty {
+        if !selectMode, lastUndo == nil, !store.aliveTransactions.isEmpty {
           Button {
             showingAdd = true
           } label: {
@@ -276,6 +276,9 @@ public struct TransactionsView: View {
           .buttonStyle(.plain)
           .padding(.trailing, 20)
           .padding(.bottom, 16)
+          // FAB yields while the undo banner is up (banner sits below the
+          // List in normal flow, outside scroll content, so the 88pt
+          // content margin can't protect it).
           .accessibilityLabel("Add transaction")
           .accessibilityHint("Log spending, income, or a transfer")
         }

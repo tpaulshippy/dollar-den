@@ -122,12 +122,16 @@ public struct BulkUndoBanner: View {
       Spacer()
       Button("Undo", action: onUndo)
         .font(.footnote.bold())
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
       Button {
         onDismiss()
       } label: {
         Image(systemName: "xmark")
           .font(.footnote)
           .foregroundStyle(.secondary)
+          .frame(minWidth: 44, minHeight: 44)
+          .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .accessibilityLabel("Dismiss")
