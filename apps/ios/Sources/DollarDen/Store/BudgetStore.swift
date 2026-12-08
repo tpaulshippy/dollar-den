@@ -2903,13 +2903,19 @@ public final class BudgetStore: ObservableObject {
 
   /// Flag/unflag a budget item as a fund (plan 06 phase 1, targets plan 01).
   /// Creates or updates the row (`id` = category id); re-flagging revives a
-  /// tombstoned row. Unknown categories and negative targets are a no-op.
-  /// Flagging forces the category's carryover marker on (leftover carries
-  /// month-to-month); unflagging flips only the flag — target/due/favorite
-  /// AND plan-01 target fields stay as history, and the marker stays.
-  /// Updates overwrite the full field set (passing `nil` clears, like
-  /// `targetAmount`/`dueDate`); unflagging preserves history by not touching
-  /// any target field.
+  /// tombstoned row. Unknown categories and negative targets/weekly amounts
+  /// are a no-op. Flagging forces the category's carryover marker on
+  /// (leftover carries month-to-month); unflagging flips only the flag —
+  /// target/due/favorite AND plan-01 target fields stay as history, and the
+  /// marker stays.
+  ///
+  /// Split nil contract (plan 01 review): the legacy fields
+  /// (`targetAmount`/`dueDate`/`isFavorite`) overwrite — passing `nil`
+  /// clears, which is how the existing fund editor unsets a due date. The
+  /// plan-01 fields (`cadence`/`behavior`/`targetDate`/`weeklyAmount`)
+  /// preserve-on-`nil`, so the legacy editor path (which doesn't know them)
+  /// can never silently wipe a target; use `setFundTargetFields` for an
+  /// explicit overwrite/clear of exactly those four.
   public func setFundState(
     categoryID: UUID, isFund: Bool, targetAmount: Int? = nil,
     dueDate: Date? = nil, isFavorite: Bool = false,
@@ -2924,21 +2930,27 @@ public final class BudgetStore: ObservableObject {
     if let idx = fundStates.firstIndex(where: { $0.id == categoryID }) {
       let cur = fundStates[idx]
       if isFund {
+        // New-field comparison is against the effective (preserved) value,
+        // so a legacy save passing nils is a no-op on those fields.
+        let nextCadence = cadence ?? cur.cadence
+        let nextBehavior = behavior ?? cur.behavior
+        let nextTargetDate = targetDate ?? cur.targetDate
+        let nextWeeklyAmount = weeklyAmount ?? cur.weeklyAmount
         guard
           !cur.isFund || cur.targetAmount != targetAmount
             || cur.dueDate != dueDate || cur.isFavorite != isFavorite || cur.tombstone
-            || cur.cadence != cadence || cur.behavior != behavior
-            || cur.targetDate != targetDate || cur.weeklyAmount != weeklyAmount
+            || cur.cadence != nextCadence || cur.behavior != nextBehavior
+            || cur.targetDate != nextTargetDate || cur.weeklyAmount != nextWeeklyAmount
         else { return }
         fundStates[idx].isFund = true
         fundStates[idx].targetAmount = targetAmount
         fundStates[idx].dueDate = dueDate
         fundStates[idx].isFavorite = isFavorite
         fundStates[idx].tombstone = false
-        fundStates[idx].cadence = cadence
-        fundStates[idx].behavior = behavior
-        fundStates[idx].targetDate = targetDate
-        fundStates[idx].weeklyAmount = weeklyAmount
+        fundStates[idx].cadence = nextCadence
+        fundStates[idx].behavior = nextBehavior
+        fundStates[idx].targetDate = nextTargetDate
+        fundStates[idx].weeklyAmount = nextWeeklyAmount
       } else {
         // Unmake: flag off only (history preserved by construction).
         guard cur.isFund || cur.tombstone else { return }
@@ -2958,6 +2970,37 @@ public final class BudgetStore: ObservableObject {
       mutateCategory(id: categoryID) { $0.carryover = true }
     }
     outbox.append(.fund(fundStates.first(where: { $0.id == categoryID })!), monthKey: month.monthKey)
+    persistSnapshot()
+  }
+
+  /// Explicit overwrite/clear for exactly the plan-01 target fields (the
+  /// opt-in counterpart to `setFundState`'s preserve-on-`nil`): every field
+  /// is written as passed, so `nil` clears. Unknown categories, negative
+  /// `weeklyAmount`, and no-op writes (values already equal) enqueue
+  /// nothing. Unflagged rows keep their history contract — this edits the
+  /// fields, never the flag.
+  public func setFundTargetFields(
+    categoryID: UUID,
+    cadence: TargetCadence?,
+    behavior: TargetBehavior?,
+    targetDate: Date?,
+    weeklyAmount: Int?
+  ) {
+    guard !isClosed else { return }
+    guard findCategory(id: categoryID) != nil else { return }
+    if let weeklyAmount, weeklyAmount < 0 { return }
+    guard let idx = fundStates.firstIndex(where: { $0.id == categoryID }) else { return }
+    let cur = fundStates[idx]
+    guard
+      cur.cadence != cadence || cur.behavior != behavior
+        || cur.targetDate != targetDate || cur.weeklyAmount != weeklyAmount
+    else { return }
+    fundStates[idx].cadence = cadence
+    fundStates[idx].behavior = behavior
+    fundStates[idx].targetDate = targetDate
+    fundStates[idx].weeklyAmount = weeklyAmount
+    fundStates[idx].updatedAt = max(Date(), cur.updatedAt.addingTimeInterval(0.001))
+    outbox.append(.fund(fundStates[idx]), monthKey: month.monthKey)
     persistSnapshot()
   }
 
@@ -3149,8 +3192,12 @@ public final class BudgetStore: ObservableObject {
   /// adds to its category's `planned`, one structure clock bump, one outbox
   /// batch (one `.plan` envelope per touched category), one snapshot write.
   /// Unknown ids and non-positive amounts are skipped. Returns how many
-  /// categories were funded. Never overdraws on its own — pair with
-  /// `EnvelopeMath.waterfall(available:)` preview capping.
+  /// categories were funded.
+  ///
+  /// Capping is the caller's job (`EnvelopeMath.waterfall(available:)`
+  /// pre-caps the preview): this method deliberately does NOT clamp to
+  /// `leftToAssign`, because over-budget is a legal state (the hero has an
+  /// explicit "over" reading) and the store must stay able to represent it.
   @discardableResult
   public func applyWaterfall(_ allocations: [EnvelopeMath.WaterfallAllocation]) -> Int {
     guard !isClosed else { return 0 }

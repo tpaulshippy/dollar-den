@@ -815,6 +815,11 @@ public enum TargetMath {
   /// - `savedSoFar`: total saved toward a `byDate` total (defaults to
   ///   `carryIn + fundedThisMonth`); the month-start base subtracts this
   ///   month's funding back out so a fully-funded month reads `behind == 0`.
+  ///
+  /// `byDate` is envelope-blind, not spend-blind: the pace reads the current
+  /// envelope (`savedSoFar`, i.e. what is actually in it), so mid-month
+  /// spending lowers savings and raises the share — but there is no
+  /// spend-rate projection, saving is assumed linear from here to `due`.
   public static func need(
     for state: FundState, categoryID: UUID,
     carryIn: Int = 0, fundedThisMonth: Int = 0, savedSoFar: Int? = nil,
@@ -861,7 +866,9 @@ public enum TargetMath {
 
     let withinWeek = isDueWithinWeek(due, now: now, calendar: calendar)
     let behind = max(0, gross - funded)
-    let priority = withinWeek ? 3 : (behind > 0 ? 2 : 0)
+    // Funding urgency only: a fully-funded due-week target drops to 0
+    // (nothing to claim), an underfunded one to 3, any other gap to 2.
+    let priority = withinWeek && behind > 0 ? 3 : (behind > 0 ? 2 : 0)
     return TargetNeed(
       categoryID: categoryID, needThisMonth: gross, funded: funded,
       dueLabel: dueLabel(for: due, now: now, calendar: calendar),
@@ -1122,13 +1129,10 @@ public enum EnvelopeMath {
       let amount = min(want, remaining)
       guard amount > 0 else { return }
       remaining -= amount
-      // Same category can appear in several buckets (e.g. overspent AND
-      // targeted): merge so Apply sets each category once.
-      if let i = out.firstIndex(where: { $0.categoryID == categoryID }) {
-        out[i].amount += amount
-      } else {
-        out.append(WaterfallAllocation(categoryID: categoryID, amount: amount, bucket: bucket))
-      }
+      // One row per (category, bucket): a category can appear under several
+      // buckets (e.g. overspent AND targeted) and each bucket keeps its
+      // label; `applyWaterfall` sums per category when committing.
+      out.append(WaterfallAllocation(categoryID: categoryID, amount: amount, bucket: bucket))
     }
 
     // 1. Overspent cash (shortfall order, biggest first).

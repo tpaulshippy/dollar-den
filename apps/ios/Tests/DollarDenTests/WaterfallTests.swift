@@ -135,6 +135,13 @@ final class WaterfallTests: XCTestCase {
     XCTAssertTrue(need.dueWithinWeek)
     XCTAssertEqual(need.priority, 3)
     XCTAssertEqual(need.dueLabel, "in 3d")
+    // Fully funded: nothing to claim, urgency drops to 0.
+    let funded = TargetMath.need(
+      for: soon, categoryID: soon.id,
+      carryIn: 50_000, now: noon(2026, 1, 15), calendar: utc)
+    XCTAssertTrue(funded.dueWithinWeek)
+    XCTAssertEqual(funded.behind, 0)
+    XCTAssertEqual(funded.priority, 0)
   }
 
   // MARK: - Tolerant decoders
@@ -334,9 +341,7 @@ final class WaterfallTests: XCTestCase {
       targetDate: noon(2026, 6, 1))
     let needs = await store.targetNeeds(now: noon(2026, 1, 15), calendar: utc)
     let byID = Dictionary(uniqueKeysWithValues: needs.map { ($0.categoryID, $0) })
-    // Stack: 150 target, 100 planned → 50 behind (100k of balance ignored —
-    // carry only counts for refill; here remaining is 100 which is < carry
-    // test noise, so use the pure lane: behind = 150 − 100).
+    // Stack: 150 target, 100 planned → 50 behind (balance ignored).
     XCTAssertEqual(byID[stack.id]?.behind, 5_000)
     // Dated: Jan..Jun = 6 months → 120 share, nothing planned yet.
     XCTAssertEqual(byID[dated.id]?.behind, 12_000)
@@ -382,6 +387,67 @@ final class WaterfallTests: XCTestCase {
     XCTAssertFalse(kept.isFund)
     XCTAssertEqual(kept.behavior, .byDate)
     XCTAssertEqual(kept.targetAmount, 72_000)
+  }
+
+  /// P1 regression: the legacy fund editor path (target/due/favorite only —
+  /// `MonthlyPlanView` fund sheet) must never wipe plan-01 target fields it
+  /// doesn't know; only the explicit `setFundTargetFields` clears them.
+  func testLegacySavePreservesTargetFields() async throws {
+    let cat = BudgetCategory(name: "Ins", planned: 0)
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (store, outbox) = try await seedStore(dir: dir, month: monthWith([cat]))
+    let due = noon(2026, 6, 1)
+    await store.setFundState(
+      categoryID: cat.id, isFund: true, targetAmount: 72_000,
+      cadence: .monthly, behavior: .byDate, targetDate: due,
+      weeklyAmount: 4_000)
+
+    // Legacy-path save (exactly what the current fund sheet sends): new
+    // target fields unknown to it, so they must survive intact.
+    let base = outbox.pending.count
+    await store.setFundState(
+      categoryID: cat.id, isFund: true, targetAmount: 80_000,
+      dueDate: nil, isFavorite: true)
+    XCTAssertEqual(outbox.pending.count, base + 1, "legacy edit still enqueues its own write")
+    let keptOpt = await store.fundState(for: cat.id)
+    let kept = try XCTUnwrap(keptOpt)
+    XCTAssertEqual(kept.targetAmount, 80_000, "legacy fields still overwrite")
+    XCTAssertEqual(kept.cadence, .monthly)
+    XCTAssertEqual(kept.behavior, .byDate)
+    XCTAssertEqual(kept.targetDate, due)
+    XCTAssertEqual(kept.weeklyAmount, 4_000)
+
+    // Explicit clear API wipes exactly the four fields (nil clears) and
+    // nothing else; a second identical clear is a no-op.
+    await store.setFundTargetFields(
+      categoryID: cat.id, cadence: nil, behavior: nil,
+      targetDate: nil, weeklyAmount: nil)
+    let clearedOpt = await store.fundState(for: cat.id)
+    let cleared = try XCTUnwrap(clearedOpt)
+    XCTAssertNil(cleared.cadence)
+    XCTAssertNil(cleared.behavior)
+    XCTAssertNil(cleared.targetDate)
+    XCTAssertNil(cleared.weeklyAmount)
+    XCTAssertEqual(cleared.targetAmount, 80_000, "legacy fields untouched by the clear")
+    XCTAssertTrue(cleared.isFund, "flag untouched by the clear")
+    let base2 = outbox.pending.count
+    await store.setFundTargetFields(
+      categoryID: cat.id, cadence: nil, behavior: nil,
+      targetDate: nil, weeklyAmount: nil)
+    XCTAssertEqual(outbox.pending.count, base2, "identical clear enqueues nothing")
+
+    // Guards: unknown categories and negative weekly amounts refuse.
+    let base3 = outbox.pending.count
+    await store.setFundTargetFields(
+      categoryID: UUID(), cadence: .weekly, behavior: .setAsideAnother,
+      targetDate: nil, weeklyAmount: 100)
+    await store.setFundTargetFields(
+      categoryID: cat.id, cadence: .weekly, behavior: .setAsideAnother,
+      targetDate: nil, weeklyAmount: -1)
+    XCTAssertEqual(outbox.pending.count, base3)
+    let untouchedOpt = await store.fundState(for: cat.id)
+    XCTAssertNil(try XCTUnwrap(untouchedOpt).cadence)
   }
 
   // MARK: - Rollover carry choices
