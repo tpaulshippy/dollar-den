@@ -19,3 +19,5 @@ binding = "DB"
 database_name = "dollarden"
 # Fill in after `wrangler d1 create dollarden` (see README.md).
 database_id = "00000000-0000-0000-0000-000000000000"
+
+workers_dev = true
