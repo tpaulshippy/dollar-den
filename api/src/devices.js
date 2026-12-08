@@ -366,3 +366,30 @@ export async function revokeDevice(req, env, targetId) {
   }
   return ok({ revoked: true });
 }
+
+// GET /sync/:hash/devices (signed): list the active (non-revoked)
+// devices bound to :hash. The signer must be an active device bound to
+// :hash (401 bad sig/revoked, 403 household-mismatch including legacy
+// unbound) -> 200 {devices: [{deviceId, displayName, boundAt}]} ordered by
+// bound_at. Revoked devices are excluded: they cannot sync, and recovery
+// means a NEW deviceId. No oracle concern: only enrolled members of the
+// household can call it, and the hash shape is validated before auth (same
+// order as the invite routes).
+export async function listDevices(req, env, hash) {
+  const auth = await authenticateDevice(req, env);
+  if (!auth) return err('unauthorized', 401);
+  if ((await getBinding(env.DB, auth.deviceId)) !== hash) {
+    return err('household-mismatch', 403);
+  }
+  const rows = await env.DB.prepare(
+    `SELECT d.device_id AS deviceId, d.display_name AS displayName,
+            h.bound_at AS boundAt
+     FROM device_households h
+     JOIN devices d ON d.device_id = h.device_id
+     WHERE h.household_hash = ? AND d.revoked_at IS NULL
+     ORDER BY h.bound_at ASC, d.device_id ASC`,
+  )
+    .bind(hash)
+    .all();
+  return ok({ devices: rows.results ?? [] });
+}

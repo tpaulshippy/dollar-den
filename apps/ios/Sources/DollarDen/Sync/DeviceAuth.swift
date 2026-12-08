@@ -217,6 +217,37 @@ public enum DeviceAuth {
     var expiresAt: String
   }
 
+  struct DevicesResponse: Decodable {
+    var status: String
+    var data: DevicesData
+  }
+
+  struct DevicesData: Decodable {
+    var devices: [EnrolledDevicePayload]
+  }
+
+  struct EnrolledDevicePayload: Decodable {
+    var deviceId: String
+    var displayName: String
+    var boundAt: Int
+  }
+
+  /// One enrolled device as listed by `GET /sync/:hash/devices`:
+  /// active (non-revoked) devices bound to the household, oldest first.
+  /// `boundAt` is the server's unix-seconds bind time (nil when missing).
+  public struct EnrolledDevice: Sendable, Equatable, Identifiable {
+    public var id: String { deviceId }
+    public var deviceId: String
+    public var displayName: String
+    public var boundAt: Date?
+
+    /// Human label: the display name when set, else a short device-id
+    /// prefix (never the full id — it is a bearer-adjacent identifier).
+    public var label: String {
+      displayName.isEmpty ? "Device …\(deviceId.suffix(4))" : displayName
+    }
+  }
+
   /// Household-bound server invite minted by `mintInviteCode` (single-use,
   /// 24h). Distinct from the kc3 file-key invite: this authorizes
   /// *enrollment* and carries no key material.
@@ -300,5 +331,68 @@ public enum DeviceAuth {
     guard http.statusCode == 201 else { throw AuthError.http(http.statusCode) }
     let decoded = try JSONDecoder().decode(InviteResponse.self, from: data)
     return ServerInvite(code: decoded.data.code, expiresAt: decoded.data.expiresAt)
+  }
+
+  /// Sign a device-authenticated request with an (usually empty) body.
+  /// Shared by the list + revoke calls below; `mintInviteCode` keeps its
+  /// own inline signer (unchanged behavior).
+  private static func signedRequest(
+    method: String, url: URL, credentials: Credentials, session: URLSession = .shared
+  ) async throws -> (Data, HTTPURLResponse) {
+    let body = Data()
+    let ts = String(Int(Date().timeIntervalSince1970 * 1000))
+    let pathAndQuery = SyncClient.signedPath(for: url)
+    let canonical = canonicalString(
+      method: method, pathAndQuery: pathAndQuery, ts: ts, body: body)
+    let sig = Data(try credentials.privateKey.signature(for: Data(canonical.utf8)))
+      .base64EncodedString()
+    var request = URLRequest(url: url)
+    request.httpMethod = method
+    request.httpBody = body
+    request.setValue(credentials.deviceId.uuidString, forHTTPHeaderField: "x-device-id")
+    request.setValue(ts, forHTTPHeaderField: "x-device-ts")
+    request.setValue(sig, forHTTPHeaderField: "x-device-sig")
+    let (data, response) = try await session.data(for: request)
+    guard let http = response as? HTTPURLResponse else {
+      throw AuthError.http(-1)
+    }
+    return (data, http)
+  }
+
+  /// GET `{baseURL}/sync/:hash/devices` (device-signed): the active
+  /// (non-revoked) devices bound to `householdHash`, oldest first. The
+  /// caller must already be enrolled and bound (else 401/403).
+  public static func listDevices(
+    baseURL: URL, householdHash: String, session: URLSession = .shared
+  ) async throws -> [EnrolledDevice] {
+    let creds = try ensureCredentials()
+    let url = baseURL.appendingPathComponent("sync/\(householdHash)/devices")
+    let (data, http) = try await signedRequest(
+      method: "GET", url: url, credentials: creds, session: session)
+    guard http.statusCode == 200 else { throw AuthError.http(http.statusCode) }
+    let decoded = try JSONDecoder().decode(DevicesResponse.self, from: data)
+    return decoded.data.devices.map {
+      EnrolledDevice(
+        deviceId: $0.deviceId, displayName: $0.displayName,
+        boundAt: $0.boundAt > 0 ? Date(timeIntervalSince1970: Double($0.boundAt)) : nil)
+    }
+  }
+
+  /// POST `{baseURL}/devices/:id/revoke` (device-signed): revoke THIS
+  /// device's enrollment. The server only allows self-revocation (signer
+  /// must equal the target), so there is no `target` parameter — the
+  /// device list shows every enrolled device, but only this device's row
+  /// offers removal. On success the local credentials rotate to a fresh
+  /// deviceId + keypair: a revoked device re-enrolling gets 410, so
+  /// rejoining means a NEW deviceId plus a fresh server code from the host.
+  public static func revokeThisDevice(
+    baseURL: URL, session: URLSession = .shared
+  ) async throws {
+    let creds = try ensureCredentials()
+    let url = baseURL.appendingPathComponent("devices/\(creds.deviceId.uuidString)/revoke")
+    let (_, http) = try await signedRequest(
+      method: "POST", url: url, credentials: creds, session: session)
+    guard http.statusCode == 200 else { throw AuthError.http(http.statusCode) }
+    _ = try rotateCredentials()
   }
 }
