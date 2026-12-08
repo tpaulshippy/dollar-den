@@ -24,9 +24,9 @@ public final class SessionManager: ObservableObject {
   public var accountID: String? { username }
 
   private let baseURL: URL
-  private static let service = "den.dollar.session"
-  private static let account = "jwt"
-  private static let usernameKey = "den.dollar.session.username"
+  private nonisolated static let service = "den.dollar.session"
+  private nonisolated static let account = "jwt"
+  private nonisolated static let usernameKey = "den.dollar.session.username"
 
   /// Last signed-in username without needing an instance (used by the app
   /// entry to pick the account-scoped directory before the session exists).

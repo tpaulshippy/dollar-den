@@ -1,4 +1,10 @@
-import DollarDen
+#if SWIFT_PACKAGE
+  // SwiftPM builds the app as a separate `DollarDenApp` module depending on
+  // the `DollarDen` library, so the import is required there. The Xcode
+  // project compiles both directories into the single `DollarDen` app
+  // target, where importing the own module warns — hence conditional.
+  import DollarDen
+#endif
 import Foundation
 import SwiftUI
 

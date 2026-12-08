@@ -934,7 +934,7 @@ public enum Money {
   /// Call-site behavior is unchanged when the parameter is omitted.
   public static func string(cents: Int, currencyCode: String? = nil) -> String {
     let f = formatter
-    f.currencyCode = currencyCode ?? Locale.current.currencyCode ?? "USD"
+    f.currencyCode = currencyCode ?? Locale.current.currency?.identifier ?? "USD"
     return f.string(from: NSNumber(value: Double(cents) / 100.0)) ?? "\(cents)"
   }
 }
@@ -942,6 +942,6 @@ public enum Money {
 /// Shared `Identifiable` conformance for sheet routing (`.sheet(item:)` over
 /// an optional `UUID`, e.g. the transfer-counterpart jump). File-local before
 /// — kept here so every view shares the one conformance.
-extension UUID: Identifiable {
+extension UUID: @retroactive Identifiable {
   public var id: UUID { self }
 }
