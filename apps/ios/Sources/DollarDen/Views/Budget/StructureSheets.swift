@@ -544,7 +544,6 @@ public struct BudgetItemDetailSheet: View {
           }
           .buttonStyle(.plain)
           .foregroundStyle(.green)
-          .disabled(store.isClosed)
           .accessibilityHint("Save the emoji and color for \(category.name)")
         }
       }

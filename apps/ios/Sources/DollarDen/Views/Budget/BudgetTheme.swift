@@ -168,9 +168,11 @@ public func envelopeDueLabel(due: Date, today: Date = Date()) -> String {
 // MARK: Discreet mode (eye-toggle)
 
 /// Per-device discreet flag (plan 03): masks every money figure as •••.
-/// UserDefaults only — never synced, never leaves the device.
+/// UserDefaults only — never synced, never leaves the device. Views read it
+/// via `@AppStorage(DiscreetMode.key)` so toggling re-renders live; masking
+/// is visual only (VoiceOver still hears real amounts).
 public enum DiscreetMode {
-  @AppStorage("dd.discreetMode") public static var isOn: Bool = false
+  public static let key = "dd.discreetMode"
 
   /// Masked or real money text. Discreet keeps digit width roughly stable
   /// so rows don't jump when toggled.
@@ -184,7 +186,7 @@ public enum DiscreetMode {
 /// Per-device compact-row flag (plan 03): denser envelope rows for big
 /// budgets. UserDefaults only.
 public enum CompactRows {
-  @AppStorage("dd.compactRows") public static var isOn: Bool = false
+  public static let key = "dd.compactRows"
 }
 
 // MARK: Category identity (emoji + color, both optional)

@@ -1,5 +1,6 @@
-import AppKit
+import CoreGraphics
 import Foundation
+import ImageIO
 import SwiftUI
 import XCTest
 
@@ -68,11 +69,11 @@ final class EnvelopeGrid2Screenshots: XCTestCase {
     discreet: Bool = false, compact: Bool = false,
     name: String
   ) throws {
-    UserDefaults.standard.set(discreet, forKey: "dd.discreetMode")
-    UserDefaults.standard.set(compact, forKey: "dd.compactRows")
+    UserDefaults.standard.set(discreet, forKey: DiscreetMode.key)
+    UserDefaults.standard.set(compact, forKey: CompactRows.key)
     defer {
-      UserDefaults.standard.set(false, forKey: "dd.discreetMode")
-      UserDefaults.standard.set(false, forKey: "dd.compactRows")
+      UserDefaults.standard.set(false, forKey: DiscreetMode.key)
+      UserDefaults.standard.set(false, forKey: CompactRows.key)
     }
     // Opaque page backdrop (what the NavigationStack gives on device):
     // without it the renderer composites over transparency and light-mode
@@ -82,16 +83,23 @@ final class EnvelopeGrid2Screenshots: XCTestCase {
       .frame(width: 390)
       .background(page)
       .environment(\.colorScheme, scheme)
+    // CGImage + ImageIO (not AppKit/NSImage) so this harness also compiles
+    // for the iOS test destination, not just the macOS host.
     let renderer = ImageRenderer(content: view)
     renderer.scale = 2
-    let image = try XCTUnwrap(renderer.nsImage, "ImageRenderer produced no image (\(name))")
-    guard let tiff = image.tiffRepresentation,
-      let rep = NSBitmapImageRep(data: tiff),
-      let png = rep.representation(using: .png, properties: [:])
-    else { throw NSError(domain: "screenshots", code: 1, userInfo: [NSLocalizedDescriptionKey: "PNG encode failed (\(name))"]) }
+    guard let cg = renderer.cgImage else {
+      throw NSError(domain: "screenshots", code: 1, userInfo: [NSLocalizedDescriptionKey: "ImageRenderer produced no image (\(name))"])
+    }
     let outDir = URL(fileURLWithPath: "/tmp/dd-envelope-grid2")
     try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-    try png.write(to: outDir.appendingPathComponent("\(name).png"), options: .atomic)
+    let outURL = outDir.appendingPathComponent("\(name).png")
+    guard let dest = CGImageDestinationCreateWithURL(outURL as CFURL, "public.png" as CFString, 1, nil) else {
+      throw NSError(domain: "screenshots", code: 2, userInfo: [NSLocalizedDescriptionKey: "CGImageDestination failed (\(name))"])
+    }
+    CGImageDestinationAddImage(dest, cg, nil)
+    guard CGImageDestinationFinalize(dest) else {
+      throw NSError(domain: "screenshots", code: 3, userInfo: [NSLocalizedDescriptionKey: "PNG finalize failed (\(name))"])
+    }
   }
 
   func testRenderEnvelopeGridShots() throws {

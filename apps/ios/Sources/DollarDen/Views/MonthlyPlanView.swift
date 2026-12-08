@@ -124,8 +124,8 @@ public struct BudgetHomeView: View {
   @State private var draftPreview: RolloverPreview?
   @State private var monthMenuKey = ""
   /// Envelope grid 2.0 display prefs (per-device, never synced).
-  @AppStorage("dd.discreetMode") private var discreet = false
-  @AppStorage("dd.compactRows") private var compact = false
+  @AppStorage(DiscreetMode.key) private var discreet = false
+  @AppStorage(CompactRows.key) private var compact = false
 
   public init(
     store: BudgetStore, outbox: OutboxStore, coordinator: MonthStore? = nil,
@@ -1243,28 +1243,33 @@ public struct BudgetHomeView: View {
         }
         lensValue(category, income: income, progress: progress)
       }
-      switch lens {
-      case .planned:
-        BudgetProgressBar(
-          progress: income && category.planned == 0 && category.spent > 0 ? 1 : progress,
-          tint: income ? .green : nil,
-          pace: income ? nil : pace
-        )
-      case .spent:
-        BudgetProgressBar(progress: progress, pace: pace)
-      case .remaining:
-        // Remaining reads as leftover (full → empty), so the burn-pace
-        // triangle doesn't apply — the blue bar + red-over state carry it.
-        BudgetProgressBar(
-          progress: remainingProgress,
-          tint: category.isOverspent ? .red : .blue
-        )
+      // Tap-to-ledger bar: a plain button (not a container onTapGesture,
+      // which would double-fire alongside the pill buttons and race two
+      // sheets).
+      Button { openDetail(category) } label: {
+        switch lens {
+        case .planned:
+          BudgetProgressBar(
+            progress: income && category.planned == 0 && category.spent > 0 ? 1 : progress,
+            tint: income ? .green : nil,
+            pace: income ? nil : pace
+          )
+        case .spent:
+          BudgetProgressBar(progress: progress, pace: pace)
+        case .remaining:
+          // Remaining reads as leftover (full → empty), so the burn-pace
+          // triangle doesn't apply — the blue bar + red-over state carry it.
+          BudgetProgressBar(
+            progress: remainingProgress,
+            tint: category.isOverspent ? .red : .blue
+          )
+        }
       }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Show ledger for \(category.name)")
     }
     .padding(.horizontal)
     .padding(.vertical, compact ? 4 : 8)
-    .contentShape(Rectangle())
-    .onTapGesture { openDetail(category) }
     .contextMenu {
       if !isLocked {
         Button("Details") { openDetail(category) }
