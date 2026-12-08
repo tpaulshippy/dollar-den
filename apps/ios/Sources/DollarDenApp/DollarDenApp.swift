@@ -285,6 +285,15 @@ public struct DollarDenApp: App {
   /// Simulator month, and the reason this stays out of release).
   #if DEBUG
   @MainActor static func seedScreenshotMonth(store: BudgetStore) {
+    // Idempotent harness seed: re-launches must not duplicate groups,
+    // expectations, transactions, or loans. The flag is month-scoped so a
+    // new month still seeds fresh.
+    let seedFlag = "dd-screenshot-seeded-\(store.month.monthKey)"
+    guard !UserDefaults.standard.bool(forKey: seedFlag) else { return }
+    UserDefaults.standard.set(true, forKey: seedFlag)
+    // Saved reports are harness state, not user data in a throwaway sim —
+    // clear them so re-runs start from the same dashboard.
+    UserDefaults.standard.removeObject(forKey: "dollar-den.saved-reports")
     for key in UserDefaults.standard.dictionaryRepresentation().keys
     where key.hasPrefix("debt.") {
       UserDefaults.standard.removeObject(forKey: key)

@@ -35,10 +35,10 @@ public struct YearReviewCard: View {
       LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
         statTile(
           title: "Spent", value: Money.string(cents: review.totalSpent),
-          detail: "\(review.monthsActive) active months")
+          detail: "avg \(Money.string(cents: review.averageMonthlySpend))/month spent · \(review.monthsActive) active months")
         statTile(
           title: "Received", value: Money.string(cents: review.totalIncome),
-          detail: "avg \(Money.string(cents: review.averageMonthlySpend))/mo spent")
+          detail: "\(review.monthsActive) active months")
         if let rate = review.savingsRate {
           statTile(
             title: "Saved", value: "\(Int((rate * 100).rounded()))%",
@@ -108,7 +108,8 @@ public struct YearReviewCard: View {
 
   private func statTile(title: String, value: String, detail: String) -> some View {
     VStack(alignment: .leading, spacing: 2) {
-      Text(title.uppercased())
+      Text(title)
+        .textCase(.uppercase)
         .font(.caption2.bold())
         .foregroundStyle(.secondary)
       Text(value)
@@ -158,6 +159,7 @@ public struct YearInReviewShareSection: View {
 
   @State private var shareURL: URL?
   @State private var shareError: String?
+  @State private var isRendering = false
 
   public init(review: YearReview) {
     self.review = review
@@ -174,11 +176,15 @@ public struct YearInReviewShareSection: View {
           ShareLink(
             item: shareURL, subject: Text("\(review.year) in review"),
             message: Text("My Dollar Den year, wrapped."))
-            .accessibilityLabel("Share your year in review image")
+            .accessibilityLabel("Share your year")
+        } else if isRendering {
+          ProgressView("Rendering…")
+            .accessibilityLabel("Rendering your year in review image")
         } else {
           Button("Share your year") { renderShareFile() }
             .font(.subheadline.bold())
-            .accessibilityLabel("Render and share your year in review image")
+            .disabled(isRendering)
+            .accessibilityLabel("Share your year")
         }
         Spacer()
       }
@@ -200,30 +206,39 @@ public struct YearInReviewShareSection: View {
   @MainActor
   private func renderShareFile() {
     shareError = nil
-    let renderer = ImageRenderer(content: YearReviewCard(review: review))
-    renderer.scale = 3
-    #if canImport(UIKit)
-      guard let image = renderer.uiImage, let data = image.pngData() else {
-        shareError = "Couldn't render the share image on this device."
-        return
+    isRendering = true
+    // Yield one runloop so the ProgressView paints before the synchronous
+    // ImageRenderer pass (sub-100ms, but visible on slow devices).
+    Task { @MainActor in
+      defer { isRendering = false }
+      // Shareable-art convention: always render the light card, even in dark
+      // mode, so the PNG matches the screenshot fixture.
+      let renderer = ImageRenderer(
+        content: YearReviewCard(review: review).preferredColorScheme(.light))
+      renderer.scale = 3
+      #if canImport(UIKit)
+        guard let image = renderer.uiImage, let data = image.pngData() else {
+          shareError = "Couldn't render the share image on this device."
+          return
+        }
+      #else
+        guard let image = renderer.nsImage,
+          let tiff = image.tiffRepresentation,
+          let rep = NSBitmapImageRep(data: tiff),
+          let data = rep.representation(using: .png, properties: [:])
+        else {
+          shareError = "Couldn't render the share image on this device."
+          return
+        }
+      #endif
+      let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("year-in-review-\(review.year).png")
+      do {
+        try data.write(to: url, options: .atomic)
+        shareURL = url
+      } catch {
+        shareError = "Couldn't write the share image: \(error.localizedDescription)"
       }
-    #else
-      guard let image = renderer.nsImage,
-        let tiff = image.tiffRepresentation,
-        let rep = NSBitmapImageRep(data: tiff),
-        let data = rep.representation(using: .png, properties: [:])
-      else {
-        shareError = "Couldn't render the share image on this device."
-        return
-      }
-    #endif
-    let url = FileManager.default.temporaryDirectory
-      .appendingPathComponent("year-in-review-\(review.year).png")
-    do {
-      try data.write(to: url, options: .atomic)
-      shareURL = url
-    } catch {
-      shareError = "Couldn't write the share image: \(error.localizedDescription)"
     }
   }
 }

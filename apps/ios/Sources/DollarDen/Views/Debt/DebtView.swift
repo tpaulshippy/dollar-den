@@ -134,13 +134,19 @@ public struct DebtView: View {
       Text("Payoff strategy")
         .font(.headline)
         .accessibilityAddTraits(.isHeader)
-      Picker("Strategy", selection: $strategy) {
-        ForEach(DebtStrategy.allCases, id: \.self) { s in
-          Text(s.title).tag(s)
-        }
+      // Renderer-safe segmented control (plan 04 §2): `Picker(.segmented)`
+      // rasterizes as a placeholder in headless `ImageRenderer` screenshots,
+      // so this uses ChoiceCapsule buttons (same component as ReportsView).
+      HStack(spacing: 8) {
+        ChoiceCapsule(
+          label: DebtStrategy.avalanche.title, selected: strategy == .avalanche,
+          action: { strategy = .avalanche })
+        ChoiceCapsule(
+          label: DebtStrategy.snowball.title, selected: strategy == .snowball,
+          action: { strategy = .snowball })
       }
-      .pickerStyle(.segmented)
-      .accessibilityLabel("Payoff strategy")
+      .accessibilityElement(children: .contain)
+      .accessibilityLabel("Payoff strategy: \(strategy.title)")
       Text(strategy.subtitle)
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -194,6 +200,7 @@ public struct DebtView: View {
           .monospacedDigit()
       }
       Slider(value: $extraDollars, in: 0...1000, step: 25)
+        .frame(minHeight: 44)
         .accessibilityLabel("Extra monthly payment")
         .accessibilityValue(Money.string(cents: extraCents))
       let base = DebtMath.payoff(loans: live, strategy: strategy, extraCents: 0)
@@ -243,8 +250,12 @@ public struct DebtView: View {
             }
           }
           if let m = row.months, let total = plan.monthsToDebtFree, total > 0 {
+            // Elapsed share of the full payoff timeline: a loan cleared in
+            // `m` of `total` months fills `m/total` of the bar, so the final
+            // loan reads full and early payoffs read proportionally shorter.
             BudgetProgressBar(
-              progress: 1.0 - Double(m) / Double(max(total, 1)), tint: .green)
+              progress: Double(m) / Double(max(total, 1)), tint: .green)
+            .accessibilityLabel("elapsed \(m) of \(total) months")
           }
         }
         .padding(.vertical, 2)
@@ -302,7 +313,7 @@ public struct DebtView: View {
                 .monospacedDigit()
             }
             Text(
-              "\(String(format: "%.2f", loan.apr))% APR · \(Money.string(cents: loan.minPayment))/mo · due day \(loan.dueDay)"
+              "\(aprString(loan.apr))% APR · \(Money.string(cents: loan.minPayment))/mo · \(String(localized: "Due day: \(loan.dueDay)"))"
             )
             .font(.caption)
             .monospacedDigit()
@@ -320,6 +331,9 @@ public struct DebtView: View {
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(
+          "\(loan.name), balance \(Money.string(cents: loan.balance)), \(aprString(loan.apr)) percent APR, minimum \(Money.string(cents: loan.minPayment)) per month")
         .accessibilityHint("Edit \(loan.name)")
         if loan.id != live.last?.id { Divider() }
       }
@@ -359,6 +373,7 @@ public struct DebtView: View {
       Text("Age of Money 🌱")
         .font(.headline)
         .accessibilityAddTraits(.isHeader)
+        .accessibilityLabel("Age of Money")
       if let days = ageDays {
         let target: Double = 30
         Text("Age \(Int(days))d → \(Int(target))d")
@@ -382,12 +397,11 @@ public struct DebtView: View {
           .font(.caption)
           .foregroundStyle(.secondary)
       }
-      // Buffer ring.
+      // Buffer ring: decorative arc (hidden) + combined HStack label so
+      // VoiceOver reads "Next month funded X percent" exactly once.
       HStack(spacing: 12) {
         BufferRing(progress: bufferPct)
           .frame(width: 56, height: 56)
-          .accessibilityLabel(
-            "Next month funded \(Int(bufferPct * 100)) percent")
         VStack(alignment: .leading, spacing: 2) {
           Text("Next-Month Funded \(Int(bufferPct * 100))%")
             .font(.subheadline.bold())
@@ -396,25 +410,33 @@ public struct DebtView: View {
             .monospacedDigit()
             .foregroundStyle(.secondary)
           if bufferPct < 1 {
-            Button("Fund next month →") {
+            // Held-expectation affordance lives on the Budget tab — this
+            // button routes there instead of implying inline funding.
+            Button("See Budget tab") {
               router.tab = .budget
             }
             .font(.caption.bold())
             .foregroundStyle(.green)
             .accessibilityHint("Open the Budget tab to set income aside")
           }
+          // Explicit opt-in (no auto-prompt): notification permission is
+          // only requested after the user taps this affordance.
+          Button("Enable payoff reminders") {
+            DebtStreak.scheduleIfNeeded(
+              transactions: store.transactions,
+              isEnabled: bufferPct < 1 || (ageDays ?? 0) < 30)
+          }
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .accessibilityHint("Ask for notification permission to get payoff reminders")
         }
       }
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(
+        "Next month funded \(Int(bufferPct * 100)) percent")
     }
     .padding()
     .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.12)))
-    .onAppear {
-      // Streak nudge (plan 04 §3): one local reminder, scheduled when the
-      // card appears. Permission is requested once; denial is silent.
-      DebtStreak.scheduleIfNeeded(
-        transactions: store.transactions,
-        isEnabled: bufferPct < 1 || (ageDays ?? 0) < 30)
-    }
   }
 
   // MARK: - Baby Steps + net worth + retirement
@@ -427,6 +449,18 @@ public struct DebtView: View {
     var set = checkedSteps
     if set.contains(step.rawValue) { set.remove(step.rawValue) } else { set.insert(step.rawValue) }
     checkedStepsData = (try? JSONEncoder().encode(set)) ?? Data()
+  }
+
+  // Locale-aware placeholders: "$" comes from the device currency
+  // symbol so non-USD locales see their own marker.
+  private var currencySymbol: String { Locale.current.currencySymbol ?? "$" }
+
+  private func aprString(_ apr: Double) -> String {
+    let formatter = NumberFormatter()
+    formatter.numberStyle = .decimal
+    formatter.minimumFractionDigits = 2
+    formatter.maximumFractionDigits = 2
+    return formatter.string(from: NSNumber(value: apr)) ?? String(apr)
   }
 
   private var netWorthCents: Int {
@@ -482,9 +516,10 @@ public struct DebtView: View {
       VStack(alignment: .leading, spacing: 4) {
         Text("Net worth").font(.subheadline.bold())
         HStack {
-          TextField("Assets $", text: $assetsText)
+          TextField("Assets \(currencySymbol)", text: $assetsText)
             .decimalKeyboard()
             .textFieldStyle(.roundedBorder)
+            .accessibilityLabel("Assets in \(currencySymbol)")
             .frame(maxWidth: 140)
             .onChange(of: assetsText) { _, new in
               assetsCents = Money.parseCents(new) ?? 0
@@ -505,9 +540,10 @@ public struct DebtView: View {
       VStack(alignment: .leading, spacing: 4) {
         Text("Retirement projection").font(.subheadline.bold())
         HStack {
-          TextField("Monthly $", text: $investText)
+          TextField("Monthly \(currencySymbol)", text: $investText)
             .decimalKeyboard()
             .textFieldStyle(.roundedBorder)
+            .accessibilityLabel("Monthly investment in \(currencySymbol)")
             .frame(maxWidth: 140)
             .onChange(of: investText) { _, new in
               monthlyInvestCents = Money.parseCents(new) ?? 0
@@ -549,14 +585,16 @@ public struct DebtView: View {
         .font(.subheadline)
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.center)
+      // Burst fires on sheet appearance so the pieces play above the
+      // sheet; this button only dismisses.
       Button("Keep going") {
         celebrating = false
-        confettiBurst += 1
       }
       .buttonStyle(.borderedProminent)
     }
     .padding()
     .accessibilityLabel("Debt-free celebration")
+    .onAppear { confettiBurst += 1 }
   }
 }
 
@@ -577,11 +615,23 @@ private struct LoanFormSheet: View {
     self.store = store
     self.loan = loan
     self._name = State(initialValue: loan?.name ?? "")
+    // Locale-aware money seed: NumberFormatter keeps "," vs "." consistent
+    // with the device locale (String(format:"%.2f") would hardcode ".").
+    let moneyFormatter: NumberFormatter = {
+      let f = NumberFormatter()
+      f.numberStyle = .decimal
+      f.minimumFractionDigits = 2
+      f.maximumFractionDigits = 2
+      return f
+    }()
+    func moneyString(_ cents: Int) -> String {
+      moneyFormatter.string(from: NSNumber(value: Double(cents) / 100.0)) ?? ""
+    }
     self._balanceText = State(
-      initialValue: loan.map { String(format: "%.2f", Double($0.balance) / 100.0) } ?? "")
+      initialValue: loan.map { moneyString($0.balance) } ?? "")
     self._aprText = State(initialValue: loan.map { String($0.apr) } ?? "")
     self._minText = State(
-      initialValue: loan.map { String(format: "%.2f", Double($0.minPayment) / 100.0) } ?? "")
+      initialValue: loan.map { moneyString($0.minPayment) } ?? "")
     self._dueDay = State(initialValue: loan?.dueDay ?? 1)
   }
 
@@ -600,13 +650,17 @@ private struct LoanFormSheet: View {
       Form {
         TextField("Name (e.g. Chase Sapphire)", text: $name)
           .neverAutocapitalize()
-        TextField("Balance $", text: $balanceText)
+          .accessibilityLabel("Debt name")
+        TextField("Balance \(Locale.current.currencySymbol ?? "$")", text: $balanceText)
           .decimalKeyboard()
+          .accessibilityLabel("Current balance")
         TextField("APR %", text: $aprText)
           .decimalKeyboard()
-        TextField("Minimum $/mo", text: $minText)
+          .accessibilityLabel("Annual percentage rate")
+        TextField("Minimum \(Locale.current.currencySymbol ?? "$")/month", text: $minText)
           .decimalKeyboard()
-        Stepper("Due day: \(dueDay)", value: $dueDay, in: 1...28)
+          .accessibilityLabel("Minimum monthly payment")
+        Stepper(String(localized: "Due day: \(dueDay)"), value: $dueDay, in: 1...31)
         if let b = balanceCents, let a = apr, let m = minCents,
           b > 0, m > 0, a >= 0
         {
@@ -645,17 +699,21 @@ private struct LoanFormSheet: View {
             guard valid,
               let b = balanceCents, let a = apr, let m = minCents
             else { return }
+            // Clamp the due day to 1...31 here; the scheduler further clamps
+            // to the days-in-month when computing the next due date (Feb
+            // never sees a 30th/31st).
+            let clampedDueDay = min(max(dueDay, 1), 31)
             if var existing = loan {
               existing.name = name
               existing.balance = b
               existing.apr = a
               existing.minPayment = m
-              existing.dueDay = dueDay
+              existing.dueDay = clampedDueDay
               store.updateLoan(existing)
             } else {
               _ = store.addLoan(
                 name: name, balance: b, apr: a, minPayment: m,
-                dueDay: dueDay)
+                dueDay: clampedDueDay)
             }
             dismiss()
           }
@@ -668,7 +726,9 @@ private struct LoanFormSheet: View {
 
 // MARK: - Buffer ring + confetti (renderer-safe shapes)
 
-/// Next-Month Funded ring: static circle trim, no animation.
+/// Next-Month Funded ring: static circle trim, no animation. Decorative —
+/// the enclosing HStack carries the combined "Next month funded X percent"
+/// label, so this subtree stays hidden from VoiceOver.
 public struct BufferRing: View {
   public var progress: Double
   public init(progress: Double) { self.progress = progress }

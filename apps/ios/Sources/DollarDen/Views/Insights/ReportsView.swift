@@ -79,6 +79,7 @@ public struct ChoiceCapsule: View {
         .foregroundStyle(selected ? .white : .primary)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
+        .frame(minHeight: 44)
         .background(
           RoundedRectangle(cornerRadius: 8)
             .fill(selected ? Color.blue : Color.secondary.opacity(0.15)))
@@ -129,6 +130,7 @@ public struct ReportsView: View {
   @ObservedObject var store: BudgetStore
   @ObservedObject var router: DenRouter
   @ObservedObject var library: ReportLibrary
+  @Environment(\.dismiss) private var dismiss
 
   @State private var spec = ReportSpec()
   @State private var savedName = ""
@@ -178,6 +180,11 @@ public struct ReportsView: View {
         content
       }
       .navigationTitle("Reports")
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Done") { dismiss() }
+        }
+      }
     }
   }
 
@@ -327,7 +334,11 @@ public struct ReportsView: View {
   private func exportCSV(rows: [ReportRow]) {
     csvError = nil
     let csv = reportCSV(title: savedNameOrDefault, spec: spec, rows: rows)
-    let fileName = "report-\(spec.split.rawValue)-\(spec.flow.rawValue).csv"
+    // Include mode + timestamp so consecutive exports of the same
+    // split/flow no longer collide in the temp directory.
+    let stamp = Int(Date().timeIntervalSince1970)
+    let fileName =
+      "report-\(spec.mode.rawValue)-\(spec.split.rawValue)-\(spec.flow.rawValue)-\(stamp).csv"
     let url = FileManager.default.temporaryDirectory
       .appendingPathComponent(fileName)
     do {

@@ -391,7 +391,7 @@ public struct InsightsView: View {
     let over = Money.string(cents: nudge.overBy)
     if isLive {
       if nudge.overspendRisk, let day = nudge.overByDay {
-        return "At this pace you'll cross budget on the \(ordinal(day)), ending \(over) over."
+        return "At this pace you'll go over budget on the \(ordinal(day)), ending \(over) over."
       }
       if nudge.overspendRisk {
         return "At this pace you'll end \(over) over budget."
@@ -414,10 +414,10 @@ public struct InsightsView: View {
   }
 
   private func goalLine(name: String, monthly: Int, projection: GoalProjection) -> String {
-    if projection.isFunded { return "\(name): funded ✓" }
+    if projection.isFunded { return "\(name): funded" }
     if let months = projection.monthsToGoal {
       return
-        "\(name): \(Money.string(cents: projection.remaining)) to go — ~\(months) mo at \(Money.string(cents: monthly))/mo."
+        "\(name): \(Money.string(cents: projection.remaining)) to go — about \(months) month\(months == 1 ? "" : "s") at \(Money.string(cents: monthly))/month."
     }
     return "\(name): \(Money.string(cents: projection.remaining)) to go — no monthly pace yet."
   }
@@ -532,7 +532,8 @@ public struct InsightsView: View {
                 .monospacedDigit()
                 .foregroundStyle(point.spend > point.income ? .red : .primary)
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, 8)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
@@ -583,7 +584,8 @@ public struct InsightsView: View {
               .monospacedDigit()
               .foregroundStyle(point.net >= 0 ? .green : .red)
           }
-          .padding(.vertical, 2)
+          .padding(.vertical, 8)
+          .frame(minHeight: 44)
           .accessibilityElement(children: .combine)
           .accessibilityLabel(
             "\(monthKeyShortLabel(point.monthKey)): in \(Money.string(cents: point.inflow)), out \(Money.string(cents: point.outflow)), net \(Money.string(cents: point.net))."
@@ -617,11 +619,13 @@ public struct InsightsView: View {
         ChoiceCapsule(
           label: "On-budget", selected: !showOffBudget,
           action: { showOffBudget = false })
-        .frame(width: 110)
+        .frame(maxWidth: .infinity)
+        .frame(minHeight: 44)
         ChoiceCapsule(
           label: "Combined", selected: showOffBudget,
           action: { showOffBudget = true })
-        .frame(width: 110)
+        .frame(maxWidth: .infinity)
+        .frame(minHeight: 44)
       }
       .accessibilityElement(children: .contain)
       .accessibilityLabel("Net worth line: \(showOffBudget ? "combined" : "on-budget")")
@@ -644,9 +648,13 @@ public struct InsightsView: View {
               + (showOffBudget
                 ? ", \(Money.string(cents: last.combined)) combined with off-budget." : "."))
         }
-        Text(showOffBudget ? "Blue is combined, green is on-budget." : "Green is on-budget — toggle to add off-budget.")
+        Text(showOffBudget ? "Solid green — on-budget; dashed blue — combined (shape + color, not color alone)." : "Solid green — on-budget. Toggle Combined to add off-budget as a dashed blue line.")
           .font(.caption)
           .foregroundStyle(.secondary)
+          .accessibilityLabel(
+            showOffBudget
+              ? "Legend: solid green line is on-budget, dashed blue line is combined."
+              : "Legend: solid green line is on-budget.")
       }
     }
     .padding()
@@ -870,7 +878,8 @@ public struct InsightsView: View {
                 .monospacedDigit()
                 .foregroundStyle(point.spent > point.planned ? .red : .primary)
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, 8)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
@@ -1177,8 +1186,12 @@ public struct DonutChart: View {
     self.rows = rows
   }
 
+  // Dark amber replaces pure yellow: yellow washes out on the light card
+  // (≈1.4:1 vs secondary.opacity(0.12)); this amber holds ≈3.4:1 in light
+  // mode while staying distinct from orange/green in dark mode.
   private static let palette: [Color] = [
-    .green, .blue, .purple, .orange, .teal, .pink, .yellow, .indigo,
+    .green, .blue, .purple, .orange, .teal, .pink,
+    Color(red: 0.72, green: 0.45, blue: 0.0), .indigo,
   ]
 
   public var body: some View {
@@ -1325,8 +1338,9 @@ public struct NetWorthChart: View {
         linePath(values: baseline, width: width, height: height, n: n, minV: minV, span: span)
           .stroke(Color.green, lineWidth: 2)
         if showOffBudget {
+          // Dashed (not just blue) so the combined leg reads without color.
           linePath(values: values, width: width, height: height, n: n, minV: minV, span: span)
-            .stroke(Color.blue, lineWidth: 2)
+            .stroke(Color.blue, style: StrokeStyle(lineWidth: 2, dash: [6, 3]))
         }
       }
       .accessibilityHidden(true)

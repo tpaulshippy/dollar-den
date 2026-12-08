@@ -2665,11 +2665,12 @@ public final class BudgetStore: ObservableObject {
     return balance - assignedBalance(accountID: accountID)
   }
 
-  /// Accounts with balancer cards: open accounts plus closed ones still
-  /// holding assigned funds.
+  /// Accounts with balancer cards: open non-credit accounts plus closed ones
+  /// still holding assigned funds. Credit cards never get cards (their
+  /// balance is debt, never assigned funds) but stay visible in lists.
   public var balancerAccounts: [Account] {
     accounts.filter { account in
-      guard !account.tombstone else { return false }
+      guard !account.tombstone, account.kind != .creditCard else { return false }
       if account.closedAt == nil { return true }
       return liveFunds.contains(where: { assignedAccountID(for: $0.state.id) == account.id })
     }
@@ -2839,7 +2840,7 @@ public final class BudgetStore: ObservableObject {
   /// backward). Bumps `updatedAt` monotonically so the edit wins LWW.
   public func updateLoan(_ row: Loan) {
     guard !isClosed else { return }
-    guard let idx = loans.firstIndex(where: { $0.id == row.id }) else { return }
+    guard let idx = loans.firstIndex(where: { $0.id == row.id && !$0.tombstone }) else { return }
     guard
       let valid = validatedLoan(
         name: row.name, balance: row.balance, apr: row.apr,

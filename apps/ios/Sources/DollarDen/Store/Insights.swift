@@ -781,10 +781,14 @@ public struct ReportSpec: Codable, Equatable {
 public struct ReportMonthlyBucket: Equatable {
   public var monthKey: String
   public var total: Int
+  /// Transactions contributing to THIS month (vs `ReportRow.count`, the
+  /// row total across all months).
+  public var count: Int
 
-  public init(monthKey: String, total: Int) {
+  public init(monthKey: String, total: Int, count: Int = 0) {
     self.monthKey = monthKey
     self.total = total
+    self.count = count
   }
 }
 
@@ -845,12 +849,14 @@ public func runReport(
   context: ReportContext,
   calendar: Calendar = .current
 ) -> [ReportRow] {
-  // (rowKey → label, per-month amounts, contributing tx ids).
-  var amounts: [String: (label: String, months: [String: Int], txIDs: Set<UUID>)] = [:]
+  // (rowKey → label, per-month amounts, per-month contributing tx ids,
+  // row-wide contributing tx ids).
+  var amounts: [String: (label: String, months: [String: Int], monthTxIDs: [String: Set<UUID>], txIDs: Set<UUID>)] = [:]
   func add(key: String, label: String, monthKey: String, amount: Int, txID: UUID) {
     guard amount != 0 else { return }
-    var row = amounts[key] ?? (label, [:], Set())
+    var row = amounts[key] ?? (label, [:], [:], Set())
     row.months[monthKey, default: 0] += amount
+    row.monthTxIDs[monthKey, default: []].insert(txID)
     row.txIDs.insert(txID)
     amounts[key] = row
   }
@@ -917,7 +923,11 @@ public func runReport(
   }
   return amounts.map { key, row in
     let monthly = spec.mode == .overTime
-      ? row.months.map { ReportMonthlyBucket(monthKey: $0.key, total: $0.value) }
+      ? row.months.map {
+        ReportMonthlyBucket(
+          monthKey: $0.key, total: $0.value,
+          count: row.monthTxIDs[$0.key]?.count ?? 0)
+      }
         .sorted(by: { $0.monthKey < $1.monthKey })
       : []
     let total = spec.mode == .overTime
@@ -942,7 +952,7 @@ public func reportCSV(title: String, spec: ReportSpec, rows: [ReportRow]) -> Str
     lines.append("Label,Month,Total (cents),Transactions")
     for row in rows {
       for bucket in row.monthly {
-        lines.append("\(quote(row.label)),\(bucket.monthKey),\(bucket.total),\(row.count)")
+        lines.append("\(quote(row.label)),\(bucket.monthKey),\(bucket.total),\(bucket.count)")
       }
     }
   } else {
@@ -1196,27 +1206,35 @@ public func assembleReflectDashboard(
   if yearRows.isEmpty {
     yearReview = nil
   } else {
-    var categoryTotals: [String: Int] = [:]
+    var categoryTotals: [String: (display: String, total: Int)] = [:]
     for row in yearRows {
       for group in row.month.groups where !group.isIncomeGroup {
         for cat in group.categories {
-          categoryTotals[cat.name, default: 0] += cat.spent
+          let key = reflectNameKey(cat.name)
+          var entry = categoryTotals[key] ?? (cat.name, 0)
+          entry.total += cat.spent
+          categoryTotals[key] = entry
         }
       }
     }
-    var payeeTotals: [String: Int] = [:]
+    var payeeTotals: [String: (display: String, total: Int)] = [:]
     for row in yearRows {
       let incomeIDs = incomeCategoryIDs(in: row.month)
       for tx in row.transactions {
         let (_, expense) = registerSliceAmounts(tx, incomeCategoryIDs: incomeIDs)
-        if expense > 0 { payeeTotals[tx.payee, default: 0] += expense }
+        if expense > 0 {
+          let key = reflectNameKey(tx.payee)
+          var entry = payeeTotals[key] ?? (tx.payee, 0)
+          entry.total += expense
+          payeeTotals[key] = entry
+        }
       }
     }
     yearReview = yearInReview(
       year: year,
       months: incomeSpend,
-      categoryTotals: categoryTotals.map { (name: $0.key, total: $0.value) },
-      payeeTotals: payeeTotals.map { (name: $0.key, total: $0.value) })
+      categoryTotals: categoryTotals.map { (name: $0.value.display, total: $0.value.total) },
+      payeeTotals: payeeTotals.map { (name: $0.value.display, total: $0.value.total) })
   }
   // Fund goal: largest carryover fund in the live month. `saved` is the
   // unspent planned (an estimate — prior rollover folds into planned);
@@ -1228,7 +1246,8 @@ public func assembleReflectDashboard(
     if let fund = funds.max(by: { $0.planned < $1.planned }) {
       let key = reflectNameKey(fund.name)
       var plannedSamples: [Int] = []
-      for month in historyMonths {
+      // Trailing average only: the live month is mid-flight, like above.
+      for month in historyMonths where month.monthKey != liveKey {
         for group in month.groups where !group.isIncomeGroup {
           if let match = group.categories.first(where: { reflectNameKey($0.name) == key }) {
             plannedSamples.append(match.planned)
@@ -1278,9 +1297,15 @@ public func cashOutflowsForAoM(
     // Split parents fan out like the pace curve: a split counts when any
     // cash-expense share exists (conservative inclusion — the cash did
     // leave); the aged dollars come from the children (see
-    // `outflowCashCents`), never the parent total.
+    // `outflowCashCents`), never the parent total. Same card rule as
+    // ordinary rows below: swipes on credit-spend accounts are excluded,
+    // but transfer legs (card payments) count.
     if let splits = tx.splits, !splits.isEmpty {
-      guard tx.transferID == nil else { return false }
+      if let account = tx.accountID, creditSpendAccountIDs.contains(account),
+        tx.transferID == nil
+      {
+        return false
+      }
       return outflowCashCents(tx, incomeCategoryIDs: incomeCategoryIDs) > 0
     }
     if let cid = tx.categoryID, incomeCategoryIDs.contains(cid) { return false }

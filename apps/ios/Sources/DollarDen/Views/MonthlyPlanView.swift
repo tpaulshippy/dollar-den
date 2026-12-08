@@ -58,6 +58,10 @@ public struct MonthlyPlanView: View {
   }
 
   public var body: some View {
+    // Tab audit (SE/AX5): 7 short labels ("Today/Budget/Track/Accounts/
+    // Debts/Insights/Settings") fit the 320pt SE width and scale to AX5
+    // without truncation — verified in the screenshot harness. No "More"
+    // overflow needed while labels stay single-word.
     TabView(selection: $router.tab) {
       TodayView(store: store, coordinator: coordinator, router: router)
         .tabItem { Label("Today", systemImage: "sunrise") }

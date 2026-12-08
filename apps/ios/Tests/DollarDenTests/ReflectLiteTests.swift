@@ -484,22 +484,29 @@ final class ReflectLiteTests: XCTestCase {
 
   /// Ported from envelope-math's InsightsForecastTests: Σ variance pins to
   /// the Budget summary (totalPlanned − totalSpent). Fixture is
-  /// self-contained (A under plan, B over plan).
-  func testVarianceSumsToLeftToAssign() {
+  /// self-contained (A under plan, B over plan) plus an income-group
+  /// category proving the Budget-list exclusion rule (Insights.swift:1420).
+  func testVarianceSumsToPlannedMinusSpent() {
     var m = BudgetMonth(
       monthKey: "2026-12",
-      groups: [CategoryGroup(name: "G", categories: [
-        BudgetCategory(name: "A", planned: 60_000, spent: 20_000),
-        BudgetCategory(name: "B", planned: 40_000, spent: 50_000),
-      ])])
+      groups: [
+        CategoryGroup(
+          name: "Income",
+          categories: [BudgetCategory(name: "Salary", planned: 0, spent: 250_000)]),
+        CategoryGroup(name: "G", categories: [
+          BudgetCategory(name: "A", planned: 60_000, spent: 20_000),
+          BudgetCategory(name: "B", planned: 40_000, spent: 50_000),
+        ]),
+      ])
     m.plannedIncome = 100_000
     let rows = categoryVariances(month: m)
     XCTAssertEqual(rows.count, 2)
     // Most over plan first.
     XCTAssertEqual(rows.first?.name, "B")
-    let totalVariance = rows.reduce(0) { $0 + $1.variance }
-    XCTAssertEqual(totalVariance, EnvelopeMath.leftToAssign(m) - (m.plannedIncome - EnvelopeMath.totalPlanned(m)) + (EnvelopeMath.totalPlanned(m) - EnvelopeMath.totalSpent(m)))
+    // Income group excluded (same rule as the Budget list).
+    XCTAssertNil(rows.first(where: { $0.name == "Salary" }))
     // Direct: Σ(planned − spent) == totalPlanned − totalSpent.
+    let totalVariance = rows.reduce(0) { $0 + $1.variance }
     XCTAssertEqual(
       totalVariance, EnvelopeMath.totalPlanned(m) - EnvelopeMath.totalSpent(m))
   }
@@ -529,5 +536,67 @@ final class ReflectLiteTests: XCTestCase {
     let sliced = registerSliceAmounts(transfer, incomeCategoryIDs: incomeIDs)
     XCTAssertEqual(sliced.income, 0)
     XCTAssertEqual(sliced.expense, 0)
+  }
+
+  // MARK: - Age-of-Money credit-card splits + per-bucket counts
+
+  func testAoMSplitOnCreditCardExcluded() {
+    let incomeID = UUID(), expenseID = UUID()
+    let cc = UUID()
+    let children = [
+      TransactionSplit(categoryID: expenseID, amountCents: 6_000),
+      TransactionSplit(amountCents: 3_000),
+    ]
+    // Split parent on a credit-card account: excluded like ordinary swipes.
+    let cardSplit = BudgetTransaction(
+      date: dec(11), payee: "Split", amountCents: 9_000, cleared: true,
+      accountID: cc, splits: children)
+    XCTAssertTrue(
+      cashOutflowsForAoM(
+        transactions: [cardSplit], incomeCategoryIDs: [incomeID],
+        creditSpendAccountIDs: [cc]
+      ).isEmpty)
+    // Same split on a cash account: counts.
+    let cashSplit = BudgetTransaction(
+      date: dec(11), payee: "Split", amountCents: 9_000, cleared: true,
+      splits: children)
+    XCTAssertEqual(
+      cashOutflowsForAoM(
+        transactions: [cashSplit], incomeCategoryIDs: [incomeID],
+        creditSpendAccountIDs: [cc]
+      ).count, 1)
+    // Transfer leg on the card: still counts (a payment, not a swipe).
+    var payment = cardSplit
+    payment.transferID = UUID()
+    XCTAssertEqual(
+      cashOutflowsForAoM(
+        transactions: [payment], incomeCategoryIDs: [incomeID],
+        creditSpendAccountIDs: [cc]
+      ).count, 1)
+  }
+
+  func testOverTimePerBucketCounts() throws {
+    let (month, txs, incomeIDs, groceryID) = shapedMonth()
+    // Same payee across two months: the row total is 2, but each month
+    // line carries its own bucket count (1).
+    var all = txs
+    all.append(BudgetTransaction(
+      date: dec(20, month: 11), payee: "Store", categoryID: groceryID,
+      amountCents: 7_000, cleared: true))
+    let ctx = reportContext(incomeIDs: incomeIDs, month: month, txs: all)
+    let rows = runReport(
+      transactions: all,
+      spec: ReportSpec(mode: .overTime, split: .payee, flow: .payments),
+      context: ctx)
+    let store = try XCTUnwrap(rows.first(where: { $0.label == "Store" }))
+    XCTAssertEqual(store.count, 2)
+    XCTAssertEqual(store.monthly.count, 2)
+    for bucket in store.monthly { XCTAssertEqual(bucket.count, 1) }
+    let csv = reportCSV(
+      title: "T",
+      spec: ReportSpec(mode: .overTime, split: .payee, flow: .payments),
+      rows: [store])
+    XCTAssertTrue(csv.contains("\"Store\",2026-11,7000,1"))
+    XCTAssertTrue(csv.contains("\"Store\",2026-12,10000,1"))
   }
 }

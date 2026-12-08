@@ -142,7 +142,7 @@ public struct AddAccountFlow: View {
           TextField(
             kind == .creditCard ? "Issuer (e.g. Chase)" : "Institution (e.g. First Bank)",
             text: $institution)
-            .accessibilityLabel("Institution")
+            .accessibilityLabel(kind == .creditCard ? "Issuer" : "Institution")
         }
       }
       Section("Nickname") {

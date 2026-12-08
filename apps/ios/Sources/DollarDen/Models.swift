@@ -1129,7 +1129,11 @@ public enum DebtMath {
     loans: [Loan], strategy: DebtStrategy, extraCents: Int = 0,
     asOf: Date = Date(), calendar: Calendar = .current
   ) -> DebtPayoffPlan {
-    let live = loans.filter(\.isAlive)
+    // Live AND validated (same bar as the store's `validatedLoan`):
+    // non-positive balances/minimums corrupt the sim (negative minimums
+    // pay down other loans; negative balances credit them). Valid inputs
+    // pass through untouched.
+    let live = loans.filter { $0.isAlive && $0.balance > 0 && $0.minPayment > 0 }
     guard !live.isEmpty else {
       return DebtPayoffPlan(strategy: strategy, loans: [], monthsToDebtFree: 0, totalInterest: 0, debtFreeDate: asOf)
     }
@@ -1153,7 +1157,7 @@ public enum DebtMath {
       switch strategy {
       case .avalanche:
         return open.sorted {
-          let a = byID[$0]!, b = byID[$1]!
+          guard let a = byID[$0], let b = byID[$1] else { return $0.uuidString < $1.uuidString }
           if a.apr != b.apr { return a.apr > b.apr }
           // Live balances (like snowball below), so extra payments re-target
           // consistently instead of pinning to the opening snapshot.
@@ -1163,7 +1167,7 @@ public enum DebtMath {
         }.first
       case .snowball:
         return open.sorted {
-          let a = byID[$0]!, b = byID[$1]!
+          guard let a = byID[$0], let b = byID[$1] else { return $0.uuidString < $1.uuidString }
           let ba = balances[$0] ?? Double(a.balance), bb = balances[$1] ?? Double(b.balance)
           if ba != bb { return ba < bb }
           if a.apr != b.apr { return a.apr > b.apr }
@@ -1176,10 +1180,12 @@ public enum DebtMath {
       month += 1
       // 1. Accrue.
       for id in open {
-        let loan = byID[id]!
-        let interest = balances[id]! * monthlyRate(aprPercent: loan.apr)
-        balances[id]! += interest
-        interestPaid[id]! += interest
+        guard let loan = byID[id], let balance = balances[id],
+          let paid = interestPaid[id]
+        else { continue }
+        let interest = balance * monthlyRate(aprPercent: loan.apr)
+        balances[id] = balance + interest
+        interestPaid[id] = paid + interest
         totalInterest += interest
       }
       // 2. Pay non-targets their minimum first out of the fixed budget.
@@ -1189,21 +1195,24 @@ public enum DebtMath {
       // the budget — when a tail balance sits below its minimum, the
       // unneeded remainder flows to the target instead of vanishing.
       for id in open where id != focus {
-        let pay = Double(byID[id]!.minPayment)
-        let applied = min(pay, balances[id]!)
-        balances[id]! -= applied
+        guard let loan = byID[id], let balance = balances[id] else { continue }
+        let pay = Double(loan.minPayment)
+        let applied = min(pay, balance)
+        let updated = balance - applied
+        balances[id] = updated
         remaining -= applied
-        if balances[id]! < 0.5 {
+        if updated < 0.5 {
           balances[id] = 0
           payoffMonth[id] = month
           open.remove(id)
         }
       }
       // 4. Everything left goes to the target.
-      if open.contains(focus) {
-        let applied = min(max(remaining, 0), balances[focus]!)
-        balances[focus]! -= applied
-        if balances[focus]! < 0.5 {
+      if open.contains(focus), let focusBalance = balances[focus] {
+        let applied = min(max(remaining, 0), focusBalance)
+        let updated = focusBalance - applied
+        balances[focus] = updated
+        if updated < 0.5 {
           balances[focus] = 0
           payoffMonth[focus] = month
           open.remove(focus)
