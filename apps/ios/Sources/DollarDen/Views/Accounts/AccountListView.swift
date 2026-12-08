@@ -110,12 +110,13 @@ public struct AccountListView: View {
       Button {
         showingAdd = true
       } label: {
-        Label("Add account", systemImage: "plus.circle")
+        Label("Add account", systemImage: "plus")
+          .frame(minHeight: 44)
       }
-      .font(.footnote.bold())
-      .foregroundStyle(.green)
-      .buttonStyle(.plain)
+      .buttonStyle(.borderedProminent)
       .padding(.top, 4)
+      .accessibilityLabel("Add account")
+      .accessibilityHint("Create your first account")
     }
     .frame(maxWidth: .infinity)
     .padding(.vertical, 24)

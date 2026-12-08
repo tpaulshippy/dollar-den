@@ -81,6 +81,7 @@ public struct BulkBar: View {
 
   /// Labeled icon button with a visible caption (icon-only bars are
   /// VoiceOver-hostile; the caption keeps the action obvious one-handed).
+  /// 44pt minimum hit area (HIG) via the min frame.
   private func bulkButton(
     _ title: String, system: String,
     role: ButtonRole? = nil, action: @escaping () -> Void
@@ -92,8 +93,9 @@ public struct BulkBar: View {
         Text(title)
           .font(.caption2.bold())
       }
-      .frame(minWidth: 52)
+      .frame(minWidth: 52, minHeight: 44)
       .padding(.vertical, 4)
+      .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .foregroundStyle(role == .destructive ? .red : .blue)
@@ -120,12 +122,16 @@ public struct BulkUndoBanner: View {
       Spacer()
       Button("Undo", action: onUndo)
         .font(.footnote.bold())
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
       Button {
         onDismiss()
       } label: {
         Image(systemName: "xmark")
           .font(.footnote)
           .foregroundStyle(.secondary)
+          .frame(minWidth: 44, minHeight: 44)
+          .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .accessibilityLabel("Dismiss")

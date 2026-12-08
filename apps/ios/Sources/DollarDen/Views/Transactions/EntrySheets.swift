@@ -121,9 +121,12 @@ public func transferEditEndpoints(
 
 /// Add-or-edit sheet. Edit mode takes the stored row (transfer legs lock
 /// type/accounts/category; splits stay editable with the sum guard).
+/// `onGoAccounts` jumps to the Accounts tab (the presenter dismisses this
+/// sheet first); it backs the no-accounts CTA in the account pickers.
 public struct TransactionEntrySheet: View {
   @ObservedObject var store: BudgetStore
   public var existing: BudgetTransaction?
+  public var onGoAccounts: (() -> Void)?
   @Environment(\.dismiss) private var dismiss
 
   @State private var type: EntryType = .spending
@@ -141,9 +144,13 @@ public struct TransactionEntrySheet: View {
   @State private var checkNumber = ""
   @State private var cleared = false
 
-  public init(store: BudgetStore, existing: BudgetTransaction? = nil) {
+  public init(
+    store: BudgetStore, existing: BudgetTransaction? = nil,
+    onGoAccounts: (() -> Void)? = nil
+  ) {
     self.store = store
     self.existing = existing
+    self.onGoAccounts = onGoAccounts
   }
 
   private var isEdit: Bool { existing != nil }
@@ -246,7 +253,8 @@ public struct TransactionEntrySheet: View {
           categorySection
         }
         if type != .transfer {
-          AccountPickerSection(store: store, accountID: $accountID)
+          AccountPickerSection(
+            store: store, accountID: $accountID, onAddAccount: onGoAccounts)
         }
         Section("When (\(monthTitle(store.month.monthKey)))") {
           if let range = monthRange {
@@ -349,6 +357,24 @@ public struct TransactionEntrySheet: View {
           Text("Transfers need two open accounts.")
             .font(.footnote)
             .foregroundStyle(.secondary)
+          if let go = onGoAccounts {
+            Button {
+              go()
+            } label: {
+              HStack(spacing: 6) {
+                Image(systemName: "plus.circle")
+                Text("Add account")
+              }
+              .frame(minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityLabel("Add account")
+            .accessibilityHint(
+              store.openAccounts.isEmpty
+                ? "Goes to the Accounts tab to create your first account"
+                : "Goes to the Accounts tab to add another account"
+            )
+          }
         }
       })
   }
