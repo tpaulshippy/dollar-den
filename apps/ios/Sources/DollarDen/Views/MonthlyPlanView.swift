@@ -153,6 +153,10 @@ public struct BudgetHomeView: View {
   @State private var compactRows = false
   @State private var showBalancerPreview = false
   @State private var showCoverAllSheet = false
+  // Plan 03 quick-add (global +): amount-first entry without a tab switch.
+  @State private var showingQuickAdd = false
+  @State private var quickAddPayee = ""
+  @State private var quickAddCents: Int? = nil
 
   public init(
     store: BudgetStore, outbox: OutboxStore, coordinator: MonthStore? = nil,
@@ -190,6 +194,19 @@ public struct BudgetHomeView: View {
         #endif
         .toolbar {
         ToolbarItem(placement: .primaryAction) {
+          // Global + (plan 03): amount-first quick-add without a tab switch.
+          Button {
+            quickAddPayee = ""
+            quickAddCents = nil
+            showingQuickAdd = true
+          } label: {
+            Image(systemName: "plus.circle.fill")
+          }
+          .accessibilityLabel("Quick add transaction")
+          .accessibilityHint("Log spending with the amount-first sheet")
+          .disabled(isLocked)
+        }
+        ToolbarItem(placement: .primaryAction) {
           Menu {
             Button { showingAddGroup = true } label: {
               Label("Add group", systemImage: "folder.badge.plus")
@@ -225,6 +242,28 @@ public struct BudgetHomeView: View {
         await loadDraftPreview()
       }
       .onChange(of: syncErrorMessage) { _, _ in errorBannerDismissed = false }
+      .sheet(isPresented: $showingQuickAdd) {
+        QuickAddSheet(
+          store: store, presetPayee: quickAddPayee, presetCents: quickAddCents,
+          onMoreOptions: nil)
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .quickAddRequested)) { _ in
+        guard !isLocked else { return }
+        quickAddPayee = ""
+        quickAddCents = nil
+        showingQuickAdd = true
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .logCoffeeRequested)) { note in
+        guard !isLocked else { return }
+        if let req = note.object as? LogCoffeeRequest {
+          quickAddPayee = req.payee
+          quickAddCents = req.cents
+        } else {
+          quickAddPayee = "Coffee"
+          quickAddCents = nil
+        }
+        showingQuickAdd = true
+      }
       .sheet(isPresented: $editingIncome) {
         EditIncomeSheet(store: store)
       }

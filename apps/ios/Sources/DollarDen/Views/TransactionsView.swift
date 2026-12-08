@@ -11,6 +11,10 @@ public struct TransactionsView: View {
   /// Defaults to a fresh router for previews and legacy call sites.
   @ObservedObject var router: DenRouter
   @State private var showingAdd = false
+  @State private var showingQuickAdd = false
+  @State private var quickAddPayee = ""
+  @State private var quickAddCents: Int? = nil
+  @State private var singleUndo: (id: UUID, payee: String)? = nil
   @State private var searchText = ""
   @State private var debouncedSearch = ""
   @State private var recents = RecentSearches()
@@ -220,6 +224,18 @@ public struct TransactionsView: View {
                   .contentMargins(.bottom, 88, for: .scrollContent)
                 }
               }
+              if singleUndo != nil, !selectMode {
+                SingleUndoBanner(
+                  message: singleUndo.map { "Trashed \($0.payee)" } ?? "Trashed",
+                  onUndo: {
+                    if let undone = singleUndo { store.restoreTransaction(id: undone.id) }
+                    singleUndo = nil
+                  },
+                  onDismiss: { singleUndo = nil }
+                )
+                .padding(.horizontal)
+                .padding(.bottom, 4)
+              }
               if let lastUndo {
                 BulkUndoBanner(
                   appliedCount: lastUndo.undo.appliedCount,
@@ -263,9 +279,16 @@ public struct TransactionsView: View {
             }
           }
         }
-        if !selectMode, lastUndo == nil, !store.aliveTransactions.isEmpty {
+        // Amount-first quick-add (plan 03): the FAB is always visible — even
+        // with an empty register — so the first transaction is one tap away.
+        // It yields while an undo banner is up (banners sit below the List
+        // in normal flow, outside scroll content, so the content margin
+        // can't protect them).
+        if !selectMode, lastUndo == nil, singleUndo == nil {
           Button {
-            showingAdd = true
+            quickAddPayee = ""
+            quickAddCents = nil
+            showingQuickAdd = true
           } label: {
             Image(systemName: "plus")
               .font(.title2.bold())
@@ -309,7 +332,11 @@ public struct TransactionsView: View {
               }
             }
           } else {
-            Button { showingAdd = true } label: {
+            Button {
+              quickAddPayee = ""
+              quickAddCents = nil
+              showingQuickAdd = true
+            } label: {
               Label("Add transaction", systemImage: "plus")
             }
             .accessibilityLabel("Add transaction")
@@ -326,6 +353,11 @@ public struct TransactionsView: View {
             }
           }
         }
+      }
+      .sheet(isPresented: $showingQuickAdd) {
+        QuickAddSheet(
+          store: store, presetPayee: quickAddPayee, presetCents: quickAddCents,
+          onMoreOptions: { showingAdd = true })
       }
       .sheet(isPresented: $showingAdd) {
         TransactionEntrySheet(
@@ -383,6 +415,24 @@ public struct TransactionsView: View {
           selection.removeAll()
         }
       }
+      // Home quick actions + Siri "log coffee" (plan 03): every host
+      // presents the same amount-first sheet, prefilled when the request
+      // carries values.
+      .onReceive(NotificationCenter.default.publisher(for: .quickAddRequested)) { _ in
+        quickAddPayee = ""
+        quickAddCents = nil
+        showingQuickAdd = true
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .logCoffeeRequested)) { note in
+        if let req = note.object as? LogCoffeeRequest {
+          quickAddPayee = req.payee
+          quickAddCents = req.cents
+        } else {
+          quickAddPayee = "Coffee"
+          quickAddCents = nil
+        }
+        showingQuickAdd = true
+      }
     }
   }
 
@@ -422,7 +472,10 @@ public struct TransactionsView: View {
         )
         .accessibilityHint("Show transaction details")
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-          Button(role: .destructive) { store.trashTransaction(id: tx.id) } label: {
+          Button(role: .destructive) {
+            singleUndo = (tx.id, tx.payee)
+            store.trashTransaction(id: tx.id)
+          } label: {
             Label("Trash", systemImage: "trash")
           }
           Button { editingTransaction = tx } label: {

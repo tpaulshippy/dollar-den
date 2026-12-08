@@ -17,6 +17,7 @@ public struct TransactionDetailView: View {
   public var onEdit: ((BudgetTransaction) -> Void)?
 
   @State private var counterpartID: UUID?
+  @Environment(\.dismiss) private var dismiss
 
   public init(
     store: BudgetStore, transactionID: UUID,
@@ -156,6 +157,34 @@ public struct TransactionDetailView: View {
           Spacer()
           Text(tx.cleared ? "Cleared" : "Pending")
             .foregroundStyle(tx.cleared ? .green : .secondary)
+        }
+      }
+
+      Section("Actions") {
+        if tx.transferID == nil, !tx.isOpeningBalance {
+          Button {
+            store.addTransaction(
+              BudgetTransaction(
+                date: Date(),
+                payee: tx.payee,
+                categoryID: tx.categoryID,
+                amountCents: tx.amountCents,
+                note: tx.note,
+                cleared: false,
+                payeeID: tx.payeeID,
+                accountID: tx.accountID,
+                splits: tx.splits
+              ))
+            BudgetHaptics.light()
+            dismiss()
+          } label: {
+            Label("Duplicate for today", systemImage: "plus.square.on.square")
+          }
+          .accessibilityHint("Log this again as a new transaction dated today")
+        } else {
+          Text("Opening and transfer rows can't be duplicated — add a fresh one instead.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
         }
       }
 

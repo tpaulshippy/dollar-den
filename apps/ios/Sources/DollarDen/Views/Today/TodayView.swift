@@ -273,6 +273,10 @@ public struct TodayView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.scenePhase) private var scenePhase
   @State private var showingQuickAdd = false
+  // Plan 03 quick-add presets: home quick actions + Siri "log coffee" stage
+  // a payload the hosts claim to prefill the amount-first sheet.
+  @State private var quickAddPayee = ""
+  @State private var quickAddCents: Int? = nil
 
   public init(store: BudgetStore, coordinator: MonthStore? = nil, router: DenRouter) {
     self.store = store
@@ -350,7 +354,11 @@ public struct TodayView: View {
           .accessibilityHint("Discreet mode masks money on this screen")
         }
         ToolbarItem(placement: .primaryAction) {
+          // Global + (plan 03): Today gets the same amount-first entry as
+          // Track so logging never requires a tab switch.
           Button {
+            quickAddPayee = ""
+            quickAddCents = nil
             showingQuickAdd = true
           } label: {
             Label("Add transaction", systemImage: "plus")
@@ -360,7 +368,24 @@ public struct TodayView: View {
         }
       }
       .sheet(isPresented: $showingQuickAdd) {
-        QuickAddSheet(store: store)
+        QuickAddSheet(
+          store: store, presetPayee: quickAddPayee, presetCents: quickAddCents,
+          onMoreOptions: nil)
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .quickAddRequested)) { _ in
+        quickAddPayee = ""
+        quickAddCents = nil
+        showingQuickAdd = true
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .logCoffeeRequested)) { note in
+        if let req = note.object as? LogCoffeeRequest {
+          quickAddPayee = req.payee
+          quickAddCents = req.cents
+        } else {
+          quickAddPayee = "Coffee"
+          quickAddCents = nil
+        }
+        showingQuickAdd = true
       }
       .onAppear {
         claimQuickAdd()
