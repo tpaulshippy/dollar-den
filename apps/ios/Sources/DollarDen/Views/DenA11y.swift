@@ -17,13 +17,6 @@ import SwiftUI
 
 #if canImport(UIKit)
   extension UIColor {
-    /// App base: system grouped light, pure black dark.
-    public static var denBase: UIColor {
-      UIColor { traits in
-        traits.userInterfaceStyle == .dark ? .black : .systemGroupedBackground
-      }
-    }
-
     /// Elevated card: white light, #1C1C1E dark (opaque, true-black safe).
     public static var denCard: UIColor {
       UIColor { traits in
@@ -48,12 +41,9 @@ extension Color {
     public static var denCard: Color { Color(uiColor: .denCard) }
     /// Subtle inset fill — true-black safe.
     public static var denCardSubtle: Color { Color(uiColor: .denCardSubtle) }
-    /// App base background — pure black in dark mode.
-    public static var denBase: Color { Color(uiColor: .denBase) }
   #else
     public static var denCard: Color { Color.white }
     public static var denCardSubtle: Color { Color.gray.opacity(0.15) }
-    public static var denBase: Color { Color.gray.opacity(0.1) }
   #endif
 }
 
