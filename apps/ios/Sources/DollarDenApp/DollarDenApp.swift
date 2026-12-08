@@ -109,6 +109,9 @@ public struct DollarDenApp: App {
         {
           _ = try? E2EKeyManager.storeRawKey(code, fileID: id)
         }
+        // Self-heal the deviceId + Ed25519 seed on first-device TestFlight
+        // builds at boot (not just on enroll). Never throws.
+        _ = try? DeviceAuth.ensureCredentials()
         return id
       }
     } catch {

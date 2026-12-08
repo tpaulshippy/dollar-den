@@ -21,10 +21,38 @@ public enum DeviceAuth {
   public static let service = "den.dollar.device"
   public static let account = "ed25519"
 
-  public enum AuthError: Error, Equatable {
+  public enum AuthError: Error, Equatable, LocalizedError {
     case missingIdentity
     case http(Int)
     case keychain(OSStatus)
+
+    public var errorDescription: String? {
+      switch self {
+      case .missingIdentity:
+        return "This device has no device identity yet — tap Sync again or re-install."
+      case .http(let code):
+        switch code {
+        case 401:
+          return "Not enrolled (401) — join with a fresh server code from the host."
+        case 403:
+          return "Forbidden (403) — the household needs a fresh server invite from the host."
+        case 409:
+          return "Device conflict (409) — this device was re-enrolled; try again."
+        case 410:
+          return "Device retired (410) — this device was removed; re-join with a fresh code."
+        case 429:
+          return "Rate limited (429) — wait a moment and try again."
+        case 500...599:
+          return "Server error (\(code)) — try again later."
+        case -1:
+          return "No server response — check the connection and try again."
+        default:
+          return "Sync failed (HTTP \(code)) — check the connection and try again."
+        }
+      case .keychain(let status):
+        return "Keychain error (code \(status))"
+      }
+    }
   }
 
   /// Credentials held in UserDefaults (deviceId) + Keychain (private seed).
