@@ -357,7 +357,7 @@ public struct TransactionEntrySheet: View {
           Text("Transfers need two open accounts.")
             .font(.footnote)
             .foregroundStyle(.secondary)
-          if store.openAccounts.isEmpty, let go = onGoAccounts {
+          if let go = onGoAccounts {
             Button {
               go()
             } label: {
@@ -369,7 +369,11 @@ public struct TransactionEntrySheet: View {
             }
             .buttonStyle(.borderedProminent)
             .accessibilityLabel("Add account")
-            .accessibilityHint("Goes to the Accounts tab to create your first account")
+            .accessibilityHint(
+              store.openAccounts.isEmpty
+                ? "Goes to the Accounts tab to create your first account"
+                : "Goes to the Accounts tab to add another account"
+            )
           }
         }
       })

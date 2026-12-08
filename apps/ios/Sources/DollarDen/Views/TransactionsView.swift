@@ -213,6 +213,10 @@ public struct TransactionsView: View {
                     }
                   }
                   .listStyle(.plain)
+                  // FAB floats over the list (56pt circle + 16pt padding):
+                  // hold the scroll content clear so the Trash footer never
+                  // slides underneath it.
+                  .contentMargins(.bottom, 88, for: .scrollContent)
                 }
               }
               if let lastUndo {
