@@ -337,7 +337,10 @@ public struct InsightsView: View {
   }
 
   private var trendCard: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    // Fresh households yield a single all-zero point ([Dec(0,0)]), so
+    // `trend.isEmpty` never fires. Gate the chart on real data instead.
+    let hasTrend = trend.contains(where: { $0.planned != 0 || $0.spent != 0 })
+    return VStack(alignment: .leading, spacing: 8) {
       Text("Budgeted vs spent")
         .font(.headline)
         .accessibilityAddTraits(.isHeader)
@@ -352,8 +355,14 @@ public struct InsightsView: View {
           .font(.footnote)
           .foregroundStyle(.secondary)
       } else {
-        TrendChart(points: trend)
-          .frame(height: 140)
+        if !hasTrend {
+          Text("Trends build as months close.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        } else {
+          TrendChart(points: trend)
+            .frame(height: 140)
+        }
         ForEach(trend) { point in
           Button {
             router.monthKey = point.monthKey
@@ -564,8 +573,9 @@ public struct PaceChart: View {
 
 /// Empty-state axes placeholder for the spend-pace card (fresh household):
 /// a labeled baseline + vertical axis so the card reads as "chart with no
-/// data yet" instead of blank space. Static shapes, VoiceOver-summarized on
-/// the card.
+/// data yet" instead of blank space. Static shapes, hidden from VoiceOver —
+/// the enclosing pace card Button already exposes the conditional
+/// "Spend pace…" label, so this placeholder must not double-announce.
 public struct PacePlaceholder: View {
   public init() {}
 
@@ -592,7 +602,7 @@ public struct PacePlaceholder: View {
       }
       .accessibilityHidden(true)
     }
-    .accessibilityLabel("Spend pace chart: no data yet")
+    .accessibilityHidden(true)
   }
 }
 
