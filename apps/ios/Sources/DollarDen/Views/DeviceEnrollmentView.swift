@@ -525,6 +525,9 @@ public struct DeviceEnrollmentView: View {
     // Keychain: old household secret + file key.
     E2EKeyManager.deleteFileKey(fileID: HouseholdIdentity.accountName(for: oldID))
     E2EKeyManager.deleteFileKey(fileID: oldID)
+    // Converge checklist: per-household persisted checkmarks — the old
+    // household's rows are gone, so its checklist goes too.
+    DeviceInviteSupport.resetChecklist(for: oldID)
     // V1 cursors.
     UserDefaults.standard.removeObject(forKey: SyncEngine.sinceKey(for: oldID))
     UserDefaults.standard.removeObject(forKey: SyncEngine.merkleKey(for: oldID))
@@ -602,9 +605,12 @@ public struct DeviceEnrollmentView: View {
 
   /// Self-revoke behind the two-tap arm, then rotate to fresh credentials:
   /// a revoked device re-enrolling gets 410, so rejoining means a NEW
-  /// deviceId plus a fresh server code from the host.
+  /// deviceId plus a fresh server code from the host. The list is pruned
+  /// locally (no reload: the rotated credentials are unknown to the server,
+  /// so a list fetch would 401 and wipe the list with an error).
   @MainActor
   private func revokeSelf() async {
+    let revokedId = DeviceAuth.currentDeviceId?.uuidString
     devicesBusy = true
     defer {
       devicesBusy = false
@@ -614,7 +620,9 @@ public struct DeviceEnrollmentView: View {
       try await DeviceAuth.revokeThisDevice(baseURL: Config.shimBaseURL)
       revokeMessage =
         "This device was removed and given a fresh identity. To rejoin, ask the host for a fresh server code and join again."
-      await loadDevices()
+      if let revokedId {
+        devices = devices?.filter { $0.deviceId != revokedId }
+      }
     } catch {
       revokeMessage = nil
       devicesError = "Could not remove this device — check the connection and try again."
