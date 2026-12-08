@@ -71,8 +71,13 @@ public enum QuickAddInbox {
   import AppIntents
 
   /// Siri: "Log coffee in Dollar Den". Amount + category name; the request
-  /// lands in `QuickAddInbox` and the app materializes it on next activate
+  /// lands in `QuickAddInbox` for the app to materialize on next activate
   /// (no store access from the intent process — one creation path only).
+  /// NOTE: the activate-side `claimAll` hook is a follow-up (it lives in the
+  /// app entry, outside the Today/Router/Widgets lane), so the dialog below
+  /// deliberately promises only what this PR delivers: the request is saved
+  /// and waiting in the app. Do NOT reword it to promise auto-adding until
+  /// the claim hook lands.
   @available(iOS 17, *)
   public struct LogExpenseIntent: AppIntent {
     public static var title: LocalizedStringResource = "Log expense"
@@ -109,7 +114,7 @@ public enum QuickAddInbox {
         throw IntentError.message("Say an amount and a category, like “log 4.50 coffee”.")
       }
       return .result(
-        dialog: "Logged \(request.categoryName) — I will add it when you open Dollar Den.")
+        dialog: "Saved for \(request.categoryName) — open Dollar Den to add it to your budget.")
     }
   }
 

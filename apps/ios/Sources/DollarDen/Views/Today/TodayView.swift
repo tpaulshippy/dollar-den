@@ -112,8 +112,12 @@ public func safeSpend(
   } else {
     elapsed = 1
   }
+  // The week guidance never exceeds what is actually left: near month-end
+  // day*7 would promise more than `remaining` (e.g. on the last day
+  // day == remaining, so an uncapped week shows 7× the money left).
+  let week = min(day * 7, max(remaining, 0))
   return SafeSpend(
-    remaining: remaining, day: day, week: day * 7, daysLeft: daysLeft,
+    remaining: remaining, day: day, week: week, daysLeft: daysLeft,
     daysInMonth: daysInMonth, progress: progress, paceTarget: elapsed)
 }
 
@@ -170,6 +174,8 @@ public struct UpcomingItem: Equatable, Identifiable {
 
 /// Upcoming bills from paycheck expectations + fund due dates. Pure.
 /// Excludes held-for-next-month rows (they belong to next month's pickup).
+/// Sorted by due date (dateless paychecks last), so the rail reads as a
+/// timeline instead of paychecks-then-funds.
 public func upcomingItems(
   expectations: [IncomeExpectation],
   received: (IncomeExpectation) -> Int,
@@ -178,7 +184,7 @@ public func upcomingItems(
   calendar: Calendar = .current,
   limit: Int = 3
 ) -> [UpcomingItem] {
-  var items: [UpcomingItem] = []
+  var dated: [(date: Date?, item: UpcomingItem)] = []
   let startOfToday = calendar.startOfDay(for: now)
   for row in expectations where !row.tombstone && !row.heldForNextMonth {
     let got = received(row)
@@ -200,17 +206,19 @@ public func upcomingItems(
       } else {
         continue
       }
-      items.append(
-        UpcomingItem(
-          id: "pay-\(row.id.uuidString)", title: row.name,
-          detail: "\(Money.string(cents: missing)) still to come — \(when)",
-          kind: .paycheck(id: row.id)))
+      dated.append(
+        (due,
+         UpcomingItem(
+           id: "pay-\(row.id.uuidString)", title: row.name,
+           detail: "\(Money.string(cents: missing)) still to come — \(when)",
+           kind: .paycheck(id: row.id))))
     } else {
-      items.append(
-        UpcomingItem(
-          id: "pay-\(row.id.uuidString)", title: row.name,
-          detail: "\(Money.string(cents: missing)) still to come this month",
-          kind: .paycheck(id: row.id)))
+      dated.append(
+        (nil,
+         UpcomingItem(
+           id: "pay-\(row.id.uuidString)", title: row.name,
+           detail: "\(Money.string(cents: missing)) still to come this month",
+           kind: .paycheck(id: row.id))))
     }
   }
   for entry in funds where entry.state.isAlive {
@@ -229,13 +237,23 @@ public func upcomingItems(
       when = "due in \(days)d"
     }
     let target = entry.state.targetAmount.map { Money.string(cents: $0) } ?? "no target"
-    items.append(
-      UpcomingItem(
-        id: "fund-\(entry.state.id.uuidString)", title: entry.category.name,
-        detail: "\(Money.string(cents: entry.category.remaining)) of \(target) — \(when)",
-        kind: .fundDue(id: entry.category.id)))
+    dated.append(
+      (due,
+       UpcomingItem(
+         id: "fund-\(entry.state.id.uuidString)", title: entry.category.name,
+         detail: "\(Money.string(cents: entry.category.remaining)) of \(target) — \(when)",
+         kind: .fundDue(id: entry.category.id))))
   }
-  return Array(items.prefix(limit))
+  // Earliest due first; dateless paychecks sink to the end in stable order.
+  dated.sort { lhs, rhs in
+    switch (lhs.date, rhs.date) {
+    case let (l?, r?): return l < r
+    case (.some, .none): return true
+    case (.none, .some): return false
+    case (.none, .none): return false
+    }
+  }
+  return Array(dated.prefix(limit).map(\.item))
 }
 
 // MARK: - Today view
@@ -345,7 +363,13 @@ public struct TodayView: View {
           showingQuickAdd = true
         }
       }
-      .onChange(of: store.transactions.count) { _, _ in writeWidgetSnapshot() }
+      // The hero paces plan totals AND amounts: a plan edit or an amount
+      // edit keeps `transactions.count` fixed while moving `spent`/`assigned`,
+      // so observe the actual snapshot inputs (plus the month) instead of the
+      // count. Stale widget snapshots (P1-1) came from watching the count.
+      .onChange(of: digest.spent) { _, _ in writeWidgetSnapshot() }
+      .onChange(of: digest.assigned) { _, _ in writeWidgetSnapshot() }
+      .onChange(of: store.month.monthKey) { _, _ in writeWidgetSnapshot() }
     }
   }
 
@@ -655,7 +679,9 @@ public struct TodayView: View {
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-          .accessibilityLabel("\(item.title). \(item.detail)")
+          // Discreet mode masks VoiceOver too: the spoken label uses the
+          // same masked string the row renders, never the raw detail.
+          .accessibilityLabel("\(item.title). \(discreet ? item.detail.maskedAmounts : item.detail)")
           if item.id != items.last?.id {
             Divider()
           }
@@ -946,11 +972,24 @@ private extension String {
     guard let date = Calendar.current.date(from: comps) else { return self }
     return date.formatted(.dateTime.year().month(.wide))
   }
+}
 
-  /// Best-effort amount masking for discreet mode in composed strings.
+extension String {
+  /// Discreet-mode masking for composed strings (upcoming details).
+  /// Masks MONEY (currency-symbol amounts like "$1,234" and decimal amounts
+  /// like "1,234.00") but leaves day counts ("in 3d") readable — a word-split
+  /// on $€£ alone misses bare-decimal amounts and leaks them. Day counts
+  /// never carry decimals; `Money.string` always renders two, so decimals
+  /// are the money signal.
   var maskedAmounts: String {
-    components(separatedBy: " ").map { word in
-      word.contains("$") || word.contains("€") || word.contains("£") ? "•••" : word
-    }.joined(separator: " ")
+    let pattern = #"[$€£]\s?[\d,]+(\.\d{2})?|\b\d[\d,]*\.\d{2}\b"#
+    guard let regex = try? NSRegularExpression(pattern: pattern) else {
+      return components(separatedBy: " ").map { word in
+        word.contains("$") || word.contains("€") || word.contains("£") ? "•••" : word
+      }.joined(separator: " ")
+    }
+    let range = NSRange(startIndex..., in: self)
+    return regex.stringByReplacingMatches(
+      in: self, range: range, withTemplate: "•••")
   }
 }

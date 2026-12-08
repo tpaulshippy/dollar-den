@@ -52,6 +52,18 @@ final class TodayHeroTests: XCTestCase {
     XCTAssertEqual(spendStatus(progress: hero.progress), .over)
   }
 
+  func testSafeSpendWeekNeverExceedsRemainingAtMonthEnd() {
+    // Dec 31: 1 day left. day == remaining, so an uncapped day*7 would show
+    // 7x the money actually left (P1-2).
+    let hero = safeSpend(
+      planned: 3100_00, spent: 900_00, monthKey: "2026-12",
+      now: date(2026, 12, 31), calendar: calendar)
+    XCTAssertEqual(hero.remaining, 2200_00)
+    XCTAssertEqual(hero.daysLeft, 1)
+    XCTAssertEqual(hero.day, 2200_00)
+    XCTAssertEqual(hero.week, 2200_00)
+  }
+
   func testSpendStatusNudgeAt85() {
     XCTAssertEqual(spendStatus(progress: 0.849), .onTrack)
     XCTAssertEqual(spendStatus(progress: 0.85), .nudge)
@@ -117,6 +129,42 @@ final class TodayHeroTests: XCTestCase {
       funds: [],
       now: date(2026, 12, 10), calendar: calendar)
     XCTAssertTrue(items.isEmpty)
+  }
+
+  func testUpcomingSortsByDueDateAcrossKinds() {
+    // P2-1: the rail reads as a timeline — a later paycheck must not outrank
+    // an earlier fund due just because paychecks are collected first.
+    let incomeID = UUID()
+    let fundID = UUID()
+    let expectations = [
+      IncomeExpectation(
+        incomeCategoryID: incomeID, monthKey: "2026-12", name: "Paycheck",
+        expectedAmount: 2000_00, expectedDate: date(2026, 12, 20))
+    ]
+    let cat = BudgetCategory(id: fundID, name: "Holiday", planned: 500_00, spent: 100_00)
+    let funds = [
+      (category: cat, state: FundState(
+        id: fundID, isFund: true, targetAmount: 500_00, dueDate: date(2026, 12, 12)))
+    ]
+    let items = upcomingItems(
+      expectations: expectations,
+      received: { _ in 0 },
+      funds: funds,
+      now: date(2026, 12, 10), calendar: calendar)
+    XCTAssertEqual(items.count, 2)
+    XCTAssertEqual(items[0].title, "Holiday")
+    XCTAssertEqual(items[1].title, "Paycheck")
+  }
+
+  func testMaskedAmountsHidesBareDecimalsKeepsDayCounts() {
+    // P2-2: bare decimal amounts ("1,234.00") are money and must mask even
+    // with no currency symbol; day counts ("in 3d") stay readable.
+    XCTAssertEqual("••• still to come — expected in 3d".maskedAmounts, "••• still to come — expected in 3d")
+    let detail = "$1,234.00 still to come — expected in 3d"
+    let masked = detail.maskedAmounts
+    XCTAssertFalse(masked.contains("1,234.00"))
+    XCTAssertTrue(masked.contains("in 3d"))
+    XCTAssertTrue(masked.hasPrefix("•••"))
   }
 
   // MARK: - Widget snapshot parity
