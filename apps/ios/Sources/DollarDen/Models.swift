@@ -346,6 +346,11 @@ public struct IncomeExpectation: Codable, Equatable, Identifiable {
   /// month's derived income, surfaced via `heldForNextMonthTotal` for the
   /// next month's pickup (cross-month carry is plan 10's lane).
   public var heldForNextMonth: Bool
+  /// Paycheck grouping (plan 01 §3): multiple expectation rows that arrive
+  /// as one physical paycheck share a grouping id so the timeline renders
+  /// one card. `nil` = standalone check. Preserved across edits; never
+  /// moves months (rows never move months).
+  public var paycheckGroupingID: UUID?
   /// Soft delete. Rows persist (tombstoned) so deletes converge and
   /// migration never re-synthesizes a deleted canonical row.
   public var tombstone: Bool
@@ -354,6 +359,7 @@ public struct IncomeExpectation: Codable, Equatable, Identifiable {
   public init(
     id: UUID = UUID(), incomeCategoryID: UUID, monthKey: String, name: String,
     expectedAmount: Int, expectedDate: Date? = nil, scheduleID: UUID? = nil,
+    paycheckGroupingID: UUID? = nil,
     heldForNextMonth: Bool = false, tombstone: Bool = false,
     updatedAt: Date = Date()
   ) {
@@ -364,9 +370,47 @@ public struct IncomeExpectation: Codable, Equatable, Identifiable {
     self.expectedAmount = expectedAmount
     self.expectedDate = expectedDate
     self.scheduleID = scheduleID
+    self.paycheckGroupingID = paycheckGroupingID
     self.heldForNextMonth = heldForNextMonth
     self.tombstone = tombstone
     self.updatedAt = updatedAt
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, incomeCategoryID, monthKey, name, expectedAmount, expectedDate,
+      scheduleID, paycheckGroupingID, heldForNextMonth, tombstone, updatedAt
+  }
+
+  /// Tolerant decoder (plan 01 §3): pre-grouping snapshots (missing key)
+  /// decode as standalone (`nil`) — no migration, no envelope bump.
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(UUID.self, forKey: .id)
+    incomeCategoryID = try c.decode(UUID.self, forKey: .incomeCategoryID)
+    monthKey = try c.decode(String.self, forKey: .monthKey)
+    name = try c.decode(String.self, forKey: .name)
+    expectedAmount = try c.decode(Int.self, forKey: .expectedAmount)
+    expectedDate = try c.decodeIfPresent(Date.self, forKey: .expectedDate)
+    scheduleID = try c.decodeIfPresent(UUID.self, forKey: .scheduleID)
+    paycheckGroupingID = try c.decodeIfPresent(UUID.self, forKey: .paycheckGroupingID)
+    heldForNextMonth = try c.decodeIfPresent(Bool.self, forKey: .heldForNextMonth) ?? false
+    tombstone = try c.decodeIfPresent(Bool.self, forKey: .tombstone) ?? false
+    updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(id, forKey: .id)
+    try c.encode(incomeCategoryID, forKey: .incomeCategoryID)
+    try c.encode(monthKey, forKey: .monthKey)
+    try c.encode(name, forKey: .name)
+    try c.encode(expectedAmount, forKey: .expectedAmount)
+    try c.encodeIfPresent(expectedDate, forKey: .expectedDate)
+    try c.encodeIfPresent(scheduleID, forKey: .scheduleID)
+    try c.encodeIfPresent(paycheckGroupingID, forKey: .paycheckGroupingID)
+    try c.encode(heldForNextMonth, forKey: .heldForNextMonth)
+    try c.encode(tombstone, forKey: .tombstone)
+    try c.encode(updatedAt, forKey: .updatedAt)
   }
 
   public var isAlive: Bool { !tombstone }

@@ -510,3 +510,190 @@ public struct BudgetItemDetailSheet: View {
     }
   }
 }
+
+// MARK: - True-expense autopilot (plan 01 §4, pure client)
+
+#if canImport(UserNotifications)
+  import UserNotifications
+#endif
+
+/// Local-only nudge helper (plan 01 §4): true-expense countdown reminders
+/// ride `UNUserNotificationCenter` — no server, no new envelope. Best-effort:
+/// denied permission or missing notification support skips silently.
+public enum TrueExpenseNudge {
+  public static func schedule(
+    categoryName: String, dueDate: Date, monthlyCents: Int
+  ) {
+    #if canImport(UserNotifications)
+      let center = UNUserNotificationCenter.current()
+      center.getNotificationSettings { settings in
+        guard settings.authorizationStatus == .authorized else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "\(categoryName) due soon"
+        content.body =
+          "Set aside \(Money.string(cents: monthlyCents)) — due \(dueDate.formatted(.dateTime.month(.abbreviated).day()))."
+        content.sound = .default
+        var comps = Calendar.current.dateComponents(
+          [.year, .month, .day], from: dueDate.addingTimeInterval(-7 * 24 * 3600))
+        comps.hour = 9
+        guard let fire = Calendar.current.date(from: comps), fire > Date() else {
+          return
+        }
+        let trigger = UNCalendarNotificationTrigger(
+          dateMatching: Calendar.current.dateComponents(
+            [.year, .month, .day, .hour], from: fire),
+          repeats: false)
+        let request = UNNotificationRequest(
+          identifier: "true-expense-\(categoryName)-\(dueDate.timeIntervalSince1970)",
+          content: content, trigger: trigger)
+        center.add(request)
+      }
+    #endif
+  }
+
+  public static func requestPermission() {
+    #if canImport(UserNotifications)
+      UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) {
+        _, _ in
+      }
+    #endif
+  }
+}
+
+/// True-expense input (plan 01 §4): `$720 / 6mo car insurance due Jun` →
+/// auto-creates the `$120/mo` plan (planned amount + fund target + due date
+/// via the existing fund APIs) with a countdown and a local nudge.
+///
+/// No new envelope or model field: the target rides `FundState`
+/// (`targetAmount`/`dueDate`) and the monthly need rides the category's
+/// `planned` amount — both pre-existing, month-scoped, LWW-convergent.
+public struct TrueExpenseSheet: View {
+  @ObservedObject var store: BudgetStore
+  @Environment(\.dismiss) private var dismiss
+  @State private var categoryID: UUID?
+  @State private var totalText = ""
+  @State private var monthsText = "6"
+  @State private var dueDate = Calendar.current.date(
+    byAdding: .month, value: 6, to: Date()) ?? Date()
+  @State private var didRequestNudge = false
+
+  public init(store: BudgetStore) {
+    self.store = store
+  }
+
+  private var expenseCategories: [BudgetCategory] {
+    store.month.groups.filter { !$0.isIncomeGroup }.flatMap(\.categories)
+  }
+
+  private var totalCents: Int? {
+    guard let cents = centsFromDollars(totalText), cents > 0 else { return nil }
+    return cents
+  }
+
+  private var months: Int? {
+    guard let n = Int(monthsText.trimmingCharacters(in: .whitespacesAndNewlines)),
+      n >= 1, n <= 60
+    else { return nil }
+    return n
+  }
+
+  /// Monthly need, rounded UP so the goal is always fully funded on time
+  /// ($720/6mo → $120/mo; $1000/6mo → $166.67/mo).
+  private var monthlyCents: Int? {
+    guard let total = totalCents, let n = months else { return nil }
+    return (total + n - 1) / n
+  }
+
+  private var daysLeft: Int? {
+    let days = Calendar.current.dateComponents(
+      [.day], from: Calendar.current.startOfDay(for: Date()),
+      to: Calendar.current.startOfDay(for: dueDate)).day
+    return days
+  }
+
+  private var countdown: String? {
+    guard let days = daysLeft else { return nil }
+    if days < 0 { return "overdue" }
+    if days == 0 { return "due today" }
+    if days == 1 { return "due tomorrow" }
+    return "due in \(days) days"
+  }
+
+  public var body: some View {
+    NavigationStack {
+      Form {
+        Section("Bill") {
+          if expenseCategories.isEmpty {
+            Text("No categories yet — add a category first, then spread its bill.")
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+          } else {
+            Picker("Category", selection: $categoryID) {
+              Text("Choose a category").tag(nil as UUID?)
+              ForEach(expenseCategories) { cat in
+                Text(cat.name).tag(cat.id as UUID?)
+              }
+            }
+          }
+          MoneyField(label: "Total amount", text: $totalText, allowZero: false)
+          TextField("Months to save (1–60)", text: $monthsText)
+            .decimalKeyboard()
+          DatePicker("Due date", selection: $dueDate, displayedComponents: .date)
+        }
+        if let monthly = monthlyCents, let countdown {
+          Section("Plan") {
+            HStack {
+              Text("Set aside each month")
+              Spacer()
+              Text(Money.string(cents: monthly))
+                .font(.headline)
+                .monospacedDigit()
+            }
+            .accessibilityLabel(
+              "Set aside \(Money.string(cents: monthly)) each month")
+            Text("\(countdown) · \(dueDate.formatted(.dateTime.month(.wide).day().year()))")
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+          }
+        }
+        Section {
+          Text("Saving a little each month beats a surprise bill. We set the monthly plan + goal + due date, and nudge you a week before it's due (on this device only).")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
+      }
+      .navigationTitle("True expense")
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel") { dismiss() }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Save") {
+            guard let categoryID, let total = totalCents,
+              let monthly = monthlyCents
+            else { return }
+            guard !store.isClosed else { dismiss(); return }
+            store.setFundState(
+              categoryID: categoryID, isFund: true,
+              targetAmount: total, dueDate: dueDate)
+            store.setPlanned(categoryID: categoryID, cents: monthly)
+            if let cat = expenseCategories.first(where: { $0.id == categoryID }) {
+              TrueExpenseNudge.schedule(
+                categoryName: cat.name, dueDate: dueDate,
+                monthlyCents: monthly)
+            }
+            dismiss()
+          }
+          .disabled(
+            categoryID == nil || monthlyCents == nil || store.isClosed)
+        }
+      }
+      .onAppear {
+        if !didRequestNudge {
+          didRequestNudge = true
+          TrueExpenseNudge.requestPermission()
+        }
+      }
+    }
+  }
+}
