@@ -763,3 +763,484 @@ public struct TrueExpenseSheet: View {
     dismiss()
   }
 }
+
+// MARK: - Plan 01+03: paycheck timeline + balancer preview + gentle cover
+//
+// Pure allocation math lives here (view-local — no store/protocol change):
+// paychecks come from `liveExpectations`, bills from dated fund rows +
+// planned envelopes. The timeline rail, per-check cards, and SafeSpend
+// badges compose from one `allocatePaychecks` computation.
+
+/// One dated bill feeding the timeline: a planned envelope with a due date
+/// (fund rows) or any planned envelope pinned to month-end.
+public struct TimelineBill: Equatable {
+  public var categoryID: UUID
+  public var name: String
+  public var amount: Int
+  public var due: Date?
+
+  public init(categoryID: UUID, name: String, amount: Int, due: Date? = nil) {
+    self.categoryID = categoryID
+    self.name = name
+    self.amount = amount
+    self.due = due
+  }
+}
+
+/// Per-paycheck allocation: bills due before the next check land on this
+/// check; `safeSpend` is what the check still frees after bills + targets.
+public struct PaycheckAllocation: Identifiable, Equatable {
+  public var id: UUID
+  public var name: String
+  public var date: Date?
+  public var amount: Int
+  public var bills: [TimelineBill]
+  public var allocatedBills: Int
+  public var safeSpend: Int
+
+  public init(
+    id: UUID, name: String, date: Date?, amount: Int, bills: [TimelineBill] = []
+  ) {
+    self.id = id
+    self.name = name
+    self.date = date
+    self.amount = amount
+    self.bills = bills
+    self.allocatedBills = bills.reduce(0) { $0 + $1.amount }
+    self.safeSpend = amount - self.allocatedBills
+  }
+}
+
+/// Allocate bills across paychecks in date order (pure): each bill lands on
+/// the latest check on/before its due date (undated bills split evenly is
+/// wrong — they land on the first check). Never negative-safeSpend without
+/// the UI flagging it red.
+public func allocatePaychecks(
+  expectations: [IncomeExpectation],
+  bills: [TimelineBill]
+) -> [PaycheckAllocation] {
+  let checks = expectations.sorted(by: {
+    ($0.expectedDate ?? .distantFuture) < ($1.expectedDate ?? .distantFuture)
+  })
+  guard !checks.isEmpty else { return [] }
+  var buckets = Array(repeating: [TimelineBill](), count: checks.count)
+  for bill in bills.sorted(by: { ($0.due ?? .distantFuture) < ($1.due ?? .distantFuture) }) {
+    var idx = 0
+    if let due = bill.due {
+      var best = 0
+      for (i, check) in checks.enumerated() {
+        if let d = check.expectedDate, d <= due { best = i } else if check.expectedDate == nil { best = i }
+      }
+      idx = min(best, checks.count - 1)
+    }
+    buckets[idx].append(bill)
+  }
+  return checks.enumerated().map { i, check in
+    PaycheckAllocation(
+      id: check.id, name: check.name, date: check.expectedDate,
+      amount: check.heldForNextMonth ? 0 : check.expectedAmount, bills: buckets[i])
+  }
+}
+
+/// Timeline rail + per-check cards (plan 01 §3): horizontal paycheck dots
+/// connected by a rail, each card listing its bills with a SafeSpend badge.
+/// Renderer-safe: plain stacks + shapes, no ScrollView (the caller scrolls).
+public struct PaycheckTimelineView: View {
+  public var allocations: [PaycheckAllocation]
+  public var monthKey: String
+
+  public init(allocations: [PaycheckAllocation], monthKey: String = "") {
+    self.allocations = allocations
+    self.monthKey = monthKey
+  }
+
+  /// Convenience over the store: paychecks from `liveExpectations`, bills
+  /// from dated funds + planned envelopes.
+  public init(store: BudgetStore) {
+    let bills: [TimelineBill] = store.month.groups
+      .filter { !$0.isIncomeGroup }.flatMap(\.categories)
+      .filter { $0.planned > 0 }
+      .map { cat in
+        TimelineBill(
+          categoryID: cat.id, name: cat.name, amount: cat.planned,
+          due: store.fundState(for: cat.id)?.dueDate)
+      }
+    self.allocations = allocatePaychecks(
+      expectations: store.liveExpectations, bills: bills)
+    self.monthKey = store.month.monthKey
+  }
+
+  public var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      if allocations.isEmpty {
+        VStack(spacing: 8) {
+          Image(systemName: "calendar.badge.clock")
+            .font(.title2)
+            .foregroundStyle(.secondary)
+          Text("Add a paycheck to see your timeline")
+            .font(.subheadline.bold())
+          Text("Each check shows its bills and what's safe to spend.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 16)
+        .accessibilityLabel("No paychecks yet. Add a paycheck to see your timeline.")
+      } else {
+        timelineRail
+        ForEach(allocations) { check in
+          paycheckCard(check)
+        }
+      }
+    }
+    .padding()
+    .background(
+      RoundedRectangle(cornerRadius: 12)
+        .fill(Color.secondary.opacity(0.12))
+    )
+    .accessibilityLabel("Paycheck timeline, \(allocations.count) paychecks")
+  }
+
+  /// Horizontal rail: dated dots joined by a line, undated trail at the end.
+  private var timelineRail: some View {
+    HStack(spacing: 0) {
+      ForEach(Array(allocations.enumerated()), id: \.element.id) { i, check in
+        VStack(spacing: 4) {
+          Circle()
+            .fill(check.safeSpend < 0 ? Color.red : Color.green)
+            .frame(width: 12, height: 12)
+            .overlay(Circle().stroke(Color.primary.opacity(0.2), lineWidth: 1))
+          Text(railLabel(check, index: i))
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityLabel("\(check.name), safe to spend \(Money.string(cents: check.safeSpend))")
+        if i < allocations.count - 1 {
+          Rectangle()
+            .fill(Color.secondary.opacity(0.4))
+            .frame(height: 2)
+            .padding(.bottom, 20)
+        }
+      }
+    }
+  }
+
+  private func railLabel(_ check: PaycheckAllocation, index: Int) -> String {
+    if let date = check.date {
+      return date.formatted(.dateTime.month(.abbreviated).day())
+    }
+    return "Check \(index + 1)"
+  }
+
+  private func paycheckCard(_ check: PaycheckAllocation) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(check.name)
+            .font(.subheadline.bold())
+          Text(
+            check.date.map { $0.formatted(.dateTime.month(.abbreviated).day()) }
+              ?? "Any time this month"
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        }
+        Spacer()
+        Text(discreetAmount(Money.string(cents: check.amount)))
+          .font(.subheadline.bold())
+          .monospacedDigit()
+      }
+      if check.bills.isEmpty {
+        Text("No bills on this check — all yours to place.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      } else {
+        ForEach(check.bills, id: \.categoryID) { bill in
+          HStack {
+            Text(bill.name)
+              .font(.caption)
+            Spacer()
+            Text(discreetAmount(Money.string(cents: bill.amount)))
+              .font(.caption)
+              .monospacedDigit()
+              .foregroundStyle(.secondary)
+          }
+        }
+        Divider()
+        HStack {
+          Text("Bills on this check")
+            .font(.caption.bold())
+          Spacer()
+          Text(discreetAmount(Money.string(cents: check.allocatedBills)))
+            .font(.caption.bold())
+            .monospacedDigit()
+        }
+      }
+      SafeSpendBadge(cents: check.safeSpend)
+      if check.safeSpend < 0 {
+        Text("Over by \(discreetAmount(Money.string(cents: -check.safeSpend))) — move a bill to the next check or trim a plan.")
+          .font(.caption)
+          .foregroundStyle(.red)
+      }
+    }
+    .padding()
+    .background(
+      RoundedRectangle(cornerRadius: 10)
+        .fill(Color.secondary.opacity(0.08))
+    )
+    .accessibilityLabel(
+      "\(check.name), \(Money.string(cents: check.amount)), bills \(Money.string(cents: check.allocatedBills)), safe to spend \(Money.string(cents: check.safeSpend))")
+  }
+}
+
+/// Balancer preview sheet (plan 01 §2): the waterfall list with per-row
+/// reasons, total, and one `Apply` that funds each row in order. Never
+/// overdraws Ready to place — the preview stops at zero.
+public struct BalancerPreviewSheet: View {
+  @ObservedObject var store: BudgetStore
+  @Environment(\.dismiss) private var dismiss
+  @State private var applied = false
+
+  public init(store: BudgetStore) {
+    self.store = store
+  }
+
+  private var dues: [UUID: Date] {
+    var out: [UUID: Date] = [:]
+    for group in store.month.groups {
+      for cat in group.categories {
+        if let due = store.fundState(for: cat.id)?.dueDate { out[cat.id] = due }
+      }
+    }
+    return out
+  }
+
+  private var suggestions: [WaterfallSuggestion] {
+    waterfallSuggestions(
+      month: store.month, fundDues: dues,
+      leftToAssign: EnvelopeMath.leftToAssign(store.month))
+  }
+
+  public var body: some View {
+    NavigationStack {
+      previewContent
+        .navigationTitle("Auto-Assign preview")
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Close") { dismiss() }
+          }
+          ToolbarItem(placement: .confirmationAction) {
+            Button(applied ? "Applied ✓" : "Apply") {
+              apply()
+            }
+            .disabled(suggestions.isEmpty || applied || store.isClosed)
+          }
+        }
+    }
+  }
+
+  private func apply() {
+    for row in suggestions {
+      guard
+        let cat = store.month.groups.flatMap(\.categories)
+          .first(where: { $0.id == row.categoryID })
+      else { continue }
+      store.setPlanned(
+        categoryID: row.categoryID, cents: cat.planned + row.cents)
+    }
+    BudgetHaptics.success()
+    applied = true
+    dismiss()
+  }
+
+  /// Preview list without navigation chrome (screenshot harness renders
+  /// this; `ImageRenderer` cannot host navigation containers or `List`).
+  /// Plain stacks so on-device and CPU renders match.
+  public var previewContent: some View {
+    Group {
+      if suggestions.isEmpty {
+        VStack(spacing: 8) {
+          Image(systemName: "wand.and.stars")
+            .font(.largeTitle)
+            .foregroundStyle(.secondary)
+          Text("Nothing to auto-assign")
+            .font(.headline)
+          Text("Ready to place is empty — or every envelope already covers its spending. Nice.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 32)
+        .accessibilityLabel("Nothing to auto-assign")
+      } else {
+        VStack(alignment: .leading, spacing: 12) {
+          Text("Fund each row in order — already capped at Ready to place.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+          ForEach(suggestions) { row in
+            HStack {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(row.name)
+                  .font(.subheadline)
+                Text(row.reason.label)
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+              }
+              Spacer()
+              Text(discreetAmount(Money.string(cents: row.cents)))
+                .font(.subheadline.bold())
+                .monospacedDigit()
+            }
+            .accessibilityLabel("\(row.name), add \(Money.string(cents: row.cents)), \(row.reason.label)")
+            Divider()
+          }
+          HStack {
+            Text("Total")
+              .font(.subheadline.bold())
+            Spacer()
+            Text(
+              discreetAmount(
+                Money.string(cents: suggestions.reduce(0) { $0 + $1.cents }))
+            )
+            .font(.subheadline.bold())
+            .monospacedDigit()
+          }
+        }
+      }
+    }
+    .padding()
+  }
+}
+
+/// Gentle overspend cover sheet (plan 01 §5): "$24 over — adjust or roll
+/// over?" with one-tap `Cover all from leftovers` (each gap covered from
+/// the largest remaining envelopes) plus per-row Cover. Never scolding.
+public struct OverspendCoverSheet: View {
+  @ObservedObject var store: BudgetStore
+  @Environment(\.dismiss) private var dismiss
+
+  public init(store: BudgetStore) {
+    self.store = store
+  }
+
+  private var overspent: [BudgetCategory] {
+    EnvelopeMath.overspentCategories(store.month)
+  }
+
+  private var totalGap: Int {
+    overspent.reduce(0) { $0 + ($1.spent - $1.planned) }
+  }
+
+  private var leftovers: [BudgetCategory] {
+    store.month.groups.filter { !$0.isIncomeGroup }.flatMap(\.categories)
+      .filter { !$0.isOverspent && $0.remaining > 0 }
+      .sorted(by: { $0.remaining > $1.remaining })
+  }
+
+  public var body: some View {
+    NavigationStack {
+      Group {
+        if overspent.isEmpty {
+          VStack(spacing: 8) {
+            Image(systemName: "checkmark.circle")
+              .font(.largeTitle)
+              .foregroundStyle(.green)
+            Text("Nothing overspent")
+              .font(.headline)
+            Text("Every dollar's spoken for 🎉")
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+          }
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 32)
+        } else {
+          coverContent
+        }
+      }
+      .navigationTitle("Cover the gap")
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Done") { dismiss() }
+        }
+      }
+    }
+  }
+
+  /// Sheet content without navigation chrome (screenshot harness renders
+  /// this; `ImageRenderer` cannot host navigation containers).
+  public var coverContent: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(EnvelopePace.gentleOverCopy(overCents: totalGap))
+        .font(.headline)
+        .accessibilityLabel(
+          "\(Money.string(cents: totalGap)) over. Adjust or roll over?")
+      Text("Pull from envelopes with room, or roll the minus into next month. No shame — plans bend.")
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+      Button {
+        coverAll()
+      } label: {
+        Label("Cover all from leftovers", systemImage: "wand.and.stars")
+          .font(.subheadline.bold())
+          .frame(maxWidth: .infinity)
+      }
+      .buttonStyle(.borderedProminent)
+      .disabled(leftovers.isEmpty || store.isClosed)
+      .accessibilityHint("Cover every gap from the largest remaining envelopes")
+      if leftovers.isEmpty {
+        Text("No envelope has room right now — lower a planned amount first, or roll it over.")
+          .font(.footnote)
+          .foregroundStyle(.orange)
+      }
+      ForEach(overspent) { cat in
+        HStack {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(cat.name)
+              .font(.subheadline.bold())
+            Text(EnvelopePace.gentleOverCopy(overCents: cat.spent - cat.planned))
+              .font(.caption)
+              .foregroundStyle(.red)
+          }
+          Spacer()
+          Button("Cover") {
+            coverOne(cat)
+          }
+          .font(.footnote.bold())
+          .buttonStyle(.plain)
+          .foregroundStyle(.blue)
+          .disabled(store.isClosed)
+          .accessibilityLabel("Cover \(cat.name), over by \(Money.string(cents: cat.spent - cat.planned))")
+        }
+        .padding(.vertical, 4)
+        Divider()
+      }
+    }
+    .padding()
+  }
+
+  private func coverOne(_ target: BudgetCategory) {
+    var need = target.spent - target.planned
+    guard need > 0 else { return }
+    for source in leftovers where source.id != target.id {
+      if need <= 0 { break }
+      let live = store.month.groups.flatMap(\.categories)
+        .first(where: { $0.id == source.id })
+      guard let live, live.remaining > 0 else { continue }
+      let give = min(live.remaining, need)
+      store.coverOverspending(from: live.id, to: target.id, cents: give)
+      need -= give
+    }
+    if need <= 0 { BudgetHaptics.success() }
+  }
+
+  private func coverAll() {
+    for target in overspent {
+      coverOne(target)
+    }
+    BudgetHaptics.success()
+  }
+}

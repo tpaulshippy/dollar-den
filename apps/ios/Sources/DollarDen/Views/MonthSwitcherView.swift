@@ -65,6 +65,8 @@ public struct MonthSwitcherView: View {
         select(MonthKeys.previous(monthKey))
       } label: {
         Image(systemName: "chevron.left")
+          .font(.subheadline.bold())
+          .foregroundStyle(canGoPrevious ? .primary : Color.secondary.opacity(0.4))
           .frame(minWidth: 44, minHeight: 44)
           .contentShape(Rectangle())
       }
@@ -72,6 +74,7 @@ public struct MonthSwitcherView: View {
       .opacity(canGoPrevious ? 1 : 0)
       .accessibilityHidden(!canGoPrevious)
       .accessibilityLabel("Previous month")
+      .accessibilityHint(canGoPrevious ? "Show the previous created month" : "No earlier months yet")
       Spacer()
       Menu {
         ForEach(sortedKeys, id: \.self) { key in
@@ -110,6 +113,13 @@ public struct MonthSwitcherView: View {
           }
           stateBadge
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(
+          RoundedRectangle(cornerRadius: 10)
+            .fill(Color.secondary.opacity(0.12))
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 10))
       }
       .accessibilityLabel(monthAccessibilityLabel)
       .accessibilityHint("Change month or start the next one")
@@ -118,6 +128,8 @@ public struct MonthSwitcherView: View {
         select(MonthKeys.next(monthKey))
       } label: {
         Image(systemName: "chevron.right")
+          .font(.subheadline.bold())
+          .foregroundStyle(canGoNext ? .primary : Color.secondary.opacity(0.4))
           .frame(minWidth: 44, minHeight: 44)
           .contentShape(Rectangle())
       }
@@ -125,6 +137,7 @@ public struct MonthSwitcherView: View {
       .opacity(canGoNext ? 1 : 0)
       .accessibilityHidden(!canGoNext)
       .accessibilityLabel("Next month")
+      .accessibilityHint(canGoNext ? "Show the next created month" : "Start a new month from the month menu")
     }
     .padding(.horizontal)
   }
