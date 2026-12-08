@@ -149,8 +149,14 @@ public enum AwarenessQuiz {
     let expenseCats = month.groups.filter { !$0.isIncomeGroup }.flatMap(\.categories)
     guard expenseCats.count >= 2 else { return literacyFallback() }
     let tops = expenseCats.sorted(by: { $0.spent > $1.spent }).prefix(3).map { $0 }
+    // Distinct names only: duplicate category names would render identical
+    // options (one tap right, its twin wrong). Fall back when fewer than
+    // two unique names remain.
+    var seenNames = Set<String>()
+    let uniqueTops = tops.filter { seenNames.insert($0.name).inserted }
+    guard uniqueTops.count >= 2 else { return literacyFallback() }
     let left = month.plannedIncome - planned
-    let rotation = abs(month.monthKey.hashValue)
+    let rotation = month.monthKey.hashValue.magnitude
 
     // Q1 — within plan?
     let within = spent <= planned
@@ -163,8 +169,8 @@ public enum AwarenessQuiz {
         .advancedForRotation(count: q1Options.count, by: rotation))
 
     // Q2 — biggest category.
-    let names = tops.map(\.name)
-    let correctName = tops.first?.name ?? names[0]
+    let names = uniqueTops.map(\.name)
+    let correctName = uniqueTops.first?.name ?? names[0]
     let q2 = QuizQuestion(
       id: 1,
       prompt: "Which category spent the most this month?",
@@ -212,9 +218,9 @@ public enum AwarenessQuiz {
     ]
   }
 
-  private static func rotated(_ options: [String], by offset: Int) -> [String] {
+  private static func rotated(_ options: [String], by offset: UInt) -> [String] {
     guard options.count > 1 else { return options }
-    let k = abs(offset) % options.count
+    let k = Int(offset % UInt(options.count))
     return Array(options[k...] + options[..<k])
   }
 
@@ -233,14 +239,15 @@ public enum AwarenessQuiz {
   public static func bestKey() -> String { "dd.quizBestStreak" }
   public static func lastMonthKey() -> String { "dd.quizLastMonth" }
 
-  /// Pure streak step (Duolingo-style): 2+ correct extends the streak
-  /// (same month replays don't double-count); below 2 resets to zero.
+  /// Pure streak step (Duolingo-style): only the month's FIRST completion
+  /// counts — replays never move the streak (a bad retry can't wipe it).
+  /// A first completion with 2+ correct extends; below 2 resets to zero.
   /// Returns `(streak, best)`.
   public static func nextStreak(
     current: Int, best: Int, lastMonth: String?, monthKey: String, correct: Int
   ) -> (streak: Int, best: Int) {
-    guard correct >= 2 else { return (0, best) }
     if lastMonth == monthKey { return (current, max(best, current)) }
+    guard correct >= 2 else { return (0, best) }
     let streak = current + 1
     return (streak, max(best, streak))
   }
@@ -270,9 +277,10 @@ public enum AwarenessQuiz {
 
 private extension Int {
   /// Map an index in the unrotated option list to the rotated list's index.
-  func advancedForRotation(count: Int, by offset: Int) -> Int {
+  /// (`offset` is a magnitude — never negative, never `Int.min`.)
+  func advancedForRotation(count: Int, by offset: UInt) -> Int {
     guard count > 1 else { return self }
-    let k = abs(offset) % count
+    let k = Int(offset % UInt(count))
     return (self - k + count) % count
   }
 }
@@ -330,8 +338,10 @@ public struct WorkHoursCard: View {
   public var previewEnabled: Bool? = nil
   public var previewWageCents: Int? = nil
 
-  @AppStorage("dd.workHoursEnabled") private var enabled = false
-  @AppStorage("dd.hourlyWageCents") private var wageCents = 0
+  // Per-device memory via `WorkHours` (same precedent as `LensMemory`):
+  // loaded once, saved on every change — never synced, never cached.
+  @State private var enabled = WorkHours.loadEnabled()
+  @State private var wageCents = WorkHours.loadWageCents() ?? 0
 
   public init(spent: Int, planned: Int) {
     self.spent = spent
@@ -367,7 +377,9 @@ public struct WorkHoursCard: View {
           isOn: Binding(
             get: { effectiveEnabled },
             set: { newValue in
-              if previewEnabled == nil { enabled = newValue }
+              guard previewEnabled == nil else { return }
+              enabled = newValue
+              WorkHours.saveEnabled(newValue)
             }),
           label: "Show amounts as hours of work")
       }
@@ -394,7 +406,9 @@ public struct WorkHoursCard: View {
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
           ForEach(Self.wagePresets, id: \.self) { preset in
             Button {
-              if previewWageCents == nil { wageCents = preset }
+              guard previewWageCents == nil else { return }
+              wageCents = preset
+              WorkHours.saveWageCents(preset)
             } label: {
               Text(Money.string(cents: preset) + "/h")
                 .font(.subheadline.bold())
@@ -414,7 +428,9 @@ public struct WorkHoursCard: View {
         }
         if wage != nil {
           Button("Clear wage") {
-            if previewWageCents == nil { wageCents = 0 }
+            guard previewWageCents == nil else { return }
+            wageCents = 0
+            WorkHours.saveWageCents(nil)
           }
           .font(.footnote)
           .buttonStyle(.plain)

@@ -133,16 +133,47 @@ final class TrustDelightTests: XCTestCase {
         answers: questions.map { Optional($0.correctIndex) }), 3)
   }
 
+  func testDuplicateCategoryNamesFallBack() {
+    // Identical Q2 options (right tap, wrong twin) are worse than the
+    // literacy fallback.
+    let month = BudgetMonth(
+      monthKey: "2026-12", plannedIncome: 100_000,
+      groups: [CategoryGroup(
+        name: "Everyday",
+        categories: [
+          BudgetCategory(name: "Same", planned: 10_000, spent: 9_000),
+          BudgetCategory(name: "Same", planned: 10_000, spent: 1_000),
+        ])])
+    let questions = AwarenessQuiz.questions(month: month, transactions: [])
+    XCTAssertEqual(questions.map(\.id), [0, 1, 2])
+    XCTAssertTrue(questions[0].prompt.contains("Every dollar"))
+    // Distinct names keep the month-aware set with unique Q2 options.
+    let distinct = BudgetMonth(
+      monthKey: "2026-12", plannedIncome: 100_000,
+      groups: [CategoryGroup(
+        name: "Everyday",
+        categories: [
+          BudgetCategory(name: "Alpha", planned: 10_000, spent: 9_000),
+          BudgetCategory(name: "Beta", planned: 10_000, spent: 1_000),
+        ])])
+    let monthAware = AwarenessQuiz.questions(month: distinct, transactions: [])
+    XCTAssertEqual(Set(monthAware[1].options).count, monthAware[1].options.count)
+  }
+
   // MARK: - Streak
 
   func testNextStreakSteps() {
     // First pass starts the streak; best tracks.
     XCTAssertEqual(
       AwarenessQuiz.nextStreak(current: 0, best: 0, lastMonth: nil, monthKey: "2026-12", correct: 3).streak, 1)
-    // Same-month replay doesn't double-count.
+    // Same-month replay doesn't double-count — and a bad replay can't wipe it.
     let replay = AwarenessQuiz.nextStreak(
       current: 2, best: 2, lastMonth: "2026-12", monthKey: "2026-12", correct: 3)
     XCTAssertEqual(replay.streak, 2)
+    let badReplay = AwarenessQuiz.nextStreak(
+      current: 2, best: 2, lastMonth: "2026-12", monthKey: "2026-12", correct: 0)
+    XCTAssertEqual(badReplay.streak, 2)
+    XCTAssertEqual(badReplay.best, 2)
     // New month extends.
     let extend = AwarenessQuiz.nextStreak(
       current: 2, best: 2, lastMonth: "2026-11", monthKey: "2026-12", correct: 2)
