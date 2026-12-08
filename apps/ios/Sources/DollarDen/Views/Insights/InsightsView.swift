@@ -437,9 +437,10 @@ public struct InsightsView: View {
     return "\(day)\(suffix)"
   }
 
-  /// Spending donut: this month vs last month, the trailing average, and the
-  /// budgeted amount. Category totals equal the Budget tab (same selector
-  /// family as `categoryBreakdown`).
+  /// Spending donut: this month vs the prior loaded month (labeled with its
+  /// short month name so a 2–3-month gap never reads as "last month"), the
+  /// trailing average, and the budgeted amount. Category totals equal the
+  /// Budget tab (same selector family as `categoryBreakdown`).
   private func donutCard(rows: [DonutComparisonRow]) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       Text("Spending donut")
@@ -452,6 +453,10 @@ public struct InsightsView: View {
       } else {
         DonutChart(rows: rows)
           .frame(height: 160)
+        // Prior-month key for the comparison copy: `prior.last` may be 2–3
+        // months back when history has gaps, so the line names the source
+        // month (e.g. "Nov $X") instead of claiming "last $X".
+        let priorKey = priorMonthKey
         ForEach(rows, id: \.id) { row in
           Button {
             if let id = row.id {
@@ -470,7 +475,7 @@ public struct InsightsView: View {
                   .foregroundStyle(.secondary)
               }
               BudgetProgressBar(progress: row.share, tint: .purple)
-              Text(comparisonLine(for: row))
+              Text(comparisonLine(for: row, priorKey: priorKey))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
@@ -481,7 +486,7 @@ public struct InsightsView: View {
           .buttonStyle(.plain)
           .accessibilityLabel(
             "\(row.name), spent \(Money.string(cents: row.spent)) of \(Money.string(cents: row.planned)) budgeted, "
-              + "last month \(Money.string(cents: row.prevSpent)), average \(Money.string(cents: row.avgSpent)). Show transactions."
+              + "\(comparisonAccessibility(for: row, priorKey: priorKey)), average \(Money.string(cents: row.avgSpent)). Show transactions."
           )
         }
       }
@@ -493,8 +498,28 @@ public struct InsightsView: View {
     )
   }
 
-  private func comparisonLine(for row: DonutComparisonRow) -> String {
-    "budgeted \(Money.string(cents: row.planned)) · last \(Money.string(cents: row.prevSpent)) · avg \(Money.string(cents: row.avgSpent))"
+  /// Key of the prior loaded month behind the live one (`nil` when no
+  /// history) — names the comparison source so gaps never read as "last".
+  private var priorMonthKey: String? {
+    guard let dashboard else { return nil }
+    let liveKey = store.month.monthKey
+    return dashboard.historyMonths.map(\.monthKey).filter { $0 != liveKey }.sorted().last
+  }
+
+  private func priorShortLabel(_ priorKey: String?) -> String {
+    guard let priorKey else { return "last" }
+    return monthKeyShortLabel(priorKey)
+  }
+
+  private func comparisonLine(for row: DonutComparisonRow, priorKey: String? = nil) -> String {
+    "budgeted \(Money.string(cents: row.planned)) · \(priorShortLabel(priorKey)) \(Money.string(cents: row.prevSpent)) · avg \(Money.string(cents: row.avgSpent))"
+  }
+
+  private func comparisonAccessibility(for row: DonutComparisonRow, priorKey: String?) -> String {
+    if let priorKey {
+      return "\(monthKeyShortLabel(priorKey)) \(Money.string(cents: row.prevSpent))"
+    }
+    return "last month \(Money.string(cents: row.prevSpent))"
   }
 
   /// 6-month income-vs-spend bars (income = received money, spend = the
