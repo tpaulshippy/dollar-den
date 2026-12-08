@@ -31,6 +31,7 @@ public struct ImportFlowView: View {
   @State private var sniffedGrid: [[String]] = []
   @State private var rows: [ImportedRow] = []
   @State private var decisions: [ImportDecision] = []
+  @State private var skippedInfo: String? = nil
   @State private var excludedIDs: Set<UUID> = []
   @State private var allowReimportDeleted = false
   @State private var committedCount: Int? = nil
@@ -233,6 +234,10 @@ public struct ImportFlowView: View {
         .font(.subheadline.bold())
       Text("Fuzzy dedupe: same amount, date within ±7 days, matching payee. Exact bank IDs always win.")
         .font(.caption).foregroundStyle(.secondary)
+      if let skipped = skippedInfo {
+        Text(skipped)
+          .font(.caption).foregroundStyle(.secondary)
+      }
     }
     Toggle("Re-import deleted (opt-in)", isOn: $allowReimportDeleted)
       .onChange(of: allowReimportDeleted) { _, _ in reclassify() }
@@ -341,7 +346,9 @@ public struct ImportFlowView: View {
   }
 
   private func reparseCSV() {
-    rows = CSVParser.parse(rawText, profile: profile)
+    let report = CSVParser.parseWithReport(rawText, profile: profile)
+    rows = report.rows
+    skippedInfo = report.summary
     if rows.isEmpty, !rawText.isEmpty {
       parseError = "No rows matched — check the Date and Amount columns."
     } else {
@@ -376,6 +383,7 @@ public struct ImportFlowView: View {
   private func resetImportState() {
     rows = []
     decisions = []
+    skippedInfo = nil
     excludedIDs = []
     sniffedGrid = []
     rawText = ""

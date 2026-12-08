@@ -75,6 +75,53 @@ final class ImportKitTests: XCTestCase {
     XCTAssertEqual(rows[0].amountCents, 4217)
   }
 
+  func testCSVSniffHeaderNameOverlay() {
+    // Bank spellings in shuffled order seed columns by name.
+    let text = "Reference,Notes,Cheque,Value,Memo,Posting Date\nR-1,groceries,101,42.17,TRADER JOES,11/01/2026\n"
+    let (profile, _) = CSVParser.sniff(text)
+    XCTAssertTrue(profile.hasHeader)
+    XCTAssertEqual(profile.dateColumn, 5)
+    XCTAssertEqual(profile.payeeColumn, 4)
+    XCTAssertEqual(profile.amountColumn, 3)
+    XCTAssertEqual(profile.fidColumn, 0)
+    XCTAssertEqual(profile.noteColumn, 1)
+    XCTAssertEqual(profile.checkColumn, 2)
+    let rows = CSVParser.parse(text, profile: profile)
+    XCTAssertEqual(rows.count, 1)
+    XCTAssertEqual(rows[0].payee, "TRADER JOES")
+    XCTAssertEqual(rows[0].amountCents, 4217)
+    XCTAssertEqual(rows[0].financialID, "R-1")
+  }
+
+  func testCSVSniffDebitCreditPairByName() {
+    let text = "Transaction Date,Description,Paid Out,Paid In\n2026-11-01,Rent,1200.00,\n2026-11-02,Refund,,42.50\n"
+    let (profile, _) = CSVParser.sniff(text)
+    XCTAssertTrue(profile.hasHeader)
+    XCTAssertTrue(profile.usesDebitCreditPair)
+    let rows = CSVParser.parse(text, profile: profile)
+    XCTAssertEqual(rows.count, 2)
+    XCTAssertEqual(rows[0].amountCents, 120000) // debit = out
+    XCTAssertEqual(rows[1].amountCents, -4250) // credit = in
+  }
+
+  func testCSVSkipDiagnosticsReport() {
+    let text = "Date,Payee,Amount\n2026-11-01,Good,10.00\nnot-a-date,Bad Date,5.00\n2026-11-02,Bad Amount,abc\n2026-11-03,Zero,0.00\n2026-11-04,,7.00\n"
+    let profile = CSVProfile(dateColumn: 0, payeeColumn: 1, amountColumn: 2)
+    let report = CSVParser.parseWithReport(text, profile: profile)
+    XCTAssertEqual(report.rows.count, 1)
+    XCTAssertEqual(report.rows[0].payee, "Good")
+    XCTAssertEqual(report.skipped.count, 4)
+    // Same leniency as before: parse still returns just the good row.
+    XCTAssertEqual(CSVParser.parse(text, profile: profile).count, 1)
+    let reasons = report.skipped.map(\.reason)
+    XCTAssertTrue(reasons.contains(where: { if case .badDate = $0 { return true }; return false }))
+    XCTAssertTrue(reasons.contains(where: { if case .badAmount = $0 { return true }; return false }))
+    XCTAssertTrue(reasons.contains(.zeroAmount))
+    XCTAssertTrue(reasons.contains(.emptyPayeeOrMemo))
+    XCTAssertNotNil(report.summary)
+    XCTAssertNil(CSVParser.parseWithReport("Date,Payee,Amount\n2026-11-01,Good,10.00\n", profile: profile).summary)
+  }
+
   func testCSVProfileRoundTripsPerAccount() {
     let id = UUID()
     let profile = CSVProfile(delimiter: ";", dateColumn: 2, payeeColumn: 0, amountColumn: 4, dateFormat: "dd.MM.yyyy", flipSigns: true)
@@ -156,12 +203,16 @@ final class ImportKitTests: XCTestCase {
       ImportedRow(date: day(2026, 11, 29), payee: "New Merchant", amountCents: 999, financialID: "FID-1"), // exact fid
       ImportedRow(date: day(2026, 11, 28), payee: "starbucks", amountCents: 450), // fuzzy (same amt, close date, similar payee)
       ImportedRow(date: day(2026, 11, 5), payee: "Brand New", amountCents: 1234), // fresh
+      ImportedRow(date: day(2026, 12, 30), payee: "Starbucks Downtown", amountCents: 450), // far window (30d, same payee+amt): fresh
+      ImportedRow(date: day(2026, 11, 30), payee: "Starbucks Downtown", amountCents: 499), // same day+payee, different amount: fresh
     ]
     let decisions = ImportDedupe.classify(rows, existing: store.transactions)
-    XCTAssertEqual(decisions.count, 3)
+    XCTAssertEqual(decisions.count, 5)
     if case .duplicate = decisions[0] {} else { XCTFail("fid dup should classify duplicate") }
     if case .duplicate = decisions[1] {} else { XCTFail("fuzzy dup should classify duplicate") }
     if case .fresh = decisions[2] {} else { XCTFail("new row should be fresh") }
+    if case .fresh = decisions[3] {} else { XCTFail("30-day-out same-payee same-amount must stay fresh") }
+    if case .fresh = decisions[4] {} else { XCTFail("same-day same-payee different-amount must stay fresh") }
   }
 
   func testReimportDeletedOptIn() {
@@ -215,6 +266,71 @@ final class ImportKitTests: XCTestCase {
       return false
     }.count
     XCTAssertGreaterThanOrEqual(Double(dupes) / 1000.0, 0.95)
+  }
+
+  @MainActor
+  func testMixedExactFuzzyThousandRowParseClassifyRecall() throws {
+    // Modeled on #1's 1000-row test, through this file's `classify` (not
+    // just exact-FID): statement 1 commits 800 unique rows as the ledger
+    // history, statement 2 plants 200 dupes — 100 exact-fid replays + 100
+    // fuzzy variants (same amount, ±3d, payee spelling differs, no fid so
+    // only the fuzzy path can catch them). Budget: parse+classify <2s,
+    // recall ≥0.95 overall and on the fuzzy subset.
+    // (classify fuzzy-matches against the ledger, so the seeds must be
+    // committed first — the realistic two-statement flow.)
+    let store = try makeStore()
+    let acct = store.addAccount(kind: .banking, nickname: "Checking", startingBalance: 0)!
+    let day: TimeInterval = 86_400
+    let base = Date(timeIntervalSince1970: 1_761_955_200)
+    let df = DateFormatter()
+    df.locale = Locale(identifier: "en_US_POSIX")
+    df.timeZone = TimeZone(secondsFromGMT: 0)
+    df.dateFormat = "yyyy-MM-dd"
+    func csvDate(_ d: Date) -> String { df.string(from: d) }
+    func dollars(_ cents: Int) -> String { String(format: "%.2f", Double(cents) / 100.0) }
+
+    var seedLines = ["Date,Payee,Amount,FID"]
+    for n in 0..<800 {
+      let date = base.addingTimeInterval(Double(n % 60) * day)
+      let cents = 100 + (n * 137) % 5000
+      let payee = n % 3 == 0 ? "WHOLE FOODS #\(n % 17)" : "Merchant \(n % 41)"
+      seedLines.append("\(csvDate(date)),\(payee),\(dollars(cents)),fid-\(n)")
+    }
+    let seedProfile = CSVProfile(dateColumn: 0, payeeColumn: 1, amountColumn: 2, fidColumn: 3)
+    let seeds = CSVParser.parse(seedLines.joined(separator: "\n"), profile: seedProfile)
+    XCTAssertEqual(seeds.count, 800)
+    XCTAssertEqual(store.commitImportedTransactions(seeds, accountID: acct), 800)
+
+    var dupeLines = ["Date,Payee,Amount,FID"]
+    for n in 0..<100 {
+      // Exact replay: same fid.
+      let date = base.addingTimeInterval(Double(n % 60) * day)
+      let cents = 100 + (n * 137) % 5000
+      let payee = n % 3 == 0 ? "WHOLE FOODS #\(n % 17)" : "Merchant \(n % 41)"
+      dupeLines.append("\(csvDate(date)),\(payee),\(dollars(cents)),fid-\(n)")
+    }
+    for n in 100..<200 {
+      // Fuzzy variant: same amount, +3d, spelling differs, no fid.
+      let date = base.addingTimeInterval(Double(n % 60) * day + 3 * day)
+      let cents = 100 + (n * 137) % 5000
+      let payee = n % 3 == 0 ? "whole  foods  \(n % 17)!!!" : "MERCHANT \(n % 41) store"
+      dupeLines.append("\(csvDate(date)),\(payee),\(dollars(cents)),")
+    }
+    let start = Date()
+    let dupes = CSVParser.parse(dupeLines.joined(separator: "\n"), profile: seedProfile)
+    XCTAssertEqual(dupes.count, 200)
+    let decisions = ImportDedupe.classify(dupes, existing: store.transactions)
+    let elapsed = Date().timeIntervalSince(start)
+    XCTAssertLessThan(elapsed, 2.0, "1000-row parse→classify took \(elapsed)s")
+
+    func isDupe(_ d: ImportDecision) -> Bool {
+      if case .duplicate = d { return true }
+      return false
+    }
+    let caught = decisions.filter(isDupe).count
+    XCTAssertGreaterThanOrEqual(Double(caught) / 200.0, 0.95, "overall recall \(caught)/200")
+    let fuzzyCaught = decisions[100...].filter(isDupe).count
+    XCTAssertGreaterThanOrEqual(Double(fuzzyCaught) / 100.0, 0.95, "fuzzy recall \(fuzzyCaught)/100")
   }
 
   @MainActor

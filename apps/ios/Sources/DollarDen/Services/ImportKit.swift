@@ -120,61 +120,192 @@ public enum ImportParseError: Error, Equatable {
   case noRows
 }
 
+/// One skipped CSV data row: why the lenient preview left it out.
+/// Case names mirror #1's `ImportParseError` (`missingRequiredColumn` /
+/// `badDate` / `badAmount`); the last two are preview-specific skips that
+/// #1 threw on instead.
+public enum CSVSkipReason: Equatable {
+  case missingRequiredColumn(String)
+  case badDate(String)
+  case badAmount(String)
+  case emptyPayeeOrMemo
+  case zeroAmount
+
+  /// Short human label for the preview ("bad date ×2").
+  public var label: String {
+    switch self {
+    case .missingRequiredColumn(let c): return "missing \(c) column"
+    case .badDate: return "bad date"
+    case .badAmount: return "bad amount"
+    case .emptyPayeeOrMemo: return "empty payee"
+    case .zeroAmount: return "zero amount"
+    }
+  }
+}
+
+public struct CSVSkippedRow: Equatable {
+  /// 1-based file line (header = line 1 when present).
+  public var line: Int
+  public var reason: CSVSkipReason
+
+  public init(line: Int, reason: CSVSkipReason) {
+    self.line = line
+    self.reason = reason
+  }
+}
+
+/// Lenient CSV result: parsed rows plus one entry per skipped data row.
+/// `parse` is `parseWithReport(...).rows` — same leniency, no throws.
+public struct CSVParseReport: Equatable {
+  public var rows: [ImportedRow]
+  public var skipped: [CSVSkippedRow]
+
+  public init(rows: [ImportedRow], skipped: [CSVSkippedRow]) {
+    self.rows = rows
+    self.skipped = skipped
+  }
+
+  /// One-line preview caption, nil when nothing was skipped:
+  /// "3 rows skipped (bad date ×2, zero amount ×1)".
+  public var summary: String? {
+    guard !skipped.isEmpty else { return nil }
+    var order: [String] = []
+    var counts: [String: Int] = [:]
+    for s in skipped {
+      let l = s.reason.label
+      if counts[l] == nil { order.append(l) }
+      counts[l, default: 0] += 1
+    }
+    let parts = order.map { "\($0) ×\(counts[$0]!)" }
+    return "\(skipped.count) row\(skipped.count == 1 ? "" : "s") skipped (\(parts.joined(separator: ", ")))"
+  }
+}
+
 // MARK: - CSV
 
 public enum CSVParser {
   /// Parse with an explicit profile (mapper UI). Amount cells go through a
-  /// locale-tolerant money read (strips $, commas, spaces).
+  /// locale-tolerant money read (strips $, commas, spaces). Lenient by
+  /// design: bad rows are skipped, never thrown — see `parseWithReport`
+  /// for the per-row reasons behind each skip.
   public static func parse(_ text: String, profile: CSVProfile) -> [ImportedRow] {
+    parseWithReport(text, profile: profile).rows
+  }
+
+  /// Lenient parse plus skip diagnostics for the preview. Same rows as
+  /// `parse`, plus one entry per skipped data row (1-based file line)
+  /// explaining why. Reason names reuse #1's `ImportParseError` case names
+  /// (`missingRequiredColumn` / `badDate` / `badAmount`) with two
+  /// preview-specific additions (`emptyPayeeOrMemo`, `zeroAmount`).
+  public static func parseWithReport(_ text: String, profile: CSVProfile) -> CSVParseReport {
     let delim = delimiterChar(profile.delimiter)
-    var lines = splitLines(text)
-    if lines.isEmpty { return [] }
-    if profile.hasHeader { lines = Array(lines.dropFirst()) }
+    let lines = splitLines(text)
+    if lines.isEmpty { return CSVParseReport(rows: [], skipped: []) }
     var out: [ImportedRow] = []
     out.reserveCapacity(lines.count)
-    for line in lines {
+    var skipped: [CSVSkippedRow] = []
+    for (index, line) in lines.enumerated() {
+      let lineNumber = index + 1
+      if profile.hasHeader, index == 0 { continue }
       if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
       let cells = splitRow(line, delimiter: delim)
-      guard let date = dateCell(cells, col: profile.dateColumn, format: profile.dateFormat) else { continue }
+      guard let date = dateCell(cells, col: profile.dateColumn, format: profile.dateFormat) else {
+        skipped.append(CSVSkippedRow(line: lineNumber, reason: .badDate(cell(cells, profile.dateColumn))))
+        continue
+      }
       let payee = cell(cells, profile.payeeColumn)
       let amount: Int?
+      var amountDetail = ""
       if profile.usesDebitCreditPair {
-        let d = profile.debitColumn >= 0 ? moneyCell(cell(cells, profile.debitColumn)) : nil
-        let c = profile.creditColumn >= 0 ? moneyCell(cell(cells, profile.creditColumn)) : nil
+        let dRaw = profile.debitColumn >= 0 ? cell(cells, profile.debitColumn) : ""
+        let cRaw = profile.creditColumn >= 0 ? cell(cells, profile.creditColumn) : ""
+        let d = profile.debitColumn >= 0 ? moneyCell(dRaw) : nil
+        let c = profile.creditColumn >= 0 ? moneyCell(cRaw) : nil
         let dv = d ?? 0, cv = c ?? 0
-        if d == nil, c == nil { continue }
-        amount = dv - cv // debit = out (positive), credit = in (negative)
+        if d == nil, c == nil {
+          amountDetail = [dRaw, cRaw].filter { !$0.isEmpty }.joined(separator: "/")
+          amount = nil
+        } else {
+          amount = dv - cv // debit = out (positive), credit = in (negative)
+        }
       } else {
-        guard profile.amountColumn >= 0 else { continue }
+        guard profile.amountColumn >= 0 else {
+          skipped.append(CSVSkippedRow(line: lineNumber, reason: .missingRequiredColumn("amount")))
+          continue
+        }
         var raw = cell(cells, profile.amountColumn)
+        amountDetail = raw
         var suffixOut: Bool? = nil
         if profile.splitDebitCreditSuffix {
           let upper = raw.uppercased()
           if upper.hasSuffix(" DR") || upper.hasSuffix(" DR.") { suffixOut = true; raw = String(raw.dropLast(3)) }
           else if upper.hasSuffix(" CR") || upper.hasSuffix(" CR.") { suffixOut = false; raw = String(raw.dropLast(3)) }
         }
-        guard var cents = moneyCell(raw) else { continue }
+        guard var cents = moneyCell(raw) else {
+          skipped.append(CSVSkippedRow(line: lineNumber, reason: .badAmount(amountDetail)))
+          continue
+        }
         // Parenthesized negatives: (25.00) = money out.
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("(") && trimmed.hasSuffix(")") { cents = abs(cents) }
         if let s = suffixOut { cents = s ? abs(cents) : -abs(cents) }
         amount = cents
       }
-      guard var cents = amount else { continue }
+      guard var cents = amount else {
+        skipped.append(CSVSkippedRow(line: lineNumber, reason: .badAmount(amountDetail)))
+        continue
+      }
       if profile.flipSigns { cents = -cents }
-      if cents == 0 { continue }
+      if cents == 0 {
+        skipped.append(CSVSkippedRow(line: lineNumber, reason: .zeroAmount))
+        continue
+      }
       let memo = profile.noteColumn >= 0 ? cell(cells, profile.noteColumn) : ""
       let check = profile.checkColumn >= 0 ? cell(cells, profile.checkColumn) : nil
       let fid = profile.fidColumn >= 0 ? cell(cells, profile.fidColumn) : nil
       let cleanPayee = payee.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !cleanPayee.isEmpty || !memo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+      guard !cleanPayee.isEmpty || !memo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        skipped.append(CSVSkippedRow(line: lineNumber, reason: .emptyPayeeOrMemo))
+        continue
+      }
       out.append(ImportedRow(
         date: date, payee: cleanPayee.isEmpty ? memo : cleanPayee,
         amountCents: cents, memo: memo,
         financialID: (fid?.isEmpty == false) ? fid : nil,
         checkNumber: check))
     }
-    return out
+    return CSVParseReport(rows: out, skipped: skipped)
+  }
+
+  /// Header-name synonyms ported from #1's `guessMapping`: the common
+  /// bank spellings per logical column. `sniff` uses these as a seed
+  /// overlay when a header row is present; columns the names don't claim
+  /// fall back to the content heuristic below. Matching is exact on the
+  /// lowercased, trimmed header cell (same as #1), first-claim-wins in
+  /// field priority order — so a lone `Memo` column reads as payee while
+  /// `Description` + `Memo` together split payee/note. Sign convention
+  /// stays this file's (ImportedRow positive = money OUT, opposite of #1);
+  /// only the column *positions* are ported, never the sign math.
+  static let headerSynonymsDate = ["date", "posted", "posting date", "transaction date"]
+  static let headerSynonymsPayee = ["payee", "description", "merchant", "name", "memo"]
+  static let headerSynonymsAmount = ["amount", "value", "net"]
+  static let headerSynonymsDebit = ["debit", "withdrawal", "paid out", "out"]
+  static let headerSynonymsCredit = ["credit", "deposit", "paid in", "in"]
+  static let headerSynonymsFID = ["id", "fitid", "reference", "ref", "transaction id"]
+  static let headerSynonymsNote = ["notes", "note", "details", "memo", "memo line"]
+  static let headerSynonymsCheck = ["check", "check number", "cheque", "check #"]
+
+  /// Single header-cell lookup for the overlay: exact normalized match,
+  /// skipping columns an earlier (higher-priority) field already claimed.
+  static func claimHeaderColumn(_ names: [String], in header: [String], used: inout Set<Int>) -> Int? {
+    for (i, h) in header.enumerated() {
+      guard !used.contains(i) else { continue }
+      if names.contains(h.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)) {
+        used.insert(i)
+        return i
+      }
+    }
+    return nil
   }
 
   /// Sniff delimiter + header + likely columns from the first rows.
@@ -219,9 +350,45 @@ public enum CSVParser {
     if payeeCol == dateCol || payeeCol == amountCol {
       payeeCol = (0..<colCount).first(where: { $0 != dateCol && $0 != amountCol }) ?? 1
     }
+    // Header-name overlay: seed columns by bank header spellings, falling
+    // back to the content heuristic above for unmatched columns.
+    var noteCol = -1, checkCol = -1, fidCol = -1
+    var pairDebit = -1, pairCredit = -1
+    if hasHeader, let header = grid.first {
+      var used = Set<Int>()
+      let namedDate = claimHeaderColumn(headerSynonymsDate, in: header, used: &used)
+      let namedPayee = claimHeaderColumn(headerSynonymsPayee, in: header, used: &used)
+      let namedAmount = claimHeaderColumn(headerSynonymsAmount, in: header, used: &used)
+      let namedDebit = claimHeaderColumn(headerSynonymsDebit, in: header, used: &used)
+      let namedCredit = claimHeaderColumn(headerSynonymsCredit, in: header, used: &used)
+      let namedFID = claimHeaderColumn(headerSynonymsFID, in: header, used: &used)
+      let namedNote = claimHeaderColumn(headerSynonymsNote, in: header, used: &used)
+      let namedCheck = claimHeaderColumn(headerSynonymsCheck, in: header, used: &used)
+      if let c = namedDate { dateCol = c }
+      if let c = namedPayee { payeeCol = c }
+      else if payeeCol == dateCol || (amountCol >= 0 && payeeCol == amountCol) {
+        // Heuristic payee pick collided with a name-seeded date/amount
+        // column — re-pick among the leftovers.
+        payeeCol = (0..<colCount).first(where: { $0 != dateCol && $0 != amountCol }) ?? payeeCol
+      }
+      if let a = namedAmount {
+        // Single-amount header wins over a debit/credit pair (same
+        // precedence as #1's parser: explicit `amount` first).
+        amountCol = a
+      } else if namedDebit != nil || namedCredit != nil {
+        amountCol = -1
+        pairDebit = namedDebit ?? -1
+        pairCredit = namedCredit ?? -1
+      }
+      if let c = namedNote { noteCol = c }
+      if let c = namedCheck { checkCol = c }
+      if let c = namedFID { fidCol = c }
+    }
     let profile = CSVProfile(
       delimiter: best, hasHeader: hasHeader,
-      dateColumn: dateCol, payeeColumn: payeeCol, amountColumn: amountCol)
+      dateColumn: dateCol, payeeColumn: payeeCol, amountColumn: amountCol,
+      debitColumn: pairDebit, creditColumn: pairCredit,
+      noteColumn: noteCol, checkColumn: checkCol, fidColumn: fidCol)
     return (profile, grid)
   }
 
