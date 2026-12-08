@@ -8,9 +8,9 @@ import SwiftUI
 //
 // Pure polish: no behaviour change. Central home for the three lane-E
 // concerns so every card/picker reads the same values:
-// - True-black dark theme: pure-black base with elevated opaque cards
-//   (semantic `secondary.opacity` washes out to gray on black; opaque
-//   elevated tokens hold contrast in both schemes).
+// - True-black dark theme: elevated opaque cards over the pure-black
+//   system base (semantic `secondary.opacity` washes out to gray on
+//   black; opaque elevated tokens hold contrast in both schemes).
 // - Full-card sheets: every picker sheet expands to `.large` so XXXL
 //   Dynamic Type scrolls instead of clipping.
 // - Reduce Motion: one gate for the programmatic scroll animation.
