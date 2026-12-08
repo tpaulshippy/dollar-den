@@ -208,7 +208,18 @@ final class TrustDelightTests: XCTestCase {
     let b = ConfettiBurst.pieces(seed: 7, count: 24)
     XCTAssertEqual(a.count, 24)
     XCTAssertEqual(a.map(\.dx), b.map(\.dx))
+    XCTAssertEqual(a.map(\.dy), b.map(\.dy))
     XCTAssertTrue(a.allSatisfy { abs($0.dx) <= 1 && abs($0.dy) <= 1 })
+  }
+
+  func testRotationSeedStableAcrossCalls() {
+    // `String.hashValue` is per-process random; the FNV-1a seed must not be.
+    let s1 = AwarenessQuiz.rotationSeed(monthKey: "2026-12")
+    let s2 = AwarenessQuiz.rotationSeed(monthKey: "2026-12")
+    XCTAssertEqual(s1, s2)
+    XCTAssertNotEqual(
+      AwarenessQuiz.rotationSeed(monthKey: "2026-12"),
+      AwarenessQuiz.rotationSeed(monthKey: "2027-01"))
   }
 }
 

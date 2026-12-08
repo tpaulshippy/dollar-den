@@ -83,7 +83,9 @@ public struct HeatDay: Equatable {
 public enum SpendHeatmap {
   /// Per-day spend decoded from the cumulative `paceCurve` (read-only):
   /// day N = curve[N] − curve[N−1]. Curve order is day-ascending by
-  /// construction; a defensive sort keeps the diff sane.
+  /// construction; a defensive sort keeps the diff sane. The `max(..., 0)`
+  /// clamp hides refunds (a net-negative day reads as $0): the heatmap is
+  /// a spend-intensity guide, not a ledger — the register stays authoritative.
   public static func daySpend(curve: [PacePoint]) -> [Int] {
     let sorted = curve.sorted(by: { $0.day < $1.day })
     var prev = 0
@@ -156,7 +158,9 @@ public enum AwarenessQuiz {
     let uniqueTops = tops.filter { seenNames.insert($0.name).inserted }
     guard uniqueTops.count >= 2 else { return literacyFallback() }
     let left = month.plannedIncome - planned
-    let rotation = month.monthKey.hashValue.magnitude
+    // Stable rotation seed (FNV-1a over the month key): `String.hashValue`
+    // is per-process randomized, so it would reshuffle options every launch.
+    let rotation = Self.rotationSeed(monthKey: month.monthKey)
 
     // Q1 — within plan?
     let within = spent <= planned
@@ -174,31 +178,44 @@ public enum AwarenessQuiz {
     let q2 = QuizQuestion(
       id: 1,
       prompt: "Which category spent the most this month?",
-      options: rotated(names, by: rotation + 1),
+      options: rotated(names, by: rotation &+ 1),
       correctIndex: names.firstIndex(of: correctName)!
-        .advancedForRotation(count: names.count, by: rotation + 1))
+        .advancedForRotation(count: names.count, by: rotation &+ 1))
 
-    // Q3 — ready to place.
+    // Q3 — ready to place. Distractors are sorted (a Set's order is
+    // nondeterministic) and options sort numerically pre-format (formatted
+    // strings would sort lexicographically: "$1,000" < "$950").
     let distractors = Array(
       Set([
         left + 5_000, left - 3_000, left + 10_000, left - 1_000, left + 1_000,
-      ]).subtracting([left]).prefix(2))
-    var q3Options = ([left] + distractors).map { Money.string(cents: $0) }
+      ]).subtracting([left]).sorted().prefix(2))
     // Defensive: tiny months can collapse distractors — top up so there
-    // are always 3 distinct options.
+    // are always 3 distinct values.
+    var q3Values = Array(Set([left] + distractors))
     var pad = 2_000
-    while Set(q3Options).count < 3 {
-      q3Options.append(Money.string(cents: left + pad))
+    while q3Values.count < 3 {
+      let candidate = left + pad
+      if !q3Values.contains(candidate) { q3Values.append(candidate) }
       pad += 1_000
     }
-    q3Options = Array(Set(q3Options)).sorted().prefix(3).map { $0 }
+    let q3Options = Array(q3Values.sorted().prefix(3)).map { Money.string(cents: $0) }
     let q3 = QuizQuestion(
       id: 2,
       prompt: "How much is still ready to place?",
-      options: rotated(q3Options, by: rotation + 2),
+      options: rotated(q3Options, by: rotation &+ 2),
       correctIndex: q3Options.firstIndex(of: Money.string(cents: left))!
-        .advancedForRotation(count: q3Options.count, by: rotation + 2))
+        .advancedForRotation(count: q3Options.count, by: rotation &+ 2))
     return [q1, q2, q3]
+  }
+
+  /// Stable FNV-1a seed over the month key (see above: no `hashValue`).
+  static func rotationSeed(monthKey: String) -> UInt {
+    var h: UInt64 = 0xcbf29ce484222325
+    for b in monthKey.utf8 {
+      h ^= UInt64(b)
+      h = h &* 0x100000001b3
+    }
+    return UInt(truncatingIfNeeded: h)
   }
 
   static func literacyFallback() -> [QuizQuestion] {
@@ -239,10 +256,11 @@ public enum AwarenessQuiz {
   public static func bestKey() -> String { "dd.quizBestStreak" }
   public static func lastMonthKey() -> String { "dd.quizLastMonth" }
 
-  /// Pure streak step (Duolingo-style): only the month's FIRST completion
-  /// counts — replays never move the streak (a bad retry can't wipe it).
-  /// A first completion with 2+ correct extends; below 2 resets to zero.
-  /// Returns `(streak, best)`.
+  /// Pure streak step (Duolingo-style): only a month's first PASSING
+  /// completion extends the streak — a failing attempt never consumes the
+  /// month, and replays (pass or fail) never move it, so a bad retry can't
+  /// wipe progress. A first completion with 2+ correct extends; below 2
+  /// resets to zero. Returns `(streak, best)`.
   public static func nextStreak(
     current: Int, best: Int, lastMonth: String?, monthKey: String, correct: Int
   ) -> (streak: Int, best: Int) {
@@ -782,6 +800,9 @@ public struct AwarenessQuizCard: View {
 public struct ConfettiBurst: View {
   public var seed: Int
 
+  // Belt-and-braces alongside the caller's gate: never animate (or scatter)
+  // when Reduce Motion is on — the burst stays a static cluster.
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var scattered = false
 
   public init(seed: Int = 42) {
@@ -806,6 +827,7 @@ public struct ConfettiBurst: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .onAppear {
+        guard !reduceMotion else { return }
         withAnimation(.easeOut(duration: 0.9)) { scattered = true }
       }
     }
