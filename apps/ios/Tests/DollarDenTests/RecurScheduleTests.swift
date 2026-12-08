@@ -127,6 +127,157 @@ final class RecurScheduleTests: XCTestCase {
     }
   }
 
+  // MARK: - Fast-forward (P0)
+
+  func testFastForwardToMonth() {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(secondsFromGMT: 0)!
+    // Stale monthly pointer jumps to the first in-month occurrence.
+    var s = RecurSchedule(
+      name: "s", start: day("2026-10-15"),
+      nextDate: day("2026-10-15"))
+    s.fastForward(to: day("2026-12-01"), calendar: cal)
+    XCTAssertEqual(RecurSchedule.dayKey(s.nextDate, calendar: cal), "2026-12-15")
+    // Already-current pointers are untouched.
+    var fresh = RecurSchedule(
+      name: "f", start: day("2026-12-15"),
+      nextDate: day("2026-12-15"))
+    fresh.fastForward(to: day("2026-12-01"), calendar: cal)
+    XCTAssertEqual(RecurSchedule.dayKey(fresh.nextDate, calendar: cal), "2026-12-15")
+    // Exhausted schedules stop (end date passed while stale).
+    var ended = RecurSchedule(
+      name: "e", start: day("2026-10-01"), endDate: day("2026-10-31"),
+      nextDate: day("2026-10-01"))
+    ended.fastForward(to: day("2026-12-01"), calendar: cal)
+    XCTAssertTrue(ended.isExhausted(calendar: cal))
+  }
+
+  func testMaterializeFromStalePointer() async {
+    let (store, dir) = await makeStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let now = day("2026-12-08")
+    await MainActor.run {
+      // Biweekly from Nov 24: stale pointer lands on Dec 8 → posts once.
+      _ = store.addSchedule(RecurSchedule(
+        name: "Gym", frequency: .biweekly, start: day("2026-11-24"),
+        amountCents: 4500, postsTransaction: true,
+        nextDate: day("2026-11-24")))
+      XCTAssertEqual(store.materializeSchedules(now: now), 1)
+      let sched = store.liveSchedules.first!
+      XCTAssertEqual(RecurSchedule.dayKey(sched.nextDate), "2026-12-22")
+      XCTAssertEqual(store.transactions.count, 1)
+      // Replay posts nothing (deterministic id dedupe).
+      XCTAssertEqual(store.materializeSchedules(now: now), 0)
+      XCTAssertEqual(store.transactions.count, 1)
+    }
+  }
+
+  func testRailOnlyAdvancesWithoutPosting() async {
+    let (store, dir) = await makeStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let now = day("2026-12-08")
+    await MainActor.run {
+      // Stale rail-only monthly (Oct 15) recovers to the December
+      // occurrence instead of showing missed forever.
+      _ = store.addSchedule(RecurSchedule(
+        name: "Rent", start: day("2026-10-15"), amountCents: 100,
+        postsTransaction: false, nextDate: day("2026-10-15")))
+      XCTAssertEqual(store.materializeSchedules(now: now), 0)
+      XCTAssertTrue(store.transactions.isEmpty)
+      let sched = store.liveSchedules.first!
+      XCTAssertEqual(RecurSchedule.dayKey(sched.nextDate), "2026-12-15")
+      var cal = Calendar(identifier: .gregorian)
+      cal.timeZone = TimeZone(secondsFromGMT: 0)!
+      XCTAssertEqual(sched.status(now: now, calendar: cal), .upcoming)
+    }
+  }
+
+  func testCrossDevicePostDedupe() async {
+    // Device A posts; the envelope reaches device B; B's materialize must
+    // not duplicate (deterministic postID convergence).
+    let (storeA, dirA) = await makeStore()
+    defer { try? FileManager.default.removeItem(at: dirA) }
+    let (storeB, dirB) = await makeStore()
+    defer { try? FileManager.default.removeItem(at: dirB) }
+    let now = day("2026-12-08")
+    let schedule = RecurSchedule(
+      name: "Internet", frequency: .monthly, start: day("2026-11-01"),
+      amountCents: 7999, postsTransaction: true, nextDate: day("2026-12-01"))
+    await MainActor.run {
+      _ = storeA.addSchedule(schedule)
+      XCTAssertEqual(storeA.materializeSchedules(now: now), 1)
+      let posted = storeA.transactions.first!
+      // Same schedule, same month on device B; the posted row syncs over.
+      _ = storeB.addSchedule(schedule)
+      let applied = try! storeB.applyRemoteBatch(
+        [("2026-12", .transaction(posted))], monthKey: "2026-12")
+      XCTAssertEqual(applied, 1)
+      XCTAssertEqual(storeB.materializeSchedules(now: now), 0)
+      XCTAssertEqual(storeB.transactions.count, 1)
+      XCTAssertEqual(storeB.transactions.first?.id, posted.id)
+    }
+  }
+
+  func testSinglePipelineNoDoubleAppend() async {
+    // P1-3: a linked rule whose conditions match must apply exactly once
+    // per stage (append-notes is not idempotent — the old double pass
+    // wrote the tag twice).
+    let (store, dir) = await makeStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let now = day("2026-12-08")
+    await MainActor.run {
+      let linkID = UUID()
+      _ = store.addRule(BudgetRule(
+        id: linkID, name: "tagger", stage: .standard, conditionsOp: .all,
+        conditions: [],
+        actions: [RuleAction(kind: .appendNotes, value: "#auto")]))
+      _ = store.addSchedule(RecurSchedule(
+        name: "Gym", ruleID: linkID, frequency: .monthly,
+        start: day("2026-12-01"), amountCents: 4500,
+        postsTransaction: true, nextDate: day("2026-12-01")))
+      XCTAssertEqual(store.materializeSchedules(now: now), 1)
+      XCTAssertEqual(store.transactions.first?.note, "#auto")
+    }
+  }
+
+  func testOccurrencesInMonth() {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(secondsFromGMT: 0)!
+    let weekly = RecurSchedule(
+      name: "w", frequency: .weekly, start: day("2026-12-01"))
+    // Dec 2026 Tuesdays: 1, 8, 15, 22, 29.
+    XCTAssertEqual(weekly.occurrencesInMonth("2026-12", calendar: cal), 5)
+    let monthly = RecurSchedule(
+      name: "m", frequency: .monthly, start: day("2026-11-15"))
+    XCTAssertEqual(monthly.occurrencesInMonth("2026-12", calendar: cal), 1)
+    XCTAssertNil(weekly.occurrencesInMonth("bogus", calendar: cal))
+  }
+
+  func testScheduleTemplateUsesMonthlyCount() async {
+    // P2: a weekly schedule contributes its in-month postings, not one amount.
+    let (store, dir) = await makeStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let cat = await MainActor.run { () -> UUID in
+      let gid = store.addGroup(name: "Bills")!
+      let cid = store.addCategory(groupID: gid, name: "Groceries")!
+      _ = store.addSchedule(RecurSchedule(
+        name: "Groceries run", frequency: .weekly, start: day("2026-12-01"),
+        amountCents: 10000, postsTransaction: false,
+        nextDate: day("2026-12-01")))
+      store.setGoalDef(
+        categoryID: cid, note: "#template schedule Groceries run")
+      store.setPlannedIncome(1000000)
+      return cid
+    }
+    let rows = await MainActor.run {
+      store.templateAssignments(mode: .overwrite)
+    }
+    XCTAssertEqual(rows.count, 1)
+    // 5 Tuesdays in December 2026 × $100.
+    XCTAssertEqual(rows.first?.proposed, 50000)
+    _ = cat
+  }
+
   func testScheduleSyncRoundTrip() async {
     let (store, dir) = await makeStore()
     defer { try? FileManager.default.removeItem(at: dir) }

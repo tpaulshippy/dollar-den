@@ -303,13 +303,34 @@ public enum RuleEngine {
     case .amount:
       return matchAmount(tx.amountCents, op: cond.op, value: cond.value, value2: cond.value2)
     case .inflow:
-      // Inflows are negative-amount legs (money in). Condition value is the
-      // minimum inflow magnitude in cents.
-      let magnitude = tx.amountCents < 0 ? -tx.amountCents : 0
+      // Money IN (P1-5): positive amounts in income-group categories
+      // (paychecks — ordinary income rows are positive, never negative)
+      // plus negative-amount legs (transfer in-legs). Split parents
+      // evaluate on the parent row (category nil → 0).
+      let magnitude: Int = {
+        if tx.amountCents < 0 { return -tx.amountCents }
+        if let cid = tx.categoryID, let g = context.categoryGroups[cid],
+          CategoryGroup.isIncomeGroupName(g)
+        {
+          return tx.amountCents
+        }
+        return 0
+      }()
       return matchAmount(magnitude, op: cond.op, value: cond.value, value2: cond.value2)
     case .outflow:
-      let magnitude = tx.amountCents > 0 ? tx.amountCents : 0
-      return matchAmount(magnitude, op: cond.op, value: cond.value, value2: cond.value2)
+      // Money OUT: positive spend outside income groups (uncategorized
+      // positives count — money left). Income-group positives are inflows,
+      // never outflows.
+      let outMagnitude: Int = {
+        guard tx.amountCents > 0 else { return 0 }
+        if let cid = tx.categoryID, let g = context.categoryGroups[cid],
+          CategoryGroup.isIncomeGroupName(g)
+        {
+          return 0
+        }
+        return tx.amountCents
+      }()
+      return matchAmount(outMagnitude, op: cond.op, value: cond.value, value2: cond.value2)
     }
   }
 
@@ -400,17 +421,23 @@ public enum RuleEngine {
     }
     guard let target = day(value) else { return false }
     let cal = Calendar(identifier: .gregorian)
+    // Day precision throughout (P2): gt/lt compare calendar days, matching
+    // `is` — instants would make "after 2026-12-01" false for a 9am
+    // transaction on the 2nd against a noon target.
+    let got = cal.startOfDay(for: date)
+    let want = cal.startOfDay(for: target)
     switch op {
-    case .is: return cal.isDate(date, inSameDayAs: target)
-    case .isNot: return !cal.isDate(date, inSameDayAs: target)
-    case .gt: return date > target
-    case .gte: return date >= target
-    case .lt: return date < target
-    case .lte: return date <= target
+    case .is: return got == want
+    case .isNot: return got != want
+    case .gt: return got > want
+    case .gte: return got >= want
+    case .lt: return got < want
+    case .lte: return got <= want
     case .between:
       guard let upper = value2.flatMap(day) else { return false }
-      let lo = min(target, upper), hi = max(target, upper)
-      return date >= lo && date <= hi
+      let hi = cal.startOfDay(for: upper)
+      let lo = min(want, hi), top = max(want, hi)
+      return got >= lo && got <= top
     default: return false
     }
   }
@@ -692,9 +719,11 @@ func evaluateFormula(_ expr: String, total: Double) -> Double? {
       pos += 1
       return v
     case .minus:
-      // Unary minus.
-      pos -= 1
-      return nil
+      // Unary minus (P2): the minus is already consumed (`pos` points
+      // past it) — negate the following factor ("-total * 2" parses as
+      // (-total) * 2). Previously this silently refused.
+      guard let v = parseFactor() else { return nil }
+      return -v
     default: return nil
     }
   }

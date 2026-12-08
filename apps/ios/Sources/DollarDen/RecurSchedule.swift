@@ -137,6 +137,108 @@ public struct RecurSchedule: Codable, Equatable, Identifiable {
     }
   }
 
+  /// Fast-forward a stale pointer (P0): advance `nextDate` to the first
+  /// occurrence on-or-after `day` WITHOUT posting or bumping
+  /// `occurrenceCount` — missed occurrences are skipped, never backfilled.
+  /// Bounded (100k steps; daily cadences cover ~270 stale years) and
+  /// strictly increasing, so it always terminates. Exhausted schedules
+  /// (end date / max count) stop early via `isExhausted`.
+  public mutating func fastForward(
+    to day: Date, calendar: Calendar = .current
+  ) {
+    let target = calendar.startOfDay(for: day)
+    var steps = 0
+    while calendar.startOfDay(for: nextDate) < target,
+      !isExhausted(calendar: calendar), steps < 100_000
+    {
+      steps += 1
+      let next = Self.nextOccurrence(
+        after: nextDate, frequency: frequency, interval: interval,
+        skipWeekend: skipWeekend, calendar: calendar)
+      // Paranoia: a non-advancing step would spin — clamp forward one day.
+      if calendar.startOfDay(for: next) <= calendar.startOfDay(for: nextDate) {
+        nextDate = calendar.date(
+          byAdding: .day, value: 1,
+          to: calendar.startOfDay(for: nextDate)) ?? next
+      } else {
+        nextDate = next
+      }
+    }
+  }
+
+  /// First instant of a "2026-12" month key (`nil` for malformed keys).
+  public static func monthStart(
+    _ monthKey: String, calendar: Calendar = .current
+  ) -> Date? {
+    let parts = monthKey.split(separator: "-").compactMap { Int($0) }
+    guard parts.count == 2 else { return nil }
+    var comps = DateComponents()
+    comps.year = parts[0]
+    comps.month = parts[1]
+    comps.day = 1
+    return calendar.date(from: comps)
+  }
+
+  /// Day-precision closed range of a "2026-12" month key.
+  public static func monthRange(
+    _ monthKey: String, calendar: Calendar = .current
+  ) -> ClosedRange<Date>? {
+    guard let start = monthStart(monthKey, calendar: calendar) else {
+      return nil
+    }
+    var comps = DateComponents()
+    comps.month = 1
+    comps.second = -1
+    guard let end = calendar.date(byAdding: comps, to: start) else {
+      return nil
+    }
+    return calendar.startOfDay(for: start)...end
+  }
+
+  /// Occurrences landing in `monthKey` (P2: `schedule` templates budget the
+  /// month's actual postings, not one amount per schedule regardless of
+  /// frequency — a weekly 100 schedule contributes ~400, not 100). Exact by
+  /// stepping from `start`, honoring end date / max occurrences; `nil` when
+  /// too stale to count within the step budget (callers fall back to
+  /// `monthlyEstimate`).
+  public func occurrencesInMonth(
+    _ monthKey: String, calendar: Calendar = .current
+  ) -> Int? {
+    guard let range = Self.monthRange(monthKey, calendar: calendar) else {
+      return nil
+    }
+    let cap = 6000
+    var day = calendar.startOfDay(for: start)
+    var stepped = 0
+    var count = 0
+    while day <= range.upperBound, stepped < cap {
+      if range.contains(day) {
+        if let max = maxOccurrences, occurrenceCount + stepped >= max {
+          break
+        }
+        count += 1
+      }
+      stepped += 1
+      day = Self.nextOccurrence(
+        after: day, frequency: frequency, interval: interval,
+        skipWeekend: skipWeekend, calendar: calendar)
+    }
+    if stepped >= cap, day <= range.upperBound { return nil }
+    return count
+  }
+
+  /// Rough monthly occurrence count when exact counting is unavailable
+  /// (pathologically stale pointers): weekly 4, biweekly 2, monthly 1,
+  /// quarterly/yearly 0. A fallback only, never the common path.
+  public func monthlyEstimate() -> Int {
+    switch frequency {
+    case .weekly: return 4
+    case .biweekly: return 2
+    case .monthly: return 1
+    case .quarterly, .yearly: return 0
+    }
+  }
+
   /// The occurrence following `date` (strictly after, day precision).
   public static func nextOccurrence(
     after date: Date, frequency: RecurFrequency, interval: Int,

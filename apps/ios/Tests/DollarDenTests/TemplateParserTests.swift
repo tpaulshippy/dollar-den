@@ -88,17 +88,71 @@ final class TemplateParserTests: XCTestCase {
   }
 
   func testPriorityOrderingInCompiler() {
-    let a = UUID(), b = UUID()
-    let low = ParsedTemplate(priority: 5, kind: .fixed(cents: 1000))
-    let high = ParsedTemplate(priority: -1, kind: .fixed(cents: 2000))
+    // Application order is priority-ascending: with funds covering only the
+    // first two, the priority-5 line is the one clamped — proving it ran
+    // last. (Merged totals count each category once.)
+    let a = UUID(), b = UUID(), c = UUID()
     let out = TemplateCompiler.compile(
-      templatesByCategory: [a: [low], b: [high]],
-      currentPlanned: [a: 0, b: 0], mode: .overwrite,
+      templatesByCategory: [
+        a: [ParsedTemplate(priority: -1, kind: .fixed(cents: 2000))],
+        b: [ParsedTemplate(priority: 0, kind: .fixed(cents: 3000))],
+        c: [ParsedTemplate(priority: 5, kind: .fixed(cents: 4000))],
+      ],
+      currentPlanned: [a: 0, b: 0, c: 0], mode: .overwrite,
+      availableCents: 6000)
+    let byID = Dictionary(uniqueKeysWithValues: out.map { ($0.categoryID, $0) })
+    XCTAssertEqual(byID[a]?.proposed, 2000)
+    XCTAssertEqual(byID[b]?.proposed, 3000)
+    XCTAssertEqual(byID[c]?.proposed, 1000)
+    XCTAssertEqual(byID[c]?.wasClamped, true)
+    XCTAssertEqual(byID[a]?.wasClamped, false)
+  }
+
+  func testUpToTopsUpToCap() {
+    // P1-1: `up to` tops the CURRENT planned up by the line amount, bounded
+    // by the cap — never a reduction to the headroom.
+    let id = UUID()
+    let out = TemplateCompiler.compile(
+      templatesByCategory: [id: [ParsedTemplate(kind: .upTo(cents: 5000, cap: 30000))]],
+      currentPlanned: [id: 25000], mode: .overwrite,
       availableCents: 100000)
-    XCTAssertEqual(out.count, 2)
-    // Both funded (compile sorts output by category id; the ordering
-    // guarantee is application order = priority — covered below via clamping).
-    XCTAssertTrue(out.allSatisfy { $0.proposed > 0 })
+    XCTAssertEqual(out.first?.proposed, 30000)
+    let nearCap = TemplateCompiler.compile(
+      templatesByCategory: [id: [ParsedTemplate(kind: .upTo(cents: 5000, cap: 30000))]],
+      currentPlanned: [id: 29000], mode: .overwrite,
+      availableCents: 100000)
+    XCTAssertEqual(nearCap.first?.proposed, 30000)
+    let empty = TemplateCompiler.compile(
+      templatesByCategory: [id: [ParsedTemplate(kind: .upTo(cents: 5000, cap: 30000))]],
+      currentPlanned: [id: 0], mode: .overwrite,
+      availableCents: 100000)
+    XCTAssertEqual(empty.first?.proposed, 5000)
+  }
+
+  func testSameCategoryLinesMerge() {
+    // P1-2: one assignment per category (amounts summed) — preview and
+    // apply can never disagree, and clamping counts the category once.
+    let id = UUID()
+    let out = TemplateCompiler.compile(
+      templatesByCategory: [id: [
+        ParsedTemplate(kind: .fixed(cents: 5000)),
+        ParsedTemplate(kind: .fixed(cents: 3000)),
+      ]],
+      currentPlanned: [id: 0], mode: .overwrite,
+      availableCents: 100000)
+    XCTAssertEqual(out.count, 1)
+    XCTAssertEqual(out.first?.proposed, 8000)
+    // Mixed priorities merge with the most restrictive winning.
+    let mixed = TemplateCompiler.compile(
+      templatesByCategory: [id: [
+        ParsedTemplate(priority: 0, kind: .fixed(cents: 9000)),
+        ParsedTemplate(priority: 1, kind: .fixed(cents: 9000)),
+      ]],
+      currentPlanned: [id: 0], mode: .overwrite,
+      availableCents: 10000)
+    XCTAssertEqual(mixed.count, 1)
+    XCTAssertEqual(mixed.first?.proposed, 10000)
+    XCTAssertEqual(mixed.first?.wasClamped, true)
   }
 
   func testPositivePriorityNeverOverdraws() {

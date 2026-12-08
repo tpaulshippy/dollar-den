@@ -204,6 +204,16 @@ private struct ConditionRow: View {
         }
       }
       conditionValueControl
+      if condition.field == .inflow {
+        Text("Inflow = money in: income-group credits and transfer in-legs.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      if condition.field == .outflow {
+        Text("Outflow = money out: positive spend outside income groups.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
     }
     .padding(.vertical, 4)
   }
@@ -694,8 +704,21 @@ public struct ScheduleEditorSheet: View {
           }
         }
       }
-      Section("Ends") {
-        Toggle("End date", isOn: $useEndDate)
+      Section("Next occurrence") {
+        DatePicker(
+          "Next", selection: $draft.nextDate, displayedComponents: .date)
+        Button("Skip next (snooze one occurrence)") {
+          // Advance the pointer without posting — the skipped occurrence
+          // never backfills.
+          var skipped = draft
+          skipped.advance()
+          draft.nextDate = skipped.nextDate
+        }
+        Text("Missed months fast-forward here automatically on open — skipping is only for one-offs.")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+      }
+      Section("Ends") {        Toggle("End date", isOn: $useEndDate)
         if useEndDate {
           DatePicker(
             "Ends",

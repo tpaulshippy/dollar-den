@@ -575,12 +575,21 @@ public final class MonthStore: ObservableObject {
     // Automation carries forward (plan 02): rules + schedules clone with
     // stable ids (posting keys include schedule id + day and only fire
     // in-month occurrences — no dupes). Tombstoned rows stay behind.
+    // Stale schedule pointers fast-forward to the new month (P0): a clone
+    // inheriting last month's nextDate would never fire or advance again.
     var ruleWrites: [(change: OutboxChange, monthKey: String)] = []
     let clonedRules = source.rules.filter(\.isAlive)
     draft.coordinatorAppendRules(clonedRules)
     for row in clonedRules { ruleWrites.append((.rule(row), nextKey)) }
     var scheduleWrites: [(change: OutboxChange, monthKey: String)] = []
-    let clonedSchedules = source.schedules.filter(\.isAlive)
+    let clonedSchedules = source.schedules.filter(\.isAlive).map { row -> RecurSchedule in
+      var clone = row
+      if let start = RecurSchedule.monthStart(nextKey) {
+        clone.fastForward(to: start)
+      }
+      clone.updatedAt = Date()
+      return clone
+    }
     draft.coordinatorAppendSchedules(clonedSchedules)
     for row in clonedSchedules { scheduleWrites.append((.recurSchedule(row), nextKey)) }
     // Announce the draft's structure alongside the descriptor (P1-3): without

@@ -3921,34 +3921,58 @@ public final class BudgetStore: ObservableObject {
 
   /// Materialize due schedules (called on `MonthStore.open`; plan 02 §3).
   ///
-  /// For every live auto-post schedule, posts one transaction per occurrence
-  /// that (a) falls inside THIS month file and (b) is due as of `now`.
+  /// For every live schedule: stale pointers (before this month) fast-forward
+  /// to the first in-month occurrence WITHOUT posting — missed occurrences
+  /// are skipped, never backfilled, and rail-only rows recover to
+  /// upcoming/due instead of showing missed forever. Then every live
+  /// auto-post schedule posts one transaction per occurrence that (a) falls
+  /// inside THIS month file and (b) is due as of `now`.
   /// Posting ids are deterministic (`schedule-post:<id>:<yyyy-MM-dd>`) and
   /// existing rows are skipped, so replays, offline/online races, and
-  /// reopen storms never duplicate. Scheduled posts run the full rule
-  /// pipeline (pre on the raw schedule name → payee link → schedule
-  /// category → standard/post) with payee learning. Closed months and
-  /// months without a parseable range post nothing. Returns posted count.
+  /// reopen storms never duplicate. Scheduled posts run the rule pipeline
+  /// once — `pre` on the raw schedule name, payee link, the schedule's own
+  /// category, then standard/post with the linked rule first (explicit link
+  /// wins) — with payee learning. Closed months and months without a
+  /// parseable range post nothing. Returns posted count.
   @discardableResult
   public func materializeSchedules(
     now: Date = Date(), calendar: Calendar = .current
   ) -> Int {
     guard !isClosed else { return 0 }
-    guard let range = Self.monthRange(monthKey: month.monthKey) else { return 0 }
+    guard let monthStart = RecurSchedule.monthStart(
+      month.monthKey, calendar: calendar),
+      let range = Self.monthRange(monthKey: month.monthKey)
+    else { return 0 }
     let today = calendar.startOfDay(for: now)
     let context = ruleContext()
     var posted = 0
     var writes: [(change: OutboxChange, monthKey: String)] = []
     var payeeSidecars: [OutboxChange] = []
+    // O(1) post-dedupe (P2): one snapshot of ids, kept current as this
+    // pass appends — never a linear scan per occurrence.
+    var knownIDs = Set(transactions.map(\.id))
     for i in schedules.indices {
       var s = schedules[i]
-      guard s.isAlive, s.postsTransaction, !s.isExhausted() else { continue }
-      var advanced = false
+      guard s.isAlive, !s.isExhausted() else { continue }
+      var dirty = false
+      // Stale pointers (before this month) fast-forward to the first
+      // in-month occurrence without posting or counting — rail-only rows
+      // advance here too, so the rail recovers after a missed month.
+      if calendar.startOfDay(for: s.nextDate) < monthStart {
+        s.fastForward(to: monthStart, calendar: calendar)
+        dirty = true
+      }
+      guard s.postsTransaction, !s.isExhausted() else {
+        if dirty {
+          s.updatedAt = max(Date(), s.updatedAt.addingTimeInterval(0.001))
+          schedules[i] = s
+          writes.append((.recurSchedule(s), month.monthKey))
+        }
+        continue
+      }
       // Bound the catch-up loop: a schedule unattended for years posts at
-      // most one year of daily occurrences per open (the pointer still
-      // advances past the backlog via the no-dupe skip below — each skipped
-      // occurrence advances without posting when its id already exists;
-      // genuinely-missing backlog beyond the cap waits for the next open).
+      // most one year of daily occurrences per open (genuinely-missing
+      // backlog beyond the cap waits for the next open).
       var guardCount = 0
       while guardCount < 370, !s.isExhausted(),
         range.contains(calendar.startOfDay(for: s.nextDate)),
@@ -3960,33 +3984,43 @@ public final class BudgetStore: ObservableObject {
         s.lastFiredDate = day
         s.occurrenceCount += 1
         s.advance(calendar: calendar)
-        advanced = true
-        if transactions.contains(where: { $0.id == postID }) { continue }
+        dirty = true
+        if knownIDs.contains(postID) { continue }
         var tx = BudgetTransaction(
           id: postID, date: day, payee: s.name, categoryID: nil,
           amountCents: s.amountCents, note: "",
           importedName: s.name,
           accountID: s.accountID, updatedAt: Date())
-        // Pre-stage on the raw schedule name (import semantics).
+        // Single pipeline (P1-3, same shape as `addTransaction`): pre once
+        // on the raw schedule name (import semantics) …
         _ = RuleEngine.run(stage: .pre, tx: &tx, rules: liveRules, context: context)
-        // Canonicalize the payee (same as manual entry).
+        // … canonicalize the payee (same as manual entry) …
         payeeSidecars.append(
           contentsOf: preparePayeeLink(for: &tx, fillCategory: true, clock: Date()))
-        // The schedule's own category wins over payee defaults …
+        // … the schedule's own category wins over payee defaults …
         if let cid = s.categoryID, findCategory(id: cid) != nil {
           tx.categoryID = cid
         }
-        // … then standard/post rules (auto-categorize incl. the linked rule
-        // when its conditions match) plus learning.
-        let linked: [BudgetRule] =
+        // … then standard/post once per stage, linked rule first
+        // (explicit link wins; running it inside the general pass would
+        // double-apply non-idempotent actions like append-notes).
+        let linked: BudgetRule? =
           s.ruleID.flatMap { rid in liveRules.first(where: { $0.id == rid }) }
-          .map { [$0] } ?? []
-        if !linked.isEmpty {
-          for stage in [RuleStage.pre, .standard, .post] {
-            _ = RuleEngine.run(stage: stage, tx: &tx, rules: linked, context: context)
+        let rest = linked.map { l in liveRules.filter { $0.id != l.id } }
+          ?? liveRules
+        var outcome = RuleEngine.ActionOutcome()
+        for stage in [RuleStage.standard, .post] {
+          if let l = linked {
+            let first = RuleEngine.run(
+              stage: stage, tx: &tx, rules: [l], context: context)
+            outcome.appliedRuleIDs.append(contentsOf: first.appliedRuleIDs)
+            if let c = first.learnedCategoryID { outcome.learnedCategoryID = c }
           }
+          let next = RuleEngine.run(
+            stage: stage, tx: &tx, rules: rest, context: context)
+          outcome.appliedRuleIDs.append(contentsOf: next.appliedRuleIDs)
+          if let c = next.learnedCategoryID { outcome.learnedCategoryID = c }
         }
-        let outcome = RuleEngine.run(tx: &tx, rules: liveRules, context: context)
         if let pid = tx.payeeID, let learned = outcome.learnedCategoryID {
           if let pIdx = payees.firstIndex(where: { $0.id == pid && !$0.tombstone }),
             payees[pIdx].defaultCategoryID == nil
@@ -4002,10 +4036,11 @@ public final class BudgetStore: ObservableObject {
         bumpSpent(for: tx, sign: +1)
         transactions.append(tx)
         indexUpsert(tx)
+        knownIDs.insert(postID)
         writes.append((.transaction(tx), month.monthKey))
         posted += 1
       }
-      if advanced {
+      if dirty {
         s.updatedAt = max(Date(), s.updatedAt.addingTimeInterval(0.001))
         schedules[i] = s
         writes.append((.recurSchedule(s), month.monthKey))
@@ -4043,7 +4078,13 @@ public final class BudgetStore: ObservableObject {
             || name.localizedCaseInsensitiveContains($0.name)
         }
         guard !hits.isEmpty else { return nil }
-        return hits.reduce(0) { $0 + $1.amountCents }
+        // Frequency-aware (P2): each schedule contributes amount × its
+        // occurrences in THIS month, not one amount regardless of cadence.
+        return hits.reduce(0) { acc, s in
+          let count = s.occurrencesInMonth(self.month.monthKey)
+            ?? s.monthlyEstimate()
+          return acc + s.amountCents * count
+        }
       },
       totalIncome: { [weak self] in
         guard let self else { return 0 }

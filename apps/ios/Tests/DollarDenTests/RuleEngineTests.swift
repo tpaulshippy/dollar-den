@@ -177,4 +177,78 @@ final class RuleEngineTests: XCTestCase {
     XCTAssertEqual(t.splits?.reduce(0, { $0 + $1.amountCents }), 1000)
     XCTAssertEqual(t.splits?.first(where: { $0.categoryID == a })?.amountCents, 250)
   }
+
+  // MARK: - P1-5 income sign + P2 date/formula
+
+  private var incomeContext: (RuleContext, UUID, UUID) {
+    // (context, incomeCategoryID, expenseCategoryID)
+    let incomeID = UUID(), expenseID = UUID()
+    let context = RuleContext(
+      categoryNames: [incomeID: "Paycheck", expenseID: "Groceries"],
+      categoryGroups: [incomeID: "Income", expenseID: "Food"])
+    return (context, incomeID, expenseID)
+  }
+
+  func testInflowMatchesIncomeGroupCredits() {
+    let (context, incomeID, expenseID) = incomeContext
+    func rule(_ field: RuleField) -> BudgetRule {
+      BudgetRule(
+        name: "r", conditionsOp: .all,
+        conditions: [RuleCondition(field: field, op: .gt, value: "0")],
+        actions: [])
+    }
+    let paycheck = BudgetTransaction(
+      date: Date(), payee: "Employer", categoryID: incomeID, amountCents: 300000)
+    let groceries = BudgetTransaction(
+      date: Date(), payee: "Store", categoryID: expenseID, amountCents: 1200)
+    XCTAssertTrue(RuleEngine.matches(paycheck, rule: rule(.inflow), context: context))
+    XCTAssertFalse(RuleEngine.matches(paycheck, rule: rule(.outflow), context: context))
+    XCTAssertTrue(RuleEngine.matches(groceries, rule: rule(.outflow), context: context))
+    XCTAssertFalse(RuleEngine.matches(groceries, rule: rule(.inflow), context: context))
+  }
+
+  func testInflowMatchesTransferInLeg() {
+    let context = RuleContext()
+    var leg = BudgetTransaction(
+      date: Date(), payee: "Move", amountCents: -5000)
+    leg.transferID = UUID()
+    XCTAssertTrue(RuleEngine.matches(
+      leg,
+      rule: BudgetRule(
+        name: "r", conditionsOp: .all,
+        conditions: [RuleCondition(field: .inflow, op: .gte, value: "50")],
+        actions: []),
+      context: context))
+    XCTAssertFalse(RuleEngine.matches(
+      leg,
+      rule: BudgetRule(
+        name: "r", conditionsOp: .all,
+        conditions: [RuleCondition(field: .outflow, op: .gt, value: "0")],
+        actions: []),
+      context: context))
+  }
+
+  func testMatchDateDayPrecision() {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(secondsFromGMT: 0)!
+    // 3pm on Dec 1 vs a noon target: same day → gt is false (old instant
+    // comparison said true), gte/lte hold.
+    let afternoon = cal.date(
+      from: DateComponents(year: 2026, month: 12, day: 1, hour: 15))!
+    XCTAssertFalse(RuleEngine.matchDate(
+      afternoon, op: .gt, value: "2026-12-01", value2: nil))
+    XCTAssertTrue(RuleEngine.matchDate(
+      afternoon, op: .gte, value: "2026-12-01", value2: nil))
+    XCTAssertTrue(RuleEngine.matchDate(
+      afternoon, op: .lte, value: "2026-12-01", value2: nil))
+    XCTAssertTrue(RuleEngine.matchDate(
+      afternoon, op: .is, value: "2026-12-01", value2: nil))
+  }
+
+  func testUnaryMinusFormula() {
+    XCTAssertEqual(evaluateFormula("-5 + 10", total: 0), 5)
+    XCTAssertEqual(evaluateFormula("-total", total: 100), -100)
+    XCTAssertEqual(evaluateFormula("(-total) * 2", total: 100), -200)
+    XCTAssertEqual(evaluateFormula("total * -1", total: 100), -100)
+  }
 }

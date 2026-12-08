@@ -16,9 +16,15 @@ import Foundation
 /// #template 10% of all income
 /// #template remainder 2 up to 40
 /// #goal 500
-/// #template-1 150 up to 200   // priority: lower runs first; >0 never overdraws
+/// #template-1 150 up to 200
 /// ```
-/// Multi-line notes are additive (every recognized line is a template).
+/// Priority (`-N` suffix, lower runs first): negative lines run before the
+/// default 0 lines and MAY overdraw the available pool (use for must-fund
+/// items); priority > 0 lines NEVER overdraw (the compiler clamps them to
+/// the remaining pool). Multi-line notes are additive per category: every
+/// recognized line contributes, and the compiler merges same-category lines
+/// into ONE assignment (amounts summed, most restrictive priority wins), so
+/// the preview diff and the applied result can never disagree.
 /// Unrecognized `#`-lines are ignored (never an error); malformed template
 /// lines report through `checkSyntax`.
 
@@ -357,10 +363,12 @@ public enum TemplateCompiler {
   ///   the running total of ITS proposals never exceeds this for priority
   ///   > 0 lines and remainder lines).
   ///
-  /// Ordering: non-remainder by priority ascending, remainder (any priority)
-  /// last ordered by their own priority. Priority > 0 lines never overdraw:
-  /// clamped to the remaining available. Remainder lines split the leftover
-  /// in priority order, each bounded by its cap.
+  /// Ordering: same-category lines merge into one assignment (amounts
+  /// summed, most restrictive priority wins), non-remainder by priority
+  /// ascending, remainder (any priority) last ordered by their own priority.
+  /// Priority > 0 lines never overdraw: clamped to the remaining available.
+  /// Remainder lines split the leftover in priority order, each bounded by
+  /// its (merged) cap.
   public static func compile(
     templatesByCategory: [UUID: [ParsedTemplate]],
     currentPlanned: [UUID: Int],
@@ -368,34 +376,52 @@ public enum TemplateCompiler {
     availableCents: Int,
     lookups: TemplateLookups = TemplateLookups()
   ) -> [TemplateAssignment] {
-    struct Job {
+    // Merge same-category lines into one job each (P1-2): the compiler
+    // emits exactly one assignment per category, so the preview diff and
+    // the applied result can never disagree, and clamping counts each
+    // category once. Multi-line notes stay additive — amounts sum.
+    struct MergedJob {
       var categoryID: UUID
-      var template: ParsedTemplate
+      /// Contributing lines in priority order (first = runs first).
+      var templates: [ParsedTemplate]
+      /// Merged priority: max (most restrictive) for normal lines so any
+      /// never-overdraw line clamps the sum; min (runs-first) for
+      /// remainder lines.
+      var priority: Int
     }
-    var normal: [Job] = []
-    var remainders: [Job] = []
+    var normal: [MergedJob] = []
+    var remainders: [MergedJob] = []
     for (id, list) in templatesByCategory {
-      for t in list {
-        if t.isRemainder {
-          remainders.append(Job(categoryID: id, template: t))
-        } else {
-          normal.append(Job(categoryID: id, template: t))
+      let ordered = list.sorted {
+        if $0.priority != $1.priority { return $0.priority < $1.priority }
+        return $0.sourceLine < $1.sourceLine
+      }
+      let normalLines = ordered.filter { !$0.isRemainder }
+      if !normalLines.isEmpty {
+        normal.append(MergedJob(
+          categoryID: id, templates: normalLines,
+          priority: normalLines.map(\.priority).max() ?? 0))
+      }
+      let remLines = ordered.filter(\.isRemainder)
+      if !remLines.isEmpty {
+        // Order by the remainder's own priority (the `#template-N` line
+        // priority only matters for normal lines).
+        let kindPriorities = remLines.compactMap { line -> Int? in
+          if case .remainder(let p, _) = line.kind { return p }
+          return nil
         }
+        remainders.append(MergedJob(
+          categoryID: id, templates: remLines,
+          priority: kindPriorities.min() ?? 0))
       }
     }
     // Stable: priority ascending, then category id for determinism.
     normal.sort {
-      if $0.template.priority != $1.template.priority {
-        return $0.template.priority < $1.template.priority
-      }
+      if $0.priority != $1.priority { return $0.priority < $1.priority }
       return $0.categoryID.uuidString < $1.categoryID.uuidString
     }
     remainders.sort {
-      let aPrio: Int
-      let bPrio: Int
-      if case .remainder(let a, _) = $0.template.kind { aPrio = a } else { aPrio = 0 }
-      if case .remainder(let b, _) = $1.template.kind { bPrio = b } else { bPrio = 0 }
-      if aPrio != bPrio { return aPrio < bPrio }
+      if $0.priority != $1.priority { return $0.priority < $1.priority }
       return $0.categoryID.uuidString < $1.categoryID.uuidString
     }
 
@@ -407,8 +433,10 @@ public enum TemplateCompiler {
       case .fixed(let cents), .goal(let cents):
         return cents
       case .upTo(let cents, let cap):
+        // Top-up semantics: current planned plus this line's amount,
+        // bounded by the cap — never a reduction (P1-1).
         let current = currentPlanned[categoryID] ?? 0
-        return min(cents, max(0, cap - current))
+        return min(current + cents, cap)
       case .repeatEvery(let cents, _, _):
         return cents
       case .byDate(let cents, _, _):
@@ -426,7 +454,9 @@ public enum TemplateCompiler {
       }
     }
 
-    func propose(categoryID: UUID, template: ParsedTemplate, amount: Int) {
+    func propose(
+      categoryID: UUID, templates: [ParsedTemplate], priority: Int, amount: Int
+    ) {
       let previous = currentPlanned[categoryID] ?? 0
       switch mode {
       case .applyOnlyZeros:
@@ -442,7 +472,7 @@ public enum TemplateCompiler {
       var final = max(0, amount)
       var clamped = false
       // Priority > 0 never overdraws the available pool.
-      if template.priority > 0 {
+      if priority > 0 {
         let room = max(0, availableCents - assignedTotal)
         if final > room {
           final = room
@@ -452,19 +482,31 @@ public enum TemplateCompiler {
       assignedTotal += final
       out.append(TemplateAssignment(
         categoryID: categoryID, previousPlanned: previous,
-        proposed: final, source: template, wasClamped: clamped))
+        proposed: final, source: templates.first, wasClamped: clamped))
     }
 
     for job in normal {
+      let total = job.templates.reduce(0) {
+        $0 + resolve($1, categoryID: job.categoryID)
+      }
       propose(
-        categoryID: job.categoryID, template: job.template,
-        amount: resolve(job.template, categoryID: job.categoryID))
+        categoryID: job.categoryID, templates: job.templates,
+        priority: job.priority, amount: total)
     }
 
     // Remainder pass: split the leftover in priority order.
     var leftover = max(0, availableCents - assignedTotal)
     for job in remainders {
-      guard case .remainder(_, let cap) = job.template.kind else { continue }
+      // Merged cap: summed when every line caps, else uncapped.
+      var cap: Int? = 0
+      for t in job.templates {
+        guard case .remainder(_, let c) = t.kind else { continue }
+        if let c {
+          cap = (cap ?? 0) + c
+        } else {
+          cap = nil
+        }
+      }
       let previous = currentPlanned[job.categoryID] ?? 0
       let shouldWrite: Bool = {
         switch mode {
@@ -483,7 +525,7 @@ public enum TemplateCompiler {
       assignedTotal += take
       out.append(TemplateAssignment(
         categoryID: job.categoryID, previousPlanned: previous,
-        proposed: take, source: job.template))
+        proposed: take, source: job.templates.first))
     }
 
     // Deterministic output order (by category id).

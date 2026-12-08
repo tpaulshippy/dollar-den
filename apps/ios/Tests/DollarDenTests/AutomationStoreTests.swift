@@ -95,4 +95,109 @@ final class AutomationStoreTests: XCTestCase {
       XCTAssertTrue(rail.contains(where: { $0.status == .upcoming }))
     }
   }
+
+  // MARK: - P1-6 sync convergence
+
+  func testRuleTombstoneResurrectAndStaleTie() async {
+    let (store, dir) = await makeStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let base = BudgetRule(
+      name: "r", stage: .standard, conditionsOp: .all,
+      conditions: [], actions: [RuleAction(kind: .setNotes, value: "x")],
+      updatedAt: Date())
+    await MainActor.run {
+      XCTAssertEqual(
+        try! store.applyRemoteBatch(
+          [("2026-12", .rule(base))], monthKey: "2026-12"),
+        1)
+      XCTAssertEqual(store.liveRules.count, 1)
+      // Newer tombstone deletes.
+      var buried = base
+      buried.tombstone = true
+      buried.updatedAt = base.updatedAt.addingTimeInterval(60)
+      XCTAssertEqual(
+        try! store.applyRemoteBatch(
+          [("2026-12", .rule(buried))], monthKey: "2026-12"),
+        1)
+      XCTAssertTrue(store.liveRules.isEmpty)
+      // Stale live version (older than the tombstone) cannot resurrect.
+      XCTAssertEqual(
+        try! store.applyRemoteBatch(
+          [("2026-12", .rule(base))], monthKey: "2026-12"),
+        0)
+      XCTAssertTrue(store.liveRules.isEmpty)
+      // Same-clock re-delivery is a tie → no-op.
+      XCTAssertEqual(
+        try! store.applyRemoteBatch(
+          [("2026-12", .rule(buried))], monthKey: "2026-12"),
+        0)
+      // Strictly newer edit resurrects.
+      var revived = buried
+      revived.tombstone = false
+      revived.updatedAt = buried.updatedAt.addingTimeInterval(60)
+      XCTAssertEqual(
+        try! store.applyRemoteBatch(
+          [("2026-12", .rule(revived))], monthKey: "2026-12"),
+        1)
+      XCTAssertEqual(store.liveRules.count, 1)
+    }
+  }
+
+  func testClosedMonthRejectsNewEnvelopes() async {
+    let (store, dir) = await makeStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    await MainActor.run {
+      store.setClosedFlag(true)
+      let rule = BudgetRule(
+        name: "r", stage: .standard, conditionsOp: .all,
+        conditions: [], actions: [RuleAction(kind: .setNotes, value: "x")])
+      let schedule = RecurSchedule(name: "s", amountCents: 100)
+      XCTAssertEqual(
+        try! store.applyRemoteBatch(
+          [("2026-12", .rule(rule)), ("2026-12", .recurSchedule(schedule))],
+          monthKey: "2026-12"),
+        0)
+      XCTAssertTrue(store.rules.isEmpty)
+      XCTAssertTrue(store.schedules.isEmpty)
+    }
+  }
+
+  // MARK: - P1-6 rollover carry-forward
+
+  private func makeMonthStore(dir: URL) async -> MonthStore {
+    let outbox = await MainActor.run { OutboxStore(directory: dir) }
+    let client = SyncClient(baseURL: URL(string: "http://localhost:5006")!)
+    let engine = await SyncEngine(client: client, outbox: outbox)
+    return await MonthStore(directory: dir, outbox: outbox, engine: engine)
+  }
+
+  func testRolloverCarriesRulesAndFastForwardsSchedules() async throws {
+    let dir = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(
+      at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let coordinator = await makeMonthStore(dir: dir)
+    let source = try await coordinator.open("2026-12")
+    await MainActor.run {
+      _ = source.addRule(BudgetRule(
+        name: "r", stage: .standard, conditionsOp: .all,
+        conditions: [], actions: [RuleAction(kind: .setNotes, value: "x")]))
+      // Stale pointer (November) must fast-forward on clone, not copy dead.
+      _ = source.addSchedule(RecurSchedule(
+        name: "Internet", frequency: .monthly, start: Date(),
+        amountCents: 7999, postsTransaction: true,
+        nextDate: Calendar(identifier: .gregorian).date(
+          from: DateComponents(year: 2026, month: 11, day: 15))!))
+    }
+    let draft = try await coordinator.createNextMonth(from: "2026-12")
+    await MainActor.run {
+      XCTAssertEqual(draft.liveRules.count, 1)
+      XCTAssertEqual(draft.liveSchedules.count, 1)
+      let cloned = draft.liveSchedules.first!
+      // First in-month occurrence (Dec 15), not the dead November pointer.
+      XCTAssertEqual(RecurSchedule.dayKey(cloned.nextDate), "2027-01-15")
+      XCTAssertEqual(cloned.id, source.liveSchedules.first?.id)
+    }
+  }
 }
