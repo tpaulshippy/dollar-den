@@ -368,9 +368,14 @@ public struct SettingsView: View {
   @State private var exportError: String?
 
   /// Stage both CSVs for the share sheet. Pure serializer output straight to
-  /// temp files — no network, no sync.
+  /// temp files — no network, no sync. Previously staged files are removed
+  /// first so repeated refreshes don't accumulate UUID-named temp files.
   @MainActor
   private func prepareExports() {
+    if let ledgerURL { try? FileManager.default.removeItem(at: ledgerURL) }
+    if let envelopesURL { try? FileManager.default.removeItem(at: envelopesURL) }
+    ledgerURL = nil
+    envelopesURL = nil
     do {
       var categoryNames: [UUID: String] = [:]
       for group in store.month.groups {

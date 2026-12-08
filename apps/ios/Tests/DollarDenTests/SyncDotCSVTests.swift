@@ -117,6 +117,22 @@ final class SyncDotCSVTests: XCTestCase {
     XCTAssertTrue(lines[2].contains("true,true"))
   }
 
+  // MARK: - Temp-file staging
+
+  func testWriteTempFileRoundTrips() throws {
+    let url = try CSVExport.writeTempFile(named: "ledger-2026-12.csv", content: "a,b\n")
+    defer { try? FileManager.default.removeItem(at: url) }
+    XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "a,b\n")
+    XCTAssertTrue(url.lastPathComponent.hasSuffix("-ledger-2026-12.csv"))
+  }
+
+  func testWriteTempFileSanitizesName() throws {
+    let url = try CSVExport.writeTempFile(named: "../evil/name?.csv", content: "x")
+    defer { try? FileManager.default.removeItem(at: url) }
+    XCTAssertFalse(url.lastPathComponent.contains("/"))
+    XCTAssertFalse(url.lastPathComponent.contains("?"))
+  }
+
   // MARK: - Mapped sync copy (no localizedDescription leaks)
 
   struct SneakyError: Error, LocalizedError {

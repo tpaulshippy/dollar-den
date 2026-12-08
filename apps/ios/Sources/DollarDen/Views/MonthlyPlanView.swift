@@ -93,19 +93,11 @@ public struct MonthlyPlanView: View {
       AccountListView(store: store)
         .tabItem { Label("Accounts", systemImage: "banknote") }
         .tag(DenTab.accounts)
-      MoreView(
-        store: store, outbox: outbox, session: session,
-        coordinator: coordinator, router: router
-      )
-      .tabItem {
-        // Settings (and its sync status) lives at the bottom of More on
-        // main's five-tab bar, so the sync dot rides the More icon.
-        Label(
-          title: { Text("More") },
-          icon: { MoreTabIcon(engine: sharedEngine, outbox: outbox) }
-        )
-      }
-      .tag(DenTab.more)
+      // Settings (and its sync status) lives at the bottom of More on
+      // main's five-tab bar, so the sync dot + badge ride the More tab.
+      MoreTabContent(
+        engine: sharedEngine, store: store, outbox: outbox, session: session,
+        coordinator: coordinator, router: router)
     }
     .onChange(of: router.monthKey) { _, _ in
       // Month jump from Insights trends / Today rollover drafts (plan 14):
@@ -2567,7 +2559,67 @@ public struct MoveMoneySheet: View {
   }
 }
 
-// MARK: - More-tab sync dot (lane B tab chrome)
+// MARK: - More-tab sync dot + badge (lane B tab chrome)
+
+/// More tab content: the tab chrome for More (which hosts the Settings
+/// content at its bottom on main's five-tab bar) with a live badge
+/// ("!" on attention, waiting count otherwise, hidden when clean) plus the
+/// severity dot on the icon. A dedicated observed child so the chrome
+/// re-renders on engine publishes without the parent owning the engine.
+/// Nil engine (previews) renders the plain tab with no badge.
+private struct MoreTabContent: View {
+  var engine: SyncEngine?
+  @ObservedObject var store: BudgetStore
+  @ObservedObject var outbox: OutboxStore
+  @ObservedObject var session: SessionManager
+  var coordinator: MonthStore?
+  @ObservedObject var router: DenRouter
+
+  var body: some View {
+    Group {
+      if let engine {
+        ObservedMoreTab(
+          engine: engine, store: store, outbox: outbox, session: session,
+          coordinator: coordinator, router: router)
+      } else {
+        MoreView(
+          store: store, outbox: outbox, session: session,
+          coordinator: coordinator, router: router
+        )
+        .tabItem { Label("More", systemImage: "ellipsis.circle") }
+        .tag(DenTab.more)
+      }
+    }
+  }
+}
+
+private struct ObservedMoreTab: View {
+  @ObservedObject var engine: SyncEngine
+  @ObservedObject var store: BudgetStore
+  @ObservedObject var outbox: OutboxStore
+  @ObservedObject var session: SessionManager
+  var coordinator: MonthStore?
+  @ObservedObject var router: DenRouter
+
+  var body: some View {
+    MoreView(
+      store: store, outbox: outbox, session: session,
+      coordinator: coordinator, router: router
+    )
+    .tabItem {
+      Label(
+        title: { Text("More") },
+        icon: { MoreTabIcon(engine: engine, outbox: outbox) }
+      )
+    }
+    .tag(DenTab.more)
+    .badge(
+      SyncEngine.settingsBadge(
+        needsEnrollment: engine.needsEnrollment,
+        hasError: engine.lastSyncErrorMessage != nil,
+        pendingCount: outbox.pending.count))
+  }
+}
 
 /// Sync-dot for the More tab icon (More hosts the Settings content at its
 /// bottom on main's five-tab bar): a red/amber dot driven by the live
