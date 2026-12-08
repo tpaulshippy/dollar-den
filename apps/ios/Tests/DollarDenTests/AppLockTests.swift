@@ -174,6 +174,27 @@ final class AppLockTests: XCTestCase {
     XCTAssertFalse(store.isLocked, "refresh alone never locks")
   }
 
+  func testReconcileLocksWhenEnabledColdStart() {
+    // A fresh process with a persisted opt-in must gate immediately:
+    // nothing has proven presence yet.
+    AppLock.setEnabled(true)
+    let cold = AppLock.Store(authenticator: FakeAuthenticator())
+    XCTAssertFalse(cold.isLocked, "init alone never locks (no proof either way)")
+    cold.reconcile()
+    XCTAssertTrue(cold.isLocked, "launch reconcile shuts the gate")
+  }
+
+  func testReconcileUnlocksWhenDisabled() {
+    AppLock.setEnabled(true)
+    let store = AppLock.Store(authenticator: FakeAuthenticator())
+    store.reconcile()
+    XCTAssertTrue(store.isLocked)
+    AppLock.setEnabled(false)
+    store.reconcile()
+    XCTAssertFalse(store.isEnabled)
+    XCTAssertFalse(store.isLocked)
+  }
+
   // MARK: - No-biometrics grace + labels
 
   func testNoBiometricsWithPasscodeStillLocks() async {

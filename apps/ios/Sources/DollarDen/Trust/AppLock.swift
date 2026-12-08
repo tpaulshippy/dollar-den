@@ -196,9 +196,13 @@ public enum AppLock {
     }
 
     /// Sync in-memory state with persisted defaults (launch / foreground).
-    /// A disabled lock never reports locked, whatever the flag held.
+    /// A disabled lock never reports locked, whatever the flag held. An
+    /// enabled lock always reports locked here: a fresh process has no
+    /// proof of presence yet, so the gate starts shut (cold-start lock)
+    /// and only a successful `unlock` opens it.
     public func reconcile() {
       refresh()
+      if isEnabled { isLocked = true }
     }
   }
 }
