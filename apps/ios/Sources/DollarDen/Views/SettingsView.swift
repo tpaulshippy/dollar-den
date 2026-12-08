@@ -21,6 +21,12 @@ public struct SettingsView: View {
   @ObservedObject var outbox: OutboxStore
   @ObservedObject var session: SessionManager
   @Environment(\.syncEngine) private var sharedEngine
+  // Lane E live badges: these follow the system — the rows below read
+  // them live (Squirrel-style) so XXXL / dark / reduce-motion users see
+  // the app acknowledge their settings.
+  @Environment(\.sizeCategory) private var sizeCategory
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var syncMessage: String?
   @State private var syncFailed = false
   @State private var syncing = false
@@ -142,6 +148,28 @@ public struct SettingsView: View {
         Section("About") {
           LabeledContent("Budget month", value: monthTitle(store.month.monthKey))
         }
+        Section("Display & Motion") {
+          DisplayBadgeRow(
+            icon: "textformat.size", title: "Larger Text",
+            active: sizeCategory.isAccessibilityCategory,
+            activeText: "On",
+            hint: "Extra-large type is on — sheets expand full-card so nothing clips."
+          )
+          DisplayBadgeRow(
+            icon: "moon.fill", title: "Dark Interface",
+            active: colorScheme == .dark,
+            activeText: "On",
+            hint: "True-black theme is active — pure-black base with elevated cards."
+          )
+          DisplayBadgeRow(
+            icon: "figure.stand", title: "Reduced Motion",
+            active: reduceMotion,
+            activeText: "On",
+            hint: "Animations are off — jumps replace scrolls and transitions.")
+          Text("These follow your system settings — change them in iOS Settings → Accessibility → Display.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
         // Minimal account list affordance (plan 04 §4.3; the full Accounts
         // tab ships in plan 13's lane): balances, closed section, add flow,
         // close/reopen/delete — plus the picker in the transaction sheet.
@@ -224,6 +252,40 @@ public struct SettingsView: View {
   }
 }
 
+// MARK: - Display & Motion live badges (lane E trust-a11y)
+//
+// Squirrel-style system mirrors: each row reads a live environment value
+// (Dynamic Type, color scheme, Reduce Motion) so the app visibly honors
+// the user's accessibility settings. Read-only — the toggles live in
+// iOS Settings.
+private struct DisplayBadgeRow: View {
+  var icon: String
+  var title: String
+  var active: Bool
+  var activeText: String
+  var hint: String
+
+  var body: some View {
+    HStack {
+      Label(title, systemImage: icon)
+        .foregroundStyle(.primary)
+      Spacer()
+      Text(active ? activeText : "Off")
+        .font(.caption.bold())
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(
+          RoundedRectangle(cornerRadius: 8)
+            .fill(Color.denCardSubtle)
+        )
+        .foregroundStyle(active ? .green : .secondary)
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("\(title), \(active ? activeText : "off")")
+    .accessibilityHint(active ? hint : "Turn it on in iOS Settings to see the difference here.")
+  }
+}
+
 // MARK: - Manual accounts (plan 04, minimal list affordance)
 
 /// Manual badge + balance row. Closed accounts render under their own
@@ -281,7 +343,7 @@ struct AccountsSection: View {
             .padding(.vertical, 2)
             .background(
               RoundedRectangle(cornerRadius: 6)
-                .fill(Color.secondary.opacity(0.2)))
+                .fill(Color.denCardSubtle))
             .foregroundStyle(.secondary)
         }
         Text(accountSubtitle(account))
@@ -361,6 +423,7 @@ private struct AddAccountSheet: View {
         }
       }
       .navigationTitle("Add account")
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }
@@ -464,6 +527,7 @@ private struct AccountDetailSheet: View {
         }
       }
       .navigationTitle(account?.nickname ?? "Account")
+      .denFullCard()
       .sheet(isPresented: $showingAssign) {
         AssignFundsSheet(store: store, accountID: accountID)
       }

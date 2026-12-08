@@ -76,6 +76,7 @@ public struct TransactionDetailView: View {
       NavigationStack {
         TransactionDetailView(store: store, transactionID: id, onEdit: onEdit)
       }
+      .denFullCard()
     }
   }
 

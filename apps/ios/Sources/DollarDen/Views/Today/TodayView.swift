@@ -113,7 +113,7 @@ public struct TodayView: View {
           let width = proxy.size.width
           ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 4)
-              .fill(Color.secondary.opacity(0.2))
+              .fill(Color.denCardSubtle)
               .frame(height: 8)
             RoundedRectangle(cornerRadius: 4)
               .fill(Color.blue.opacity(0.7))
@@ -140,7 +140,7 @@ public struct TodayView: View {
       .padding()
       .background(
         RoundedRectangle(cornerRadius: 12)
-          .fill(Color.secondary.opacity(0.12))
+          .fill(Color.denCard)
       )
     }
     .buttonStyle(.plain)
@@ -196,7 +196,7 @@ public struct TodayView: View {
       .padding()
       .background(
         RoundedRectangle(cornerRadius: 12)
-          .fill(Color.secondary.opacity(0.12))
+          .fill(Color.denCard)
       )
     }
   }
@@ -327,7 +327,7 @@ public struct TodayView: View {
       .padding()
       .background(
         RoundedRectangle(cornerRadius: 12)
-          .fill(Color.secondary.opacity(0.12))
+          .fill(Color.denCard)
       )
     }
   }
@@ -354,7 +354,7 @@ public struct TodayView: View {
     .padding(.horizontal)
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 }

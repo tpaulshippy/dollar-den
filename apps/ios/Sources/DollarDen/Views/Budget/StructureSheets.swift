@@ -78,6 +78,7 @@ public struct AddGroupSheet: View {
         }
       }
       .navigationTitle("Add group")
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }
@@ -153,6 +154,7 @@ public struct AddCategorySheet: View {
         }
       }
       .navigationTitle("Add category")
+      .denFullCard()
       .onAppear {
         if groupID == nil {
           let fallback = targetGroups.first(where: { $0.id == initialGroupID })
@@ -230,6 +232,7 @@ public struct RenameSheet: View {
         }
       }
       .navigationTitle(title)
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }
@@ -325,6 +328,7 @@ public struct BudgetItemDetailSheet: View {
         }
       }
       .navigationTitle(category?.name ?? "Budget item")
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Done") { dismiss() }

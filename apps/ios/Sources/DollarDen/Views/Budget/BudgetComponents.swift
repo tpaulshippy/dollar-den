@@ -104,7 +104,7 @@ public struct LeftToAssignHero: View {
     .padding(.vertical, 20)
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -167,7 +167,7 @@ public struct LensToggle: View {
     .padding(2)
     .background(
       RoundedRectangle(cornerRadius: 10)
-        .fill(Color.secondary.opacity(0.15))
+        .fill(Color.denCardSubtle)
     )
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Budget lens")
@@ -205,7 +205,7 @@ public struct BudgetProgressBar: View {
       let clamped = min(max(progress, 0), 1)
       ZStack(alignment: .leading) {
         RoundedRectangle(cornerRadius: 3)
-          .fill(Color.secondary.opacity(0.2))
+          .fill(Color.denCardSubtle)
           .frame(height: 6)
         RoundedRectangle(cornerRadius: 3)
           .fill(tint)

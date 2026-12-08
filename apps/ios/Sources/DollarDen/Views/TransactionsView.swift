@@ -303,6 +303,7 @@ public struct TransactionsView: View {
               }
             })
         }
+        .denFullCard()
       }
       .onChange(of: pendingOnly) { _, _ in
         // Scope toggles leave select mode (mirror the search reset): the

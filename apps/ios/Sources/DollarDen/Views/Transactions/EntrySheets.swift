@@ -301,6 +301,7 @@ public struct TransactionEntrySheet: View {
         }
       }
       .navigationTitle(isEdit ? "Edit transaction" : (type == .transfer ? "Transfer" : "Add transaction"))
+      .denFullCard()
       .onAppear(perform: seed)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {

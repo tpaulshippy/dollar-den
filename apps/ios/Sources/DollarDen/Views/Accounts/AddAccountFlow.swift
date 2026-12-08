@@ -57,6 +57,7 @@ public struct AddAccountFlow: View {
         }
       }
       .navigationTitle(step == 0 ? "Add account" : "Account details")
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }

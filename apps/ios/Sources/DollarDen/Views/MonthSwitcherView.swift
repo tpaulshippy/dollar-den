@@ -195,6 +195,7 @@ public struct RolloverPreviewCard: View {
     VStack(alignment: .leading, spacing: 8) {
       Text("Rollover preview")
         .font(.headline)
+        .accessibilityAddTraits(.isHeader)
       if preview.carried.isEmpty {
         Text("No carryover — every category starts fresh.")
           .font(.subheadline)
@@ -208,6 +209,9 @@ public struct RolloverPreviewCard: View {
               .monospacedDigit()
           }
           .font(.subheadline)
+          .accessibilityElement(children: .combine)
+          .accessibilityLabel(
+            "\(row.name), carryover \(Money.string(cents: row.amount))")
         }
       }
       Divider()
@@ -218,6 +222,9 @@ public struct RolloverPreviewCard: View {
           .monospacedDigit()
       }
       .font(.subheadline)
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(
+        "Held income moving in, \(Money.string(cents: preview.heldIncomeTotal))")
       HStack {
         Text("New planned income")
         Spacer()
@@ -225,6 +232,9 @@ public struct RolloverPreviewCard: View {
           .monospacedDigit()
       }
       .font(.subheadline.bold())
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(
+        "New planned income, \(Money.string(cents: preview.newPlannedIncome))")
       Button {
         onConfirm()
       } label: {
@@ -232,9 +242,10 @@ public struct RolloverPreviewCard: View {
           .frame(maxWidth: .infinity)
       }
       .buttonStyle(.borderedProminent)
+      .accessibilityHint("Confirm the rollover draft and open the new month")
     }
     .padding()
-    .background(.quaternary.opacity(0.4))
+    .background(Color.denCard)
     .clipShape(RoundedRectangle(cornerRadius: 12))
     .padding(.horizontal)
   }
