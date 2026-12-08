@@ -1,0 +1,104 @@
+name: dollarden-api
+
+on:
+  pull_request:
+    paths:
+      - 'api/**'
+      - '.github/workflows/api.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'api/**'
+      - '.github/workflows/api.yml'
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: test (worker unit + deploy dry-run)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          # NOTE: no `cache: npm` -- api/ has no lockfile and zero
+          # dependencies, so there is nothing to cache.
+      - name: Run worker unit tests (zero deps)
+        run: npm test --prefix api
+      - name: Deploy gate (bundle check, no upload)
+        # Pinned Wrangler: npx resolves floating tags, so pin the exact major
+        # tested version (same pin in every step below) rather than executing
+        # whatever is newest with Cloudflare credentials.
+        run: npx -y wrangler@4.171.0 deploy --dry-run
+        working-directory: api
+
+  deploy:
+    name: deploy (D1 + worker to production)
+    # Production deploys only from master, and only after the unit tests and
+    # the deploy dry-run gate pass on the same workflow run.
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
+    needs: test
+    runs-on: ubuntu-latest
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          # NOTE: no `cache: npm` -- api/ has no lockfile and zero
+          # dependencies, so there is nothing to cache.
+      - name: Resolve or create D1 database by name and inject database_id
+        working-directory: api
+        run: |
+          set -euo pipefail
+          DB_NAME="dollarden"
+          LIST_JSON="$(npx -y wrangler@4.171.0 d1 list --json)"
+          DB_ID="$(echo "$LIST_JSON" | DB_NAME="$DB_NAME" node -e "
+            let s = '';
+            process.stdin.on('data', (d) => (s += d)).on('end', () => {
+              try {
+                const a = JSON.parse(s);
+                const arr = Array.isArray(a) ? a : a.result || [];
+                const db = arr.find((d) => d.name === process.env.DB_NAME);
+                process.stdout.write(db ? db.uuid || db.id || '' : '');
+              } catch (e) { /* not found */ }
+            });
+          ")"
+          if [ -z "$DB_ID" ]; then
+            echo "D1 database '$DB_NAME' not found -- creating on first run..."
+            # NOTE: `wrangler d1 create` has no --json flag (list does).
+            # Parse the database UUID out of the human-readable output.
+            CREATE_OUT="$(npx -y wrangler@4.171.0 d1 create "$DB_NAME" 2>&1)" || { echo "$CREATE_OUT"; exit 1; }
+            echo "$CREATE_OUT"
+            DB_ID="$(echo "$CREATE_OUT" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -n 1)"
+          fi
+          if [ -z "$DB_ID" ]; then
+            echo "::error::Could not resolve a D1 database id for '$DB_NAME'."
+            exit 1
+          fi
+          sed -i "s/^database_id = \".*\"/database_id = \"$DB_ID\"/" wrangler.toml
+          grep -q "$DB_ID" wrangler.toml
+          echo "D1 '$DB_NAME' -> $DB_ID injected into api/wrangler.toml"
+      # No R2 step: the v2 worker stores everything in D1 (no blobs).
+      - name: Apply D1 migrations to remote
+        # Every file under migrations/ is replayed on each deploy, so each
+        # file MUST be idempotent (CREATE ... IF NOT EXISTS, no ALTER, no
+        # seeds) -- never plain INSERTs.
+        working-directory: api
+        run: |
+          set -euo pipefail
+          for f in migrations/*.sql; do
+            echo "Applying $f to remote D1 dollarden..."
+            npx -y wrangler@4.171.0 d1 execute dollarden --remote --file "$f"
+          done
+      # No secrets step: the v2 worker has no secrets (no JWT_SECRET, no
+      # session TTL -- device auth is Ed25519 signatures verified against
+      # D1-registered public keys).
+      - name: Deploy worker to production
+        working-directory: api
+        run: npx -y wrangler@4.171.0 deploy

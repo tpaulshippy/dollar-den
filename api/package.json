@@ -1,0 +1,14 @@
+{
+  "name": "dollar-den",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dollar Den v2: blind E2E sync worker with household-bound device enrollment (no Actual compat).",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "deploy": "npx -y wrangler@4.171.0 deploy",
+    "deploy:dry-run": "npx -y wrangler@4.171.0 deploy --dry-run",
+    "dev": "npx -y wrangler@4.171.0 dev"
+  },
+  "devDependencies": {}
+}

@@ -1,0 +1,21 @@
+# Dollar Den v2 sync worker (blind E2E sync, no Actual compat)
+name = "dollar-den"
+main = "src/worker.js"
+compatibility_date = "2025-10-01"
+
+# Custom domain: serve the API under dollarden.app/api/*, leaving the apex
+# (dollarden.app) free for a future marketing site. Cloudflare routes by
+# most-specific match, so /api/* hits this worker while the apex can point
+# at Pages or anything else. workers.dev stays enabled for dev. Do NOT add
+# an apex or /* route here.
+routes = [{ pattern = "dollarden.app/api/*", zone_name = "dollarden.app" }]
+
+# No [vars], no [triggers], no R2 bindings: the v2 worker needs nothing but
+# its D1 database. There are no secrets (no JWT, no session TTL -- device
+# auth is Ed25519 signatures verified against D1-registered public keys).
+
+[[d1_databases]]
+binding = "DB"
+database_name = "dollarden"
+# Fill in after `wrangler d1 create dollarden` (see README.md).
+database_id = "00000000-0000-0000-0000-000000000000"

@@ -1,0 +1,23 @@
+# Swift / Xcode
+apps/ios/.build/
+apps/ios/DollarDen.xcodeproj/xcuserdata/
+apps/ios/DollarDen.xcworkspace/xcuserdata/
+*.xcuserstate
+
+# Slim / scratch checkouts
+.slim/
+
+# Wrangler
+.wrangler/
+.wrangler
+wrangler-dist/
+
+# Node
+node_modules/
+
+# macOS / editors
+.DS_Store
+*.swp
+*~
+.vscode/
+.idea/
