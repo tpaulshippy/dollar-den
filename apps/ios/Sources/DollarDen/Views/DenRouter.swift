@@ -10,7 +10,7 @@ import SwiftUI
 
 /// Top-level tabs.
 public enum DenTab: Hashable {
-  case today, budget, track, accounts, insights, settings
+  case today, budget, track, accounts, debts, insights, settings
 }
 
 public final class DenRouter: ObservableObject {

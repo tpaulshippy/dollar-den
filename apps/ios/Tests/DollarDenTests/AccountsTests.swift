@@ -141,6 +141,32 @@ final class AccountsTests: XCTestCase {
     XCTAssertEqual(still.nickname, "Primary Checking")
   }
 
+  /// Credit-card taxonomy (plan 04 review P1-2): cards normalize like
+  /// banking for the issuer but never carry a subtype; institution edits
+  /// apply, subtype edits no-op.
+  func testCreditCardTaxonomyAndInstitutionEdits() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (store, _) = try await seedStore(dir: dir)
+
+    let cardOpt = await store.addAccount(
+      kind: .creditCard, subtype: .checking, institutionName: "Chase",
+      nickname: "Sapphire", startingBalance: -50_000)
+    let cardID = try XCTUnwrap(cardOpt)
+    let cardRowOpt = await store.account(id: cardID)
+    let card = try XCTUnwrap(cardRowOpt)
+    XCTAssertEqual(card.kind, .creditCard)
+    XCTAssertNil(card.subtype)
+    XCTAssertEqual(card.institutionName, "Chase")
+
+    await store.setInstitutionName(id: cardID, institutionName: "Amex")
+    let renamedOpt = await store.account(id: cardID)
+    XCTAssertEqual(try XCTUnwrap(renamedOpt).institutionName, "Amex")
+    await store.setBankingSubtype(id: cardID, subtype: .savings)
+    let subtypedOpt = await store.account(id: cardID)
+    XCTAssertNil(try XCTUnwrap(subtypedOpt).subtype)
+  }
+
   // MARK: - Opening entry + derived balance
 
   func testOpeningEntryAndDerivedBalance() async throws {
@@ -851,6 +877,18 @@ final class AccountsTests: XCTestCase {
     let bank = try decoder.decode(Account.self, from: bankJSON)
     XCTAssertEqual(bank.subtype, .other)
     XCTAssertEqual(bank.institutionName, "Bank")
+    // Credit card with a subtype: decode coerces the subtype away but keeps
+    // the issuer (plan 04 review P1-2: kind — not offBudget — marks cards).
+    let cardJSON = """
+      {"id":"\(UUID().uuidString)","kind":"creditCard","subtype":"checking",\
+      "institutionName":"Chase","nickname":"Sapphire","startingBalance":0,\
+      "offBudget":false,"closedAt":null,"tombstone":false,\
+      "updatedAt":799632000}
+      """.data(using: .utf8)!
+    let card = try decoder.decode(Account.self, from: cardJSON)
+    XCTAssertEqual(card.kind, .creditCard)
+    XCTAssertNil(card.subtype)
+    XCTAssertEqual(card.institutionName, "Chase")
     // Round-trip: encode → decode preserves a valid row.
     let row = Account(kind: .banking, subtype: .checking, nickname: "C")
     let roundTripped = try decoder.decode(Account.self, from: JSONEncoder().encode(row))

@@ -3,10 +3,10 @@ import SwiftUI
 
 // MARK: - Guided add-account flow (plan 13 §2)
 //
-// Kind picker (Banking | Cash with a forgiving scope note) → details
-// (banking subtype radio, institution, nickname with examples, starting
-// balance with an explicit $0 default). Disabled-Next/Add until valid with
-// inline guidance. Cash hides the institution field.
+// Kind picker (Banking | Cash | Credit card with a forgiving scope note) →
+// details (banking subtype radio, institution, nickname with examples,
+// starting balance with an explicit $0 default). Disabled-Next/Add until
+// valid with inline guidance. Cash hides the institution field.
 
 /// Two-step flow: kind first, then details. One sheet, step state local.
 public struct AddAccountFlow: View {
@@ -73,8 +73,8 @@ public struct AddAccountFlow: View {
               let id = store.addAccount(
                 kind: kind,
                 subtype: kind == .banking ? subtype : nil,
-                institutionName: kind == .banking
-                  ? institution.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+                institutionName: kind == .cash
+                  ? "" : institution.trimmingCharacters(in: .whitespacesAndNewlines),
                 nickname: trimmedNickname,
                 startingBalance: balanceCents ?? 0)
               if id != nil { dismiss() }
@@ -92,6 +92,7 @@ public struct AddAccountFlow: View {
         Picker("Kind", selection: $kind) {
           Text("Banking").tag(AccountKind.banking)
           Text("Cash").tag(AccountKind.cash)
+          Text("Credit card").tag(AccountKind.creditCard)
         }
         .pickerStyle(.segmented)
         .accessibilityLabel("Account kind")
@@ -100,7 +101,9 @@ public struct AddAccountFlow: View {
         Text(
           kind == .banking
             ? "Checking, savings, money market — any bank account you track by hand."
-            : "Physical cash — an envelope, a wallet, a safe. No bank involved, no institution name needed."
+            : kind == .creditCard
+              ? "A card you pay off — swipes are debt, not cash outflows, and payments count toward your Age of Money."
+              : "Physical cash — an envelope, a wallet, a safe. No bank involved, no institution name needed."
         )
         .font(.footnote)
         .foregroundStyle(.secondary)
@@ -133,9 +136,13 @@ public struct AddAccountFlow: View {
             .accessibilityLabel("\(subtypeLabel(option))\(subtype == option ? ", selected" : "")")
           }
         }
-        Section("Bank") {
-          TextField("Institution (e.g. First Bank)", text: $institution)
-            .accessibilityLabel("Institution")
+      }
+      if kind != .cash {
+        Section(kind == .creditCard ? "Issuer" : "Bank") {
+          TextField(
+            kind == .creditCard ? "Issuer (e.g. Chase)" : "Institution (e.g. First Bank)",
+            text: $institution)
+            .accessibilityLabel(kind == .creditCard ? "Issuer" : "Institution")
         }
       }
       Section("Nickname") {

@@ -258,6 +258,11 @@ public struct DollarDenApp: App {
       identityError = nil
       householdID = id
       rebuild(accountID: id.isEmpty ? nil : id, monthKey: MonthKey.current)
+      #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("dd-screenshot-seed") {
+          Self.seedScreenshotMonth(store: store)
+        }
+      #endif
       // Launch claim: the scene is usually already `.active` by the time
       // boot finishes, so the `scenePhase` observer below would never fire
       // for intents queued while the app was terminated (the primary Siri
@@ -272,6 +277,68 @@ public struct DollarDenApp: App {
       ready = false
     }
   }
+
+  /// Screenshot fixture (plan 04 §2): DEBUG ONLY — never runs in normal
+  /// launches or release builds. Seeds a paycheck with a held-forward row,
+  /// two weeks of spend, and two loans into the visible month store via the
+  /// public store APIs (which enqueue outbox rows — accepted for a throwaway
+  /// Simulator month, and the reason this stays out of release).
+  #if DEBUG
+  @MainActor static func seedScreenshotMonth(store: BudgetStore) {
+    // Idempotent harness seed: re-launches must not duplicate groups,
+    // expectations, transactions, or loans. The flag is month-scoped so a
+    // new month still seeds fresh.
+    let seedFlag = "dd-screenshot-seeded-\(store.month.monthKey)"
+    guard !UserDefaults.standard.bool(forKey: seedFlag) else { return }
+    UserDefaults.standard.set(true, forKey: seedFlag)
+    // Saved reports are harness state, not user data in a throwaway sim —
+    // clear them so re-runs start from the same dashboard.
+    UserDefaults.standard.removeObject(forKey: "dollar-den.saved-reports")
+    for key in UserDefaults.standard.dictionaryRepresentation().keys
+    where key.hasPrefix("debt.") {
+      UserDefaults.standard.removeObject(forKey: key)
+    }
+    func day(_ d: Int) -> Date {
+      let parts = MonthKey.current.split(separator: "-").compactMap { Int($0) }
+      var comps = DateComponents()
+      comps.year = parts.count == 2 ? parts[0] : 2026
+      comps.month = parts.count == 2 ? parts[1] : 12
+      comps.day = d
+      comps.hour = 12
+      return Calendar.current.date(from: comps) ?? Date()
+    }
+    let incomeGroup = store.addGroup(name: "Income") ?? UUID()
+    let payID = store.addCategory(groupID: incomeGroup, name: "Paycheck") ?? UUID()
+    let bonusID = store.addCategory(groupID: incomeGroup, name: "Bonus") ?? UUID()
+    let everyday = store.addGroup(name: "Everyday") ?? UUID()
+    let grocID = store.addCategory(
+      groupID: everyday, name: "Groceries", planned: 60_000) ?? UUID()
+    _ = store.addCategory(groupID: everyday, name: "Fun", planned: 40_000)
+    _ = store.addIncomeExpectation(
+      name: "Paycheck", incomeCategoryID: payID, expectedAmount: 300_000)
+    if let heldID = store.addIncomeExpectation(
+      name: "Bonus", incomeCategoryID: bonusID, expectedAmount: 50_000)
+    {
+      store.setHeldForNextMonth(id: heldID, held: true)
+    }
+    store.addTransaction(
+      BudgetTransaction(
+        date: day(1), payee: "Employer", categoryID: payID,
+        amountCents: 300_000, cleared: true))
+    for (d, cents) in [(2, 12_000), (4, 8_500), (6, 15_000), (8, 6_000), (10, 22_000), (12, 9_500)] {
+      store.addTransaction(
+        BudgetTransaction(
+          date: day(d), payee: "Store", categoryID: grocID,
+          amountCents: cents, cleared: true))
+    }
+    _ = store.addLoan(
+      name: "Chase Sapphire", balance: 820_000, apr: 24.99,
+      minPayment: 20_000, dueDay: 15)
+    _ = store.addLoan(
+      name: "Store card", balance: 200_000, apr: 12.0,
+      minPayment: 5_000, dueDay: 3)
+  }
+  #endif
 
   public var body: some Scene {
     WindowGroup {
@@ -299,7 +366,11 @@ public struct DollarDenApp: App {
             coordinator: coordinator,
             onSelectMonth: { key in
               Task { @MainActor in await selectMonth(key) }
-            }
+            },
+            // Screenshot harness (plan 04 §2): the seed launch opens
+            // straight on Debts; `dd-scroll=` pre-scrolls to one card.
+            initialTab: ProcessInfo.processInfo.arguments.contains(
+              "dd-screenshot-seed") ? .debts : .today
           )
         }
       }

@@ -327,6 +327,43 @@ final class MonthHistoryTests: XCTestCase {
     XCTAssertEqual(draftFood.spent, 0)
   }
 
+  func testRolloverLoansAreIndependentSnapshots() async throws {
+    // P0-2 pin: rollover clones debts forward (same ids, new month scope),
+    // but each month stays an independent snapshot — a Dec delete or Jan
+    // balance edit never crosses the month boundary.
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (coordinator, _, _) = try await seedIncomeMonth(dir: dir)
+    let loanID = try await coordinator.edit("2026-12") { store in
+      try XCTUnwrap(
+        store.addLoan(name: "Card", balance: 100_000, apr: 12, minPayment: 5_000))
+    }
+    _ = try await coordinator.createNextMonth(from: "2026-12")
+    // Jan opens with the same debt (same id, new scope).
+    let janLoans = try await coordinator.edit("2027-01") { $0.liveLoans }
+    XCTAssertEqual(janLoans.map(\.id), [loanID])
+    XCTAssertEqual(janLoans.first?.monthKey, "2027-01")
+    XCTAssertEqual(janLoans.first?.balance, 100_000)
+    // Deleting in Dec leaves Jan's copy live.
+    try await coordinator.edit("2026-12") { $0.deleteLoan(id: loanID) }
+    let decLoans = try await coordinator.edit("2026-12") { $0.liveLoans }
+    XCTAssertTrue(decLoans.isEmpty)
+    let janAfterDelete = try await coordinator.edit("2027-01") { $0.liveLoans }
+    XCTAssertEqual(janAfterDelete.map(\.id), [loanID])
+    // A Jan balance edit does not leak back into Dec (whose row stays
+    // tombstoned).
+    try await coordinator.edit("2027-01") { store in
+      var row = try XCTUnwrap(store.liveLoans.first)
+      row.balance = 90_000
+      store.updateLoan(row)
+    }
+    let janEdited = try await coordinator.edit("2027-01") { $0.liveLoans }
+    XCTAssertEqual(janEdited.first?.balance, 90_000)
+    let decTombstoned = try await coordinator.edit("2026-12") { $0.loans }
+    XCTAssertEqual(decTombstoned.count, 1)
+    XCTAssertTrue(decTombstoned.first?.tombstone == true)
+  }
+
   func testCreateNextMonthMalformedSourceThrows() async throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
