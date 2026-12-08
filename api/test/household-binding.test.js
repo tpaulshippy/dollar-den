@@ -97,7 +97,7 @@ async function enroll(env, device, extra = {}) {
     ...rest,
   };
   return handleRequest(
-    new Request(url('/v2/devices'), {
+    new Request(url('/devices'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -107,12 +107,12 @@ async function enroll(env, device, extra = {}) {
 }
 
 async function mintInvite(env, device, hash) {
-  const res = await signedRequest(env, 'POST', `/v2/sync/${hash}/invites`, device);
+  const res = await signedRequest(env, 'POST', `/sync/${hash}/invites`, device);
   return { status: res.status, body: await res.json() };
 }
 
 async function putEnvelopes(env, device, hash, envelopes) {
-  return signedRequest(env, 'PUT', `/v2/sync/${hash}`, device, JSON.stringify(envelopes));
+  return signedRequest(env, 'PUT', `/sync/${hash}`, device, JSON.stringify(envelopes));
 }
 
 beforeEach(() => {
@@ -249,12 +249,12 @@ describe('v2 household-bound enrollment + invites', () => {
 
     // The one-call wipe is gone entirely (410 for every caller, bound or
     // not): cross-household or otherwise, DELETE never wipes.
-    const crossDel = await signedRequest(env, 'DELETE', `/v2/sync/${HASH_B}`, deviceA);
+    const crossDel = await signedRequest(env, 'DELETE', `/sync/${HASH_B}`, deviceA);
     assert.equal(crossDel.status, 410);
     assert.equal((await crossDel.json()).reason, 'gone-tombstone-via-put');
 
     // B's envelope survived both attempts byte-for-byte.
-    const get = await handleRequest(new Request(url(`/v2/sync/${HASH_B}`)), env);
+    const get = await handleRequest(new Request(url(`/sync/${HASH_B}`)), env);
     const envelopes = (await get.json()).data.envelopes;
     assert.equal(envelopes.length, 1);
     assert.equal(envelopes[0].ciphertext, live.ciphertext);
@@ -341,7 +341,7 @@ describe('v2 household-bound enrollment + invites', () => {
 
     // Self-revoke, then try to come back with a fresh invite.
     assert.equal(
-      (await signedRequest(env, 'POST', `/v2/devices/${doomed.deviceId}/revoke`, doomed))
+      (await signedRequest(env, 'POST', `/devices/${doomed.deviceId}/revoke`, doomed))
         .status,
       200,
     );
@@ -372,7 +372,7 @@ describe('v2 household-bound enrollment + invites', () => {
 
     // Invite route: unsigned -> 401, cross-household signer -> 403.
     const unsigned = await handleRequest(
-      new Request(url(`/v2/sync/${HASH_A}/invites`), { method: 'POST' }),
+      new Request(url(`/sync/${HASH_A}/invites`), { method: 'POST' }),
       env,
     );
     assert.equal(unsigned.status, 401);
@@ -383,11 +383,11 @@ describe('v2 household-bound enrollment + invites', () => {
 
     // Wrong method and malformed hash on the invites route.
     assert.equal(
-      (await signedRequest(env, 'GET', `/v2/sync/${HASH_A}/invites`, device)).status,
+      (await signedRequest(env, 'GET', `/sync/${HASH_A}/invites`, device)).status,
       405,
     );
     assert.equal(
-      (await signedRequest(env, 'POST', '/v2/sync/not-a-hash/invites', device)).status,
+      (await signedRequest(env, 'POST', '/sync/not-a-hash/invites', device)).status,
       400,
     );
   });
@@ -397,7 +397,7 @@ describe('v2 household-bound enrollment + invites', () => {
     const first = makeDevice('first');
     assert.equal((await enroll(env, first)).status, 201);
     assert.equal(
-      (await signedRequest(env, 'POST', `/v2/devices/${first.deviceId}/revoke`, first))
+      (await signedRequest(env, 'POST', `/devices/${first.deviceId}/revoke`, first))
         .status,
       200,
     );
@@ -483,7 +483,7 @@ describe('v2 household-bound enrollment + invites', () => {
     const { body: codeA } = await mintInvite(env, hostA, HASH_A);
     assert.equal((await enroll(env, doomed, { inviteCode: codeA.data.code })).status, 201);
     assert.equal(
-      (await signedRequest(env, 'POST', `/v2/devices/${doomed.deviceId}/revoke`, doomed))
+      (await signedRequest(env, 'POST', `/devices/${doomed.deviceId}/revoke`, doomed))
         .status,
       200,
     );

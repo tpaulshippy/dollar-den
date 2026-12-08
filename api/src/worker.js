@@ -1,16 +1,16 @@
-// Dollar Den v2-only Worker: blind E2E sync + household-bound device enrollment.
+// Dollar Den Worker: blind E2E sync + household-bound device enrollment.
 //
 // Serves ONLY:
 //   GET  /health
 //   GET  /metrics
-//   POST /v2/devices
-//   POST /v2/devices/:id/revoke
-//   POST /v2/sync/:hash/invites
-//   GET  /v2/sync/:hash
-//   PUT  /v2/sync/:hash
-// DELETE /v2/sync/:hash is gone (410: tombstone via PUT instead).
+//   POST /devices
+//   POST /devices/:id/revoke
+//   POST /sync/:hash/invites
+//   GET  /sync/:hash
+//   PUT  /sync/:hash
+// DELETE /sync/:hash is gone (410: tombstone via PUT instead).
 //
-// No Actual compat: no /sync/*, /account/*, /email/*, no proto/sync/auth/email,
+// No Actual compat: no /account/*, /email/*, no proto/sync/auth/email,
 // no R2 bindings, no JWT/session secrets. Zero dependencies.
 
 import { authenticateDevice } from './deviceAuth.js';
@@ -53,7 +53,7 @@ function json(data, status = 200) {
 const ok = data => json({ status: 'ok', data });
 const err = (reason, status = 400, extra) =>
   json({ status: 'error', reason, ...extra }, status);
-// --- /v2/* (blind E2E sync + household-bound device enrollment) ---
+// --- /devices + /sync (blind E2E sync + household-bound device enrollment) ---
 //
 // The server is blind: envelopes are opaque (header JSON + nonce +
 // ciphertext). Reads are open (the 64-hex household hash is the capability);
@@ -62,9 +62,9 @@ const err = (reason, status = 400, extra) =>
 // device whose binding != the :hash path param (403). DELETE is gone (410).
 // Invites are
 // single-use server codes minted by a bound device
-// (POST /v2/sync/:hash/invites); the first device claims a household openly
+// (POST /sync/:hash/invites); the first device claims a household openly
 // and later joins/switches consume an invite. There are no other routes:
-// Actual-compat /sync/*, /account/* and /email/* were deleted.
+// Actual-compat /account/* and /email/* were deleted.
 
 // Declared-length pre-check for v2 write handlers: reject an oversized
 // Content-Length with 413 BEFORE authenticateDevice reads the body. An
@@ -305,9 +305,9 @@ export async function handleRequest(req, env) {
     return withCors(await handleMetrics());
   }
 
-  // Additive v2 routes (blind E2E sync + device enrollment). Param
+  // Blind E2E sync + device enrollment routes. Param
   // segments need prefix matching.
-  if (method === 'POST' && path === '/v2/devices') {
+  if (method === 'POST' && path === '/devices') {
     try {
       const res = await enrollDevice(req, env);
       if (res.status === 200 || res.status === 201) metrics.deviceEnrollments += 1;
@@ -317,7 +317,7 @@ export async function handleRequest(req, env) {
       return withCors(json({ status: 'error', reason: 'internal-error' }, 500));
     }
   }
-  const revokeMatch = /^\/v2\/devices\/([^/]+)\/revoke$/.exec(path);
+  const revokeMatch = /^\/devices\/([^/]+)\/revoke$/.exec(path);
   if (revokeMatch) {
     if (method !== 'POST') {
       return withCors(err('method-not-allowed', 405));
@@ -329,8 +329,8 @@ export async function handleRequest(req, env) {
       return withCors(json({ status: 'error', reason: 'internal-error' }, 500));
     }
   }
-  const syncMatch = /^\/v2\/sync\/([^/]+)$/.exec(path);
-  const inviteMatch = /^\/v2\/sync\/([^/]+)\/invites$/.exec(path);
+  const syncMatch = /^\/sync\/([^/]+)$/.exec(path);
+  const inviteMatch = /^\/sync\/([^/]+)\/invites$/.exec(path);
   if (inviteMatch) {
     // Invite minting is a sub-route of the sync bucket: validate the hash
     // shape before auth (same order as the bucket routes below).
@@ -381,7 +381,7 @@ export async function handleRequest(req, env) {
       return withCors(json({ status: 'error', reason: 'internal-error' }, 500));
     }
   }
-  const knownPaths = ['/health', '/metrics', '/v2/devices'];
+  const knownPaths = ['/health', '/metrics', '/devices'];
   const pathExists =
     knownPaths.includes(path) || syncMatch !== null || inviteMatch !== null || revokeMatch !== null;
   return withCors(

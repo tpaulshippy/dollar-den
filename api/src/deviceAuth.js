@@ -7,7 +7,7 @@
 //   x-device-sig std-b64 Ed25519 signature over deviceCanonicalString()
 //     METHOD\npath+query\nts\nhex(SHA256(body))
 // path+query is the routed path (one leading /api segment stripped, same as
-// the worker router) plus the query string, so /api/v2/... and /v2/...
+// the worker router) plus the query string, so /api/devices and /devices
 // forms verify identically.
 
 import { decodeB64Strict } from './e2e.js';

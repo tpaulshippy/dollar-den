@@ -117,7 +117,7 @@ function makeEnvelope(overrides = {}) {
 
 async function enroll(env, device, extra = {}) {
   return handleRequest(
-    new Request(url('/v2/devices'), {
+    new Request(url('/devices'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -139,15 +139,15 @@ beforeEach(() => {
 describe('v2 blind E2E sync + device enrollment', () => {
   it('hash guard rejects non-64-hex before auth', async () => {
     const env = makeEnv();
-    const get = await handleRequest(new Request(url('/v2/sync/' + HASH_BAD)), env);
+    const get = await handleRequest(new Request(url('/sync/' + HASH_BAD)), env);
     assert.equal(get.status, 400);
     const put = await handleRequest(
-      new Request(url('/v2/sync/' + HASH_BAD), { method: 'PUT', body: '[]' }),
+      new Request(url('/sync/' + HASH_BAD), { method: 'PUT', body: '[]' }),
       env,
     );
     assert.equal(put.status, 400);
     const del = await handleRequest(
-      new Request(url('/v2/sync/' + HASH_BAD), { method: 'DELETE' }),
+      new Request(url('/sync/' + HASH_BAD), { method: 'DELETE' }),
       env,
     );
     assert.equal(del.status, 400);
@@ -156,7 +156,7 @@ describe('v2 blind E2E sync + device enrollment', () => {
   it('since parsing rejects garbage', async () => {
     const env = makeEnv();
     const res = await handleRequest(
-      new Request(url(`/v2/sync/${HASH_A}?since=not-a-date`)),
+      new Request(url(`/sync/${HASH_A}?since=not-a-date`)),
       env,
     );
     assert.equal(res.status, 400);
@@ -178,7 +178,7 @@ describe('v2 blind E2E sync + device enrollment', () => {
     assert.equal(res.status, 409);
 
     // Self-revoke then re-enroll is rejected as revoked.
-    res = await signedRequest(env, 'POST', `/v2/devices/${device.deviceId}/revoke`, device);
+    res = await signedRequest(env, 'POST', `/devices/${device.deviceId}/revoke`, device);
     assert.equal(res.status, 200);
     res = await enroll(env, device);
     assert.equal(res.status, 410);
@@ -206,13 +206,13 @@ describe('v2 blind E2E sync + device enrollment', () => {
 
     // Unknown target 404s even with a valid signature.
     const unknown = await signedRequest(
-      env, 'POST', `/v2/devices/${crypto.randomUUID()}/revoke`, a,
+      env, 'POST', `/devices/${crypto.randomUUID()}/revoke`, a,
     );
     assert.equal(unknown.status, 404);
 
     // Signature from another key claimed as the target -> 401.
     const forgedTs = nextTs(a);
-    const forgedPath = `/v2/devices/${a.deviceId}/revoke`;
+    const forgedPath = `/devices/${a.deviceId}/revoke`;
     const forgedCanonical = await deviceCanonicalString(
       'POST', forgedPath, forgedTs, new Uint8Array(0),
     );
@@ -236,11 +236,11 @@ describe('v2 blind E2E sync + device enrollment', () => {
     const crossBody = '';
     const ts = nextTs(b);
     const canonical = await deviceCanonicalString(
-      'POST', `/v2/devices/${a.deviceId}/revoke`, ts, new TextEncoder().encode(crossBody),
+      'POST', `/devices/${a.deviceId}/revoke`, ts, new TextEncoder().encode(crossBody),
     );
     const crossSig = nodeSign(null, Buffer.from(canonical, 'utf8'), b.privateKey).toString('base64');
     const cross = await handleRequest(
-      new Request(url(`/v2/devices/${a.deviceId}/revoke`), {
+      new Request(url(`/devices/${a.deviceId}/revoke`), {
         method: 'POST',
         headers: {
           'x-device-id': b.deviceId,
@@ -252,7 +252,7 @@ describe('v2 blind E2E sync + device enrollment', () => {
     );
     assert.equal(cross.status, 403);
 
-    const self = await signedRequest(env, 'POST', `/v2/devices/${a.deviceId}/revoke`, a);
+    const self = await signedRequest(env, 'POST', `/devices/${a.deviceId}/revoke`, a);
     assert.equal(self.status, 200);
   });
 
@@ -260,7 +260,7 @@ describe('v2 blind E2E sync + device enrollment', () => {
     const env = makeEnv();
     const putOne = (device, ts) =>
       signedRequestWithTs(
-        env, 'PUT', `/v2/sync/${HASH_A}`, device, ts, JSON.stringify([makeEnvelope()]),
+        env, 'PUT', `/sync/${HASH_A}`, device, ts, JSON.stringify([makeEnvelope()]),
       );
 
     // Far past / far future (well beyond the 300s window -- a 100s margin
@@ -270,7 +270,7 @@ describe('v2 blind E2E sync + device enrollment', () => {
     const pastDevice = makeDevice();
     assert.equal((await enroll(env, pastDevice)).status, 201);
     async function inviteJoin(device) {
-      const minted = await signedRequest(env, 'POST', `/v2/sync/${HASH_A}/invites`, pastDevice);
+      const minted = await signedRequest(env, 'POST', `/sync/${HASH_A}/invites`, pastDevice);
       assert.equal(minted.status, 201);
       const { code } = (await minted.json()).data;
       const res = await enroll(env, device, { inviteCode: code });
@@ -290,7 +290,7 @@ describe('v2 blind E2E sync + device enrollment', () => {
     );
     // Rejections advance nothing: a fresh millis ts still verifies.
     const fresh = await signedRequest(
-      env, 'PUT', `/v2/sync/${HASH_A}`, pastDevice, JSON.stringify([makeEnvelope()]),
+      env, 'PUT', `/sync/${HASH_A}`, pastDevice, JSON.stringify([makeEnvelope()]),
     );
     assert.equal(fresh.status, 200);
   });
@@ -305,7 +305,7 @@ describe('v2 blind E2E sync + device enrollment', () => {
     const futureTs = String(Date.now() + skew);
     const firstBody = JSON.stringify([makeEnvelope()]);
     const first = await signedRequestWithTs(
-      env, 'PUT', `/v2/sync/${HASH_A}`, device, futureTs, firstBody,
+      env, 'PUT', `/sync/${HASH_A}`, device, futureTs, firstBody,
     );
     assert.equal(first.status, 200);
 
@@ -318,13 +318,13 @@ describe('v2 blind E2E sync + device enrollment', () => {
     assert.equal(row.last_seen_ts, Number(futureTs));
 
     const identicalReplay = await signedRequestWithTs(
-      env, 'PUT', `/v2/sync/${HASH_A}`, device, futureTs, firstBody,
+      env, 'PUT', `/sync/${HASH_A}`, device, futureTs, firstBody,
     );
     assert.equal(identicalReplay.status, 401);
 
     // A different body reusing the consumed ts 401s too (ts guard, not sig).
     const replay = await signedRequestWithTs(
-      env, 'PUT', `/v2/sync/${HASH_A}`, device, futureTs, JSON.stringify([makeEnvelope()]),
+      env, 'PUT', `/sync/${HASH_A}`, device, futureTs, JSON.stringify([makeEnvelope()]),
     );
     assert.equal(replay.status, 401);
 
@@ -336,7 +336,7 @@ describe('v2 blind E2E sync + device enrollment', () => {
     const correctedTs = String(Date.now());
     assert.ok(Number(correctedTs) <= row.last_seen_ts);
     const corrected = await signedRequestWithTs(
-      env, 'PUT', `/v2/sync/${HASH_A}`, device,
+      env, 'PUT', `/sync/${HASH_A}`, device,
       correctedTs, JSON.stringify([makeEnvelope()]),
     );
     assert.equal(corrected.status, 401);
@@ -348,17 +348,17 @@ describe('v2 blind E2E sync + device enrollment', () => {
     assert.equal((await enroll(env, device)).status, 201);
     const ts = String(Date.now());
     const first = await signedRequestWithTs(
-      env, 'PUT', `/v2/sync/${HASH_A}`, device, ts, JSON.stringify([makeEnvelope()]),
+      env, 'PUT', `/sync/${HASH_A}`, device, ts, JSON.stringify([makeEnvelope()]),
     );
     assert.equal(first.status, 200);
     // Identical ts, different body, valid signature -- still a replay.
     const replay = await signedRequestWithTs(
-      env, 'PUT', `/v2/sync/${HASH_A}`, device, ts, JSON.stringify([makeEnvelope()]),
+      env, 'PUT', `/sync/${HASH_A}`, device, ts, JSON.stringify([makeEnvelope()]),
     );
     assert.equal(replay.status, 401);
     // Fresh ts works again.
     const retry = await signedRequest(
-      env, 'PUT', `/v2/sync/${HASH_A}`, device, JSON.stringify([makeEnvelope()]),
+      env, 'PUT', `/sync/${HASH_A}`, device, JSON.stringify([makeEnvelope()]),
     );
     assert.equal(retry.status, 200);
   });
@@ -375,7 +375,7 @@ describe('v2 blind E2E sync + device enrollment', () => {
     const bodyText = JSON.stringify(batch);
 
     const unsigned = await handleRequest(
-      new Request(url(`/v2/sync/${HASH_A}`), {
+      new Request(url(`/sync/${HASH_A}`), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: bodyText,
@@ -384,11 +384,11 @@ describe('v2 blind E2E sync + device enrollment', () => {
     );
     assert.equal(unsigned.status, 401);
 
-    const signed = await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, bodyText);
+    const signed = await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, bodyText);
     assert.equal(signed.status, 200);
     assert.deepEqual((await signed.json()).data.stored, batch.map(e => e.id));
 
-    const get = await handleRequest(new Request(url(`/v2/sync/${HASH_A}`)), env);
+    const get = await handleRequest(new Request(url(`/sync/${HASH_A}`)), env);
     assert.equal(get.status, 200);
     const page = await get.json();
     const envelopes = page.data.envelopes;
@@ -412,11 +412,11 @@ describe('v2 blind E2E sync + device enrollment', () => {
     ];
     const bodyText = JSON.stringify(batch);
     assert.equal(
-      (await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, bodyText)).status,
+      (await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, bodyText)).status,
       200,
     );
     const res = await handleRequest(
-      new Request(url(`/v2/sync/${HASH_A}?since=2026-01-15T00:00:00.000Z`)),
+      new Request(url(`/sync/${HASH_A}?since=2026-01-15T00:00:00.000Z`)),
       env,
     );
     assert.equal(res.status, 200);
@@ -436,12 +436,12 @@ describe('v2 blind E2E sync + device enrollment', () => {
       makeEnvelope({ updatedAt: '2026-03-01T00:00:00.000Z' }),
     ];
     assert.equal(
-      (await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, JSON.stringify(batch))).status,
+      (await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, JSON.stringify(batch))).status,
       200,
     );
 
     const firstPage = await (
-      await handleRequest(new Request(url(`/v2/sync/${HASH_A}?limit=1`)), env)
+      await handleRequest(new Request(url(`/sync/${HASH_A}?limit=1`)), env)
     ).json();
     assert.equal(firstPage.data.envelopes.length, 1);
     assert.equal(firstPage.data.envelopes[0].id, batch[0].id);
@@ -450,7 +450,7 @@ describe('v2 blind E2E sync + device enrollment', () => {
     assert.ok(seq1 > 0);
 
     const rest = await (
-      await handleRequest(new Request(url(`/v2/sync/${HASH_A}?afterSeq=${seq1}`)), env)
+      await handleRequest(new Request(url(`/sync/${HASH_A}?afterSeq=${seq1}`)), env)
     ).json();
     assert.deepEqual(rest.data.envelopes.map(e => e.id), [batch[1].id, batch[2].id]);
     assert.equal(rest.data.hasMore, false);
@@ -459,12 +459,12 @@ describe('v2 blind E2E sync + device enrollment', () => {
 
     // afterSeq=0 returns everything; past-the-end preserves the cursor.
     const all = await (
-      await handleRequest(new Request(url(`/v2/sync/${HASH_A}?afterSeq=0`)), env)
+      await handleRequest(new Request(url(`/sync/${HASH_A}?afterSeq=0`)), env)
     ).json();
     assert.deepEqual(all.data.envelopes.map(e => e.id), batch.map(e => e.id));
     assert.equal(all.data.lastSeq, seq3);
     const empty = await (
-      await handleRequest(new Request(url(`/v2/sync/${HASH_A}?afterSeq=${seq3}`)), env)
+      await handleRequest(new Request(url(`/sync/${HASH_A}?afterSeq=${seq3}`)), env)
     ).json();
     assert.deepEqual(empty.data.envelopes, []);
     assert.equal(empty.data.lastSeq, seq3);
@@ -472,25 +472,25 @@ describe('v2 blind E2E sync + device enrollment', () => {
 
     // Cap: limit above 1000 is clamped, not rejected; garbage is 400.
     const capped = await handleRequest(
-      new Request(url(`/v2/sync/${HASH_A}?limit=2000`)),
+      new Request(url(`/sync/${HASH_A}?limit=2000`)),
       env,
     );
     assert.equal(capped.status, 200);
     assert.equal((await capped.json()).data.envelopes.length, 3);
     assert.equal(
-      (await handleRequest(new Request(url(`/v2/sync/${HASH_A}?limit=0`)), env)).status,
+      (await handleRequest(new Request(url(`/sync/${HASH_A}?limit=0`)), env)).status,
       400,
     );
     assert.equal(
-      (await handleRequest(new Request(url(`/v2/sync/${HASH_A}?limit=abc`)), env)).status,
+      (await handleRequest(new Request(url(`/sync/${HASH_A}?limit=abc`)), env)).status,
       400,
     );
     assert.equal(
-      (await handleRequest(new Request(url(`/v2/sync/${HASH_A}?afterSeq=-1`)), env)).status,
+      (await handleRequest(new Request(url(`/sync/${HASH_A}?afterSeq=-1`)), env)).status,
       400,
     );
     assert.equal(
-      (await handleRequest(new Request(url(`/v2/sync/${HASH_A}?afterSeq=abc`)), env)).status,
+      (await handleRequest(new Request(url(`/sync/${HASH_A}?afterSeq=abc`)), env)).status,
       400,
     );
   });
@@ -504,12 +504,12 @@ describe('v2 blind E2E sync + device enrollment', () => {
       makeEnvelope({ updatedAt: '2026-02-01T00:00:00.000Z' }),
     ];
     assert.equal(
-      (await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, JSON.stringify(batch))).status,
+      (await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, JSON.stringify(batch))).status,
       200,
     );
 
     const page = await (
-      await handleRequest(new Request(url(`/v2/sync/${HASH_A}`)), env)
+      await handleRequest(new Request(url(`/sync/${HASH_A}`)), env)
     ).json();
     assert.equal(page.data.envelopes.length, 2);
     const lastSeq = page.data.lastSeq;
@@ -519,7 +519,7 @@ describe('v2 blind E2E sync + device enrollment', () => {
     // (not 0) so iOS keeps its position instead of re-downloading.
     const pastEnd = lastSeq + 50;
     const empty = await (
-      await handleRequest(new Request(url(`/v2/sync/${HASH_A}?afterSeq=${pastEnd}`)), env)
+      await handleRequest(new Request(url(`/sync/${HASH_A}?afterSeq=${pastEnd}`)), env)
     ).json();
     assert.deepEqual(empty.data.envelopes, []);
     assert.equal(empty.data.lastSeq, pastEnd);
@@ -531,7 +531,7 @@ describe('v2 blind E2E sync + device enrollment', () => {
     const device = makeDevice();
     assert.equal((await enroll(env, device)).status, 201);
     const putOne = env_ =>
-      signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, JSON.stringify([env_]));
+      signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, JSON.stringify([env_]));
 
     // Offset form (+00:00 instead of Z) and missing-millis form rejected.
     assert.equal((await putOne(makeEnvelope({ updatedAt: '2026-01-01T00:00:00+00:00' }))).status, 400);
@@ -567,10 +567,10 @@ describe('v2 blind E2E sync + device enrollment', () => {
 
     for (const env_ of [newer, older, newer, newest]) {
       const bodyText = JSON.stringify([env_]);
-      const res = await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, bodyText);
+      const res = await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, bodyText);
       assert.equal(res.status, 200);
     }
-    const get = await handleRequest(new Request(url(`/v2/sync/${HASH_A}`)), env);
+    const get = await handleRequest(new Request(url(`/sync/${HASH_A}`)), env);
     const envelopes = (await get.json()).data.envelopes;
     assert.equal(envelopes.length, 1);
     assert.equal(envelopes[0].updatedAt, '2026-03-01T00:00:00.000Z');
@@ -588,21 +588,21 @@ describe('v2 blind E2E sync + device enrollment', () => {
       ciphertext: Buffer.alloc(32, 1).toString('base64'),
     };
 
-    const first = await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, JSON.stringify([newer]));
+    const first = await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, JSON.stringify([newer]));
     assert.equal(first.status, 200);
     assert.deepEqual((await first.json()).data.stored, [id]);
 
     // Guard-blocked (excluded.updatedAt < stored): 200 overall, id NOT stored.
-    const stale = await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, JSON.stringify([older]));
+    const stale = await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, JSON.stringify([older]));
     assert.equal(stale.status, 200);
     assert.deepEqual((await stale.json()).data.stored, []);
 
     // Equal-timestamp retry is idempotent: still acks its id.
-    const retry = await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, JSON.stringify([newer]));
+    const retry = await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, JSON.stringify([newer]));
     assert.equal(retry.status, 200);
     assert.deepEqual((await retry.json()).data.stored, [id]);
 
-    const get = await handleRequest(new Request(url(`/v2/sync/${HASH_A}`)), env);
+    const get = await handleRequest(new Request(url(`/sync/${HASH_A}`)), env);
     const envelopes = (await get.json()).data.envelopes;
     assert.equal(envelopes.length, 1);
     assert.equal(envelopes[0].updatedAt, newer.updatedAt);
@@ -616,11 +616,11 @@ describe('v2 blind E2E sync + device enrollment', () => {
     const id = crypto.randomUUID();
     const first = makeEnvelope({ id, updatedAt: '2026-01-01T00:00:00.000Z' });
     assert.equal(
-      (await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, JSON.stringify([first]))).status,
+      (await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, JSON.stringify([first]))).status,
       200,
     );
     const page1 = await (
-      await handleRequest(new Request(url(`/v2/sync/${HASH_A}?afterSeq=0`)), env)
+      await handleRequest(new Request(url(`/sync/${HASH_A}?afterSeq=0`)), env)
     ).json();
     assert.equal(page1.data.envelopes.length, 1);
     const seq1 = page1.data.lastSeq;
@@ -634,11 +634,11 @@ describe('v2 blind E2E sync + device enrollment', () => {
       ciphertext: Buffer.alloc(32, 3).toString('base64'),
     };
     assert.equal(
-      (await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, JSON.stringify([updated]))).status,
+      (await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, JSON.stringify([updated]))).status,
       200,
     );
     const page2 = await (
-      await handleRequest(new Request(url(`/v2/sync/${HASH_A}?afterSeq=${seq1}`)), env)
+      await handleRequest(new Request(url(`/sync/${HASH_A}?afterSeq=${seq1}`)), env)
     ).json();
     assert.equal(page2.data.envelopes.length, 1);
     assert.equal(page2.data.envelopes[0].id, id);
@@ -647,7 +647,7 @@ describe('v2 blind E2E sync + device enrollment', () => {
 
     // No duplicates on a full resync: one row per id.
     const all = await (
-      await handleRequest(new Request(url(`/v2/sync/${HASH_A}?afterSeq=0`)), env)
+      await handleRequest(new Request(url(`/sync/${HASH_A}?afterSeq=0`)), env)
     ).json();
     assert.deepEqual(all.data.envelopes.map(e => e.id), [id]);
   });
@@ -663,29 +663,29 @@ describe('v2 blind E2E sync + device enrollment', () => {
     assert.equal((await enroll(env, other, { householdHash: HASH_B })).status, 201);
     const bodyText = JSON.stringify([makeEnvelope()]);
     assert.equal(
-      (await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, bodyText)).status,
+      (await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, bodyText)).status,
       200,
     );
     assert.equal(
-      (await handleRequest(new Request(url(`/v2/sync/${HASH_A}`)), env)).status,
+      (await handleRequest(new Request(url(`/sync/${HASH_A}`)), env)).status,
       200,
     );
     // Unsigned and signed DELETEs both fail closed without wiping: a
     // wipe authenticated only as "any enrolled device" let any enrolled
     // device (enrollment is open) wipe any household whose hash it knew.
     const unsigned = await handleRequest(
-      new Request(url(`/v2/sync/${HASH_A}`), { method: 'DELETE' }),
+      new Request(url(`/sync/${HASH_A}`), { method: 'DELETE' }),
       env,
     );
     assert.equal(unsigned.status, 410);
-    const del = await signedRequest(env, 'DELETE', `/v2/sync/${HASH_A}`, device);
+    const del = await signedRequest(env, 'DELETE', `/sync/${HASH_A}`, device);
     assert.equal(del.status, 410);
     assert.equal((await del.json()).reason, 'gone-tombstone-via-put');
-    const crossHousehold = await signedRequest(env, 'DELETE', `/v2/sync/${HASH_A}`, other);
+    const crossHousehold = await signedRequest(env, 'DELETE', `/sync/${HASH_A}`, other);
     assert.equal(crossHousehold.status, 410);
     // Bucket intact: wipe via per-envelope tombstones (PUT deleted:true),
     // which the LWW guard scopes per id and keeps auditable.
-    const after = await handleRequest(new Request(url(`/v2/sync/${HASH_A}`)), env);
+    const after = await handleRequest(new Request(url(`/sync/${HASH_A}`)), env);
     assert.equal((await after.json()).data.envelopes.length, 1);
   });
 
@@ -696,20 +696,20 @@ describe('v2 blind E2E sync + device enrollment', () => {
     const id = crypto.randomUUID();
     const live = makeEnvelope({ id, updatedAt: '2026-01-01T00:00:00.000Z' });
     assert.equal(
-      (await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, JSON.stringify([live]))).status,
+      (await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, JSON.stringify([live]))).status,
       200,
     );
     // Older-timestamp tombstone loses under LWW: envelope stays live.
     const staleTomb = { ...live, updatedAt: '2025-12-31T00:00:00.000Z', deleted: true };
-    const stale = await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, JSON.stringify([staleTomb]));
+    const stale = await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, JSON.stringify([staleTomb]));
     assert.equal(stale.status, 200);
     assert.deepEqual((await stale.json()).data.stored, []);
     // Newer-timestamp tombstone wins: GET returns it with deleted:true.
     const tomb = { ...live, updatedAt: '2026-02-01T00:00:00.000Z', deleted: true };
-    const res = await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, JSON.stringify([tomb]));
+    const res = await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, JSON.stringify([tomb]));
     assert.equal(res.status, 200);
     assert.deepEqual((await res.json()).data.stored, [id]);
-    const get = await handleRequest(new Request(url(`/v2/sync/${HASH_A}`)), env);
+    const get = await handleRequest(new Request(url(`/sync/${HASH_A}`)), env);
     const envelopes = (await get.json()).data.envelopes;
     assert.equal(envelopes.length, 1);
     assert.equal(envelopes[0].deleted, true);
@@ -720,11 +720,11 @@ describe('v2 blind E2E sync + device enrollment', () => {
     const device = makeDevice();
     assert.equal((await enroll(env, device)).status, 201);
     const big = 'x'.repeat(1_048_577);
-    const res = await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, big);
+    const res = await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, big);
     assert.equal(res.status, 413);
     // DELETE is gone regardless of body size (no body is read).
     const del = await handleRequest(
-      new Request(url(`/v2/sync/${HASH_A}`), {
+      new Request(url(`/sync/${HASH_A}`), {
         method: 'DELETE',
         headers: { 'content-length': String(1_048_577) },
       }),
@@ -741,29 +741,29 @@ describe('v2 blind E2E sync + device enrollment', () => {
     const big = Array.from({ length: 501 }, () => makeEnvelope());
     const bigText = JSON.stringify(big);
     assert.equal(
-      (await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, bigText)).status,
+      (await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, bigText)).status,
       413,
     );
 
     const badNonce = [makeEnvelope({ nonce: Buffer.alloc(5).toString('base64') })];
     const badText = JSON.stringify(badNonce);
     assert.equal(
-      (await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, badText)).status,
+      (await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, badText)).status,
       400,
     );
 
     const mismatch = [makeEnvelope({ householdHash: 'cd'.repeat(32) })];
     const mismatchText = JSON.stringify(mismatch);
     assert.equal(
-      (await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, mismatchText)).status,
+      (await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, mismatchText)).status,
       400,
     );
 
-    const nonArray = await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, '{"v":1}');
+    const nonArray = await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, '{"v":1}');
     assert.equal(nonArray.status, 400);
 
     // Nothing from the rejected batches was stored.
-    const get = await handleRequest(new Request(url(`/v2/sync/${HASH_A}`)), env);
+    const get = await handleRequest(new Request(url(`/sync/${HASH_A}`)), env);
     assert.deepEqual((await get.json()).data.envelopes, []);
   });
 
@@ -772,15 +772,15 @@ describe('v2 blind E2E sync + device enrollment', () => {
     const device = makeDevice();
     assert.equal((await enroll(env, device)).status, 201);
     assert.equal(
-      (await signedRequest(env, 'POST', `/v2/devices/${device.deviceId}/revoke`, device)).status,
+      (await signedRequest(env, 'POST', `/devices/${device.deviceId}/revoke`, device)).status,
       200,
     );
     const bodyText = JSON.stringify([makeEnvelope()]);
     assert.equal(
-      (await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, bodyText)).status,
+      (await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, bodyText)).status,
       401,
     );
-    const prefixed = await handleRequest(new Request(url(`/api/v2/sync/${HASH_A}`)), env);
+    const prefixed = await handleRequest(new Request(url(`/api/sync/${HASH_A}`)), env);
     assert.equal(prefixed.status, 200);
     assert.deepEqual((await prefixed.json()).data.envelopes, []);
   });

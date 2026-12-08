@@ -173,7 +173,7 @@ public final class SyncEngine: ObservableObject {
     return decide(serverMerkle: response.merkle)
   }
 
-  // MARK: - Blind v2 (E2E envelopes over /v2/sync/:hash)
+  // MARK: - Blind v2 (E2E envelopes over /sync/:hash)
 
   /// Batch applier for one entity: ordered (monthKey, change) items for the
   /// current month. Throws to abort the pull page WITHOUT advancing

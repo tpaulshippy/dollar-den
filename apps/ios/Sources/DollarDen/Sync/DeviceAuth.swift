@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Security
 
-/// Device identity for the blind `v2/sync` transport.
+/// Device identity for the blind `sync` transport.
 ///
 /// - `deviceId` is a UUID string in UserDefaults (`den.dollar.device.id`).
 /// - The Ed25519 private seed (32B) lives in the Keychain as a generic
@@ -10,7 +10,7 @@ import Security
 ///   `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`). The public key is
 ///   derived, never stored.
 /// - `enrollIfNeeded(baseURL:householdHash:inviteCode:)` POSTs
-///   `/v2/devices` with the household binding. Idempotent on rejoin:
+///   `/devices` with the household binding. Idempotent on rejoin:
 ///   200/201 ok; 403 means the occupied household needs a fresh server
 ///   invite (no rotation — ask the host); 409/410 rotate the deviceId
 ///   (+ fresh keypair) and retry once.
@@ -225,7 +225,7 @@ public enum DeviceAuth {
     public var expiresAt: String
   }
 
-  /// POST `{baseURL}/v2/devices` with `{deviceId, publicKey, householdHash,
+  /// POST `{baseURL}/devices` with `{deviceId, publicKey, householdHash,
   /// inviteCode?}`. The first device claims the household openly; later
   /// joins and household switches need the `inviteCode` from
   /// `mintInviteCode` on an already-bound device.
@@ -239,7 +239,7 @@ public enum DeviceAuth {
     session: URLSession = .shared
   ) async throws {
     var creds = try ensureCredentials()
-    let url = baseURL.appendingPathComponent("v2/devices")
+    let url = baseURL.appendingPathComponent("devices")
     func post(_ c: Credentials, code: String?) async throws -> Int {
       var request = URLRequest(url: url)
       request.httpMethod = "POST"
@@ -272,14 +272,14 @@ public enum DeviceAuth {
     }
   }
 
-  /// POST `{baseURL}/v2/sync/:hash/invites` (device-signed): mint a
+  /// POST `{baseURL}/sync/:hash/invites` (device-signed): mint a
   /// single-use 24h server invite for a joining device. The caller must
   /// already be enrolled and bound to `householdHash` (else 401/403).
   public static func mintInviteCode(
     baseURL: URL, householdHash: String, session: URLSession = .shared
   ) async throws -> ServerInvite {
     let creds = try ensureCredentials()
-    let url = baseURL.appendingPathComponent("v2/sync/\(householdHash)/invites")
+    let url = baseURL.appendingPathComponent("sync/\(householdHash)/invites")
     let body = Data()
     let ts = String(Int(Date().timeIntervalSince1970 * 1000))
     let pathAndQuery = SyncClient.signedPath(for: url)

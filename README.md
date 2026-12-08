@@ -13,19 +13,19 @@ devices.
 ## Layout
 
 - `apps/ios/` — native SwiftUI client (XcodeGen spec in `apps/ios/project.yml`;
-  generate with `xcodegen generate` from `apps/ios/`). Talks only to the v2
+  generate with `xcodegen generate` from `apps/ios/`). Talks only to the
   API at `https://dollarden.app/api` (override per-config via the
   `DOLLAR_DEN_SHIM_URL` build setting for local dev).
 - `api/` — zero-dependency Cloudflare Worker (D1 only, no R2, no secrets).
   Routes:
   - `GET /health`, `GET /metrics`
-  - `POST /v2/devices` — enroll a device (first claim on an empty household
+  - `POST /devices` — enroll a device (first claim on an empty household
     binds openly; later joins consume a single-use invite)
-  - `POST /v2/devices/:id/revoke` — signed self-revocation
-  - `POST /v2/sync/:hash/invites` — mint a 24h invite (signed, bound device)
-  - `GET /v2/sync/:hash` — read envelopes (hash is the capability)
-  - `PUT /v2/sync/:hash` — LWW upsert, signed + household-bound device only
-  - `DELETE /v2/sync/:hash` — gone (`410`); tombstone via `PUT` instead
+  - `POST /devices/:id/revoke` — signed self-revocation
+  - `POST /sync/:hash/invites` — mint a 24h invite (signed, bound device)
+  - `GET /sync/:hash` — read envelopes (hash is the capability)
+  - `PUT /sync/:hash` — LWW upsert, signed + household-bound device only
+  - `DELETE /sync/:hash` — gone (`410`); tombstone via `PUT` instead
 - `.github/workflows/` — `ios-check.yml` (pbxproj lists every source file),
   `ios-testflight.yml` (dispatch Xcode Cloud), `api.yml` (test + D1 deploy).
 
