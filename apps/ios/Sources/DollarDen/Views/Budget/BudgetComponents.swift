@@ -97,6 +97,8 @@ public struct LeftToAssignHero: View {
         .buttonStyle(.plain)
         .foregroundStyle(state == .empty ? .green : .red)
         .padding(.top, 2)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
         .accessibilityHint(
           state == .empty
             ? "Add your first expected paycheck"
@@ -206,18 +208,22 @@ public struct BudgetProgressBar: View {
   public var progress: Double
   public var tint: Color?
   public var pace: Double?
+  /// Explicit overspent state (P2 fix): a $0-plan envelope with spend has
+  /// `progress` 0 yet IS overspent — the ratio alone can't tell, so callers
+  /// pass the category state instead of letting the bar guess.
+  public var overspent: Bool
 
-  public init(progress: Double, tint: Color? = nil, pace: Double? = nil) {
+  public init(progress: Double, tint: Color? = nil, pace: Double? = nil, overspent: Bool = false) {
     self.progress = progress
     self.tint = tint
     self.pace = pace
+    self.overspent = overspent
   }
 
   private var resolvedTint: Color {
     if let tint { return tint }
     let clamped = min(max(progress, 0), 1)
-    let overspent = progress > 1
-    return EnvelopeSpendStyle.tint(progress: clamped, overspent: overspent)
+    return EnvelopeSpendStyle.tint(progress: clamped, overspent: overspent || progress > 1)
   }
 
   public var body: some View {

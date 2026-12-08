@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// Zero-based monthly plan models (EveryDollar-style UX).
 ///
@@ -43,6 +44,78 @@ public struct CategoryGroup: Codable, Equatable, Identifiable {
   public static func isIncomeGroupName(_ name: String) -> Bool {
     name.trimmingCharacters(in: .whitespacesAndNewlines)
       .localizedCaseInsensitiveCompare("Income") == .orderedSame
+  }
+}
+
+// MARK: Category identity (emoji + color, both optional)
+//
+// Lives in Models (not Views): the store and sync paths reference it.
+
+// Dime gripe fix: emoji is optional, never required.
+public extension BudgetCategory {
+  /// Leading emoji, if the user set one. Single-grapheme enforced at write.
+  var displayEmoji: String? {
+    guard let emoji, !emoji.isEmpty else { return nil }
+    return emoji
+  }
+
+  /// Resolved accent color from `colorHex`, falling back to green.
+  var accentColor: Color {
+    CategoryIdentity.color(hex: colorHex)
+  }
+}
+
+/// Identity helpers: emoji validation + a fixed palette so colors stay
+/// harmonious in both themes (never neon-on-black).
+public enum CategoryIdentity {
+  /// Small curated palette (hex). Warm default first, Dime-calm throughout.
+  public static let palette: [String] = [
+    "34C759", "0A84FF", "FF9F0A", "FF375F", "BF5AF2",
+    "64D2FF", "FFD60A", "FF6482", "30B0C7", "AC8E68",
+  ]
+
+  /// Normalize an emoji entry: trims, keeps the first grapheme cluster,
+  /// blank → nil. Never required — nil just means "no emoji".
+  public static func normalizeEmoji(_ raw: String) -> String? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let first = trimmed.first else { return nil }
+    return String(first)
+  }
+
+  /// Validate a hex string (`RRGGBB`, optional single leading `#`).
+  /// Nil/blank → nil (falls back to default green, not an error). Only one
+  /// leading `#` is stripped — interior `#` (e.g. `12#34A`) is invalid.
+  public static func normalizeHex(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    var hex = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    guard !hex.isEmpty else { return nil }
+    if hex.hasPrefix("#") { hex.removeFirst() }
+    guard hex.count == 6, hex.allSatisfy(\.isHexDigit) else { return nil }
+    return hex
+  }
+
+  /// Resolve a hex string to a SwiftUI color. Invalid/nil → default green.
+  public static func color(hex: String?) -> Color {
+    guard let (r, g, b) = rgb(hex: hex) else { return .green }
+    return Color(red: r, green: g, blue: b)
+  }
+
+  /// Relative-luminance check for overlay ink: light dots (yellow, sky)
+  /// take a black check, saturated dots keep white.
+  public static func isLight(hex: String) -> Bool {
+    guard let (r, g, b) = rgb(hex: hex) else { return false }
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6
+  }
+
+  private static func rgb(hex: String?) -> (Double, Double, Double)? {
+    guard let hex = normalizeHex(hex),
+      let value = UInt32(hex, radix: 16)
+    else { return nil }
+    return (
+      Double((value >> 16) & 0xFF) / 255,
+      Double((value >> 8) & 0xFF) / 255,
+      Double(value & 0xFF) / 255
+    )
   }
 }
 

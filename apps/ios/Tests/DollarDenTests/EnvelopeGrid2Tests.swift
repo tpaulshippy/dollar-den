@@ -70,9 +70,18 @@ final class EnvelopeGrid2Tests: XCTestCase {
     XCTAssertLessThan(pace, 0.6)
   }
 
-  func testMonthPaceClamped() {
-    XCTAssertGreaterThanOrEqual(monthPaceFraction(), 0)
-    XCTAssertLessThanOrEqual(monthPaceFraction(), 1)
+  func testMonthPaceBoundaries() {
+    let cal = Calendar.current
+    // First instant of the month reads exactly 0.
+    let start = cal.date(
+      from: DateComponents(year: 2026, month: 12, day: 1, hour: 0, minute: 0, second: 0))!
+    XCTAssertEqual(monthPaceFraction(on: start, calendar: cal), 0, accuracy: 0.0001)
+    // Last second of the month reads ~1 without ever exceeding it.
+    let nextMonth = cal.date(from: DateComponents(year: 2027, month: 1, day: 1))!
+    let end = cal.date(byAdding: .second, value: -1, to: nextMonth)!
+    let pace = monthPaceFraction(on: end, calendar: cal)
+    XCTAssertGreaterThan(pace, 0.99)
+    XCTAssertLessThanOrEqual(pace, 1)
   }
 
   // MARK: - Due countdown labels
@@ -107,6 +116,18 @@ final class EnvelopeGrid2Tests: XCTestCase {
     XCTAssertNil(CategoryIdentity.normalizeHex(""))
     XCTAssertNil(CategoryIdentity.normalizeHex("xyz"))
     XCTAssertNil(CategoryIdentity.normalizeHex("#12345"))
+    // Only a single leading # is stripped — interior # is invalid.
+    XCTAssertNil(CategoryIdentity.normalizeHex("12#34AB"))
+    XCTAssertNil(CategoryIdentity.normalizeHex("##FF9F0A"))
+  }
+
+  func testCheckmarkContrast() {
+    // Light dots take a dark check; saturated dots keep white.
+    XCTAssertTrue(CategoryIdentity.isLight(hex: "FFD60A"))
+    XCTAssertTrue(CategoryIdentity.isLight(hex: "64D2FF"))
+    XCTAssertFalse(CategoryIdentity.isLight(hex: "0A84FF"))
+    XCTAssertFalse(CategoryIdentity.isLight(hex: "FF375F"))
+    XCTAssertFalse(CategoryIdentity.isLight(hex: "not-a-hex"))
   }
 
   // MARK: - Tolerant decode (pre-identity snapshots)

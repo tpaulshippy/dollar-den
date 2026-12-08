@@ -310,7 +310,7 @@ public final class BudgetStore: ObservableObject {
   public func setCategoryIdentity(id: UUID, emoji: String?, colorHex: String?) {
     guard !isClosed else { return }
     guard let (gi, ci) = locateCategory(id: id) else { return }
-    let nextEmoji = emoji.map { CategoryIdentity.normalizeEmoji($0) } ?? nil
+    let nextEmoji: String? = emoji.flatMap(CategoryIdentity.normalizeEmoji)
     let nextHex = CategoryIdentity.normalizeHex(colorHex)
     guard month.groups[gi].categories[ci].emoji != nextEmoji
       || month.groups[gi].categories[ci].colorHex != nextHex

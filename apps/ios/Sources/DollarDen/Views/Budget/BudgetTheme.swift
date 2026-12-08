@@ -88,54 +88,30 @@ public struct TriangleShape: Shape {
   }
 }
 
-// MARK: Card surfaces (true-black dark-first)
+// MARK: Card surfaces (thin alias over DenA11y tokens)
 
-/// Card surface tokens (plan 03: true-black dark is first-class, not an
-/// afterthought). Light stays white/grouped; dark gets pure black with a
-/// hairline border instead of a grey wash.
+/// Envelope card shorthand over the shared `denCard` / `denCardSubtle`
+/// tokens (`DenA11y.swift`, PR #3 lane E): one token family, no fork. Kept
+/// as a thin alias (not deleted) so budget call sites keep a single terse
+/// spelling; the fills are identical to using the tokens directly.
 public struct BudgetCard: ViewModifier {
   public var style: Style
-  @Environment(\.colorScheme) private var colorScheme
+
+  public init(style: Style = .primary) {
+    self.style = style
+  }
 
   public enum Style {
     case primary
     case subtle
   }
 
-  public init(style: Style = .primary) {
-    self.style = style
-  }
-
   public func body(content: Content) -> some View {
     content
       .background(
         RoundedRectangle(cornerRadius: 12)
-          .fill(cardFill)
+          .fill(style == .primary ? Color.denCard : Color.denCardSubtle)
       )
-      .overlay(
-        RoundedRectangle(cornerRadius: 12)
-          .strokeBorder(borderColor, lineWidth: borderWidth)
-      )
-  }
-
-  private var cardFill: Color {
-    if colorScheme == .dark {
-      // True black surfaces: primary cards lift slightly, subtle ones sit
-      // directly on black so hierarchy reads without grey boxes.
-      return style == .primary ? Color(white: 0.11) : Color(white: 0.06)
-    }
-    return style == .primary ? .white : Color.secondary.opacity(0.12)
-  }
-
-  private var borderColor: Color {
-    if colorScheme == .dark {
-      return Color.white.opacity(style == .primary ? 0.12 : 0.07)
-    }
-    return Color.clear
-  }
-
-  private var borderWidth: CGFloat {
-    colorScheme == .dark ? 0.5 : 0
   }
 }
 
@@ -189,58 +165,3 @@ public enum CompactRows {
   public static let key = "dd.compactRows"
 }
 
-// MARK: Category identity (emoji + color, both optional)
-
-// Dime gripe fix: emoji is optional, never required.
-public extension BudgetCategory {
-  /// Leading emoji, if the user set one. Single-grapheme enforced at write.
-  var displayEmoji: String? {
-    guard let emoji, !emoji.isEmpty else { return nil }
-    return emoji
-  }
-
-  /// Resolved accent color from `colorHex`, falling back to green.
-  var accentColor: Color {
-    CategoryIdentity.color(hex: colorHex)
-  }
-}
-
-/// Identity helpers: emoji validation + a fixed palette so colors stay
-/// harmonious in both themes (never neon-on-black).
-public enum CategoryIdentity {
-  /// Small curated palette (hex). Warm default first, Dime-calm throughout.
-  public static let palette: [String] = [
-    "34C759", "0A84FF", "FF9F0A", "FF375F", "BF5AF2",
-    "64D2FF", "FFD60A", "FF6482", "30B0C7", "AC8E68",
-  ]
-
-  /// Normalize an emoji entry: trims, keeps the first grapheme cluster,
-  /// blank → nil. Never required — nil just means "no emoji".
-  public static func normalizeEmoji(_ raw: String) -> String? {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let first = trimmed.first else { return nil }
-    return String(first)
-  }
-
-  /// Validate a hex string (`RRGGBB`, optional leading `#`). Nil/blank →
-  /// nil (falls back to default green, not an error).
-  public static func normalizeHex(_ raw: String?) -> String? {
-    guard let raw else { return nil }
-    let hex = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-      .replacingOccurrences(of: "#", with: "").uppercased()
-    guard !hex.isEmpty else { return nil }
-    guard hex.count == 6, hex.allSatisfy(\.isHexDigit) else { return nil }
-    return hex
-  }
-
-  /// Resolve a hex string to a SwiftUI color. Invalid/nil → default green.
-  public static func color(hex: String?) -> Color {
-    guard let hex = normalizeHex(hex),
-      let value = UInt32(hex, radix: 16)
-    else { return .green }
-    let r = Double((value >> 16) & 0xFF) / 255
-    let g = Double((value >> 8) & 0xFF) / 255
-    let b = Double(value & 0xFF) / 255
-    return Color(red: r, green: g, blue: b)
-  }
-}

@@ -809,7 +809,7 @@ public struct BudgetHomeView: View {
         Spacer()
         summaryStat(label: "On hand", cents: remaining, tintRedWhenNegative: true)
       }
-      BudgetProgressBar(progress: progress, pace: monthPaceFraction())
+      BudgetProgressBar(progress: progress, pace: monthPaceFraction(), overspent: remaining < 0)
         .accessibilityLabel("Spent \(Money.string(cents: spent)) of \(Money.string(cents: planned)) budgeted")
     }
     .padding()
@@ -1252,10 +1252,11 @@ public struct BudgetHomeView: View {
           BudgetProgressBar(
             progress: income && category.planned == 0 && category.spent > 0 ? 1 : progress,
             tint: income ? .green : nil,
-            pace: income ? nil : pace
+            pace: income ? nil : pace,
+            overspent: category.isOverspent
           )
         case .spent:
-          BudgetProgressBar(progress: progress, pace: pace)
+          BudgetProgressBar(progress: progress, pace: pace, overspent: category.isOverspent)
         case .remaining:
           // Remaining reads as leftover (full → empty), so the burn-pace
           // triangle doesn't apply — the blue bar + red-over state carry it.
@@ -1266,7 +1267,7 @@ public struct BudgetHomeView: View {
         }
       }
       .buttonStyle(.plain)
-      .accessibilityLabel("Show ledger for \(category.name)")
+      .accessibilityHidden(true)
     }
     .padding(.horizontal)
     .padding(.vertical, compact ? 4 : 8)
@@ -1788,6 +1789,7 @@ struct IncomeDetailSheet: View {
   @ObservedObject var store: BudgetStore
   let expectationID: UUID
   @Environment(\.dismiss) private var dismiss
+  @AppStorage(DiscreetMode.key) private var discreet = false
 
   private var expectation: IncomeExpectation? {
     store.liveExpectations.first(where: { $0.id == expectationID })
@@ -1825,11 +1827,11 @@ struct IncomeDetailSheet: View {
           Text("On hand")
             .font(.caption)
             .foregroundStyle(.secondary)
-          Text(Money.string(cents: remaining))
+          Text(DiscreetMode.string(cents: remaining, discreet: discreet))
             .font(.largeTitle.bold())
             .monospacedDigit()
             .foregroundStyle(remaining < 0 ? .red : .primary)
-          Text("\(Money.string(cents: received)) received of \(Money.string(cents: row.expectedAmount)) expected")
+          Text("\(DiscreetMode.string(cents: received, discreet: discreet)) received of \(DiscreetMode.string(cents: row.expectedAmount, discreet: discreet)) expected")
             .font(.footnote)
             .monospacedDigit()
             .foregroundStyle(.secondary)
@@ -1871,7 +1873,7 @@ struct IncomeDetailSheet: View {
             row.heldForNextMonth ? "Set aside for next month" : "Planned This Month",
             systemImage: "doc.plaintext")
           Spacer()
-          Text(Money.string(cents: row.expectedAmount))
+          Text(DiscreetMode.string(cents: row.expectedAmount, discreet: discreet))
             .monospacedDigit()
             .foregroundStyle(.secondary)
         }
@@ -1887,7 +1889,7 @@ struct IncomeDetailSheet: View {
                 .foregroundStyle(.secondary)
             }
             Spacer()
-            Text("+\(Money.string(cents: tx.amountCents))")
+            Text("+\(DiscreetMode.string(cents: tx.amountCents, discreet: discreet))")
               .font(.subheadline)
               .monospacedDigit()
               .foregroundStyle(.green)
@@ -1900,7 +1902,7 @@ struct IncomeDetailSheet: View {
           Text("Left to receive")
             .font(.subheadline.bold())
           Spacer()
-          Text(Money.string(cents: remaining))
+          Text(DiscreetMode.string(cents: remaining, discreet: discreet))
             .font(.subheadline.bold())
             .monospacedDigit()
             .foregroundStyle(remaining < 0 ? .red : .primary)
@@ -1918,6 +1920,7 @@ struct FundDetailsSheet: View {
   @ObservedObject var store: BudgetStore
   let categoryID: UUID
   @Environment(\.dismiss) private var dismiss
+  @AppStorage(DiscreetMode.key) private var discreet = false
   @State private var isFund = false
   @State private var target = ""
   @State private var hasDueDate = false
@@ -1997,7 +2000,7 @@ struct FundDetailsSheet: View {
         HStack {
           Text("In this fund now")
           Spacer()
-          Text(Money.string(cents: balance))
+          Text(DiscreetMode.string(cents: balance, discreet: discreet))
             .font(.headline)
             .monospacedDigit()
             .foregroundStyle(balance < 0 ? .red : .primary)
@@ -2034,6 +2037,7 @@ struct AssignFundsSheet: View {
   @ObservedObject var store: BudgetStore
   let accountID: UUID
   @Environment(\.dismiss) private var dismiss
+  @AppStorage(DiscreetMode.key) private var discreet = false
   @State private var selection = Set<UUID>()
   @State private var initialSelection = Set<UUID>()
   @State private var didLoad = false
@@ -2096,7 +2100,7 @@ struct AssignFundsSheet: View {
               .foregroundStyle(.secondary)
           }
           Spacer()
-          Text(Money.string(cents: balance))
+          Text(DiscreetMode.string(cents: balance, discreet: discreet))
             .font(.headline)
             .monospacedDigit()
         }
@@ -2139,7 +2143,7 @@ struct AssignFundsSheet: View {
                   .foregroundStyle(.secondary)
               }
               Spacer()
-              Text(Money.string(cents: entry.category.remaining))
+              Text(DiscreetMode.string(cents: entry.category.remaining, discreet: discreet))
                 .font(.subheadline)
                 .monospacedDigit()
                 .foregroundStyle(.primary)
@@ -2168,6 +2172,7 @@ private struct EditPlannedSheet: View {
   @ObservedObject var store: BudgetStore
   let category: BudgetCategory
   @Environment(\.dismiss) private var dismiss
+  @AppStorage(DiscreetMode.key) private var discreet = false
   @State private var draft: String = ""
 
   var body: some View {
@@ -2178,7 +2183,7 @@ private struct EditPlannedSheet: View {
             .decimalKeyboard()
         }
         Section {
-          Text("Spent \(Money.string(cents: category.spent)) so far — remaining updates automatically.")
+          Text("Spent \(DiscreetMode.string(cents: category.spent, discreet: discreet)) so far — remaining updates automatically.")
             .font(.footnote)
             .foregroundStyle(.secondary)
         }
@@ -2214,6 +2219,7 @@ public struct MoveMoneySheet: View {
   /// cover lands while it is open — the cap must track live remaining).
   let targetID: UUID
   @Environment(\.dismiss) private var dismiss
+  @AppStorage(DiscreetMode.key) private var discreet = false
   @State private var sourceID: UUID?
   @State private var amount = ""
 
@@ -2289,7 +2295,7 @@ public struct MoveMoneySheet: View {
   private func moveForm(_ target: BudgetCategory) -> some View {
     Form {
       Section("Cover \(target.name)") {
-        Text("Over by \(Money.string(cents: max(needed, 0))) — pull budgeted money from a category with room to cover it.")
+        Text("Over by \(DiscreetMode.string(cents: max(needed, 0), discreet: discreet)) — pull budgeted money from a category with room to cover it.")
           .font(.footnote)
           .foregroundStyle(.secondary)
       }
@@ -2302,7 +2308,7 @@ public struct MoveMoneySheet: View {
           Picker("Source category", selection: $sourceID) {
             Text("Choose a category").tag(nil as UUID?)
             ForEach(sources) { source in
-              Text("\(source.name) (\(Money.string(cents: source.remaining)) available)").tag(source.id as UUID?)
+              Text("\(source.name) (\(DiscreetMode.string(cents: source.remaining, discreet: discreet)) available)").tag(source.id as UUID?)
             }
           }
         }
@@ -2314,7 +2320,7 @@ public struct MoveMoneySheet: View {
             amount = dollarsText(cents: max(needed, 0))
           }
         if sourceID != nil {
-          Text("Up to \(Money.string(cents: moveCap)) — limited by \(selectedSource?.name ?? "source")'s remaining and what \(target.name) still needs.")
+          Text("Up to \(DiscreetMode.string(cents: moveCap, discreet: discreet)) — limited by \(selectedSource?.name ?? "source")'s remaining and what \(target.name) still needs.")
             .font(.footnote)
             .foregroundStyle(.secondary)
         } else {
@@ -2323,7 +2329,7 @@ public struct MoveMoneySheet: View {
             .foregroundStyle(.secondary)
         }
         if let cents = moveCents, cents > moveCap, sourceID != nil {
-          Text("That exceeds the \(Money.string(cents: moveCap)) max.")
+          Text("That exceeds the \(DiscreetMode.string(cents: moveCap, discreet: discreet)) max.")
             .font(.footnote)
             .foregroundStyle(.red)
         }

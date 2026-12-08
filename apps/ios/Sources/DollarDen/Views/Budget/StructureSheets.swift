@@ -287,6 +287,7 @@ public struct BudgetItemDetailSheet: View {
   /// appear, saved explicitly via "Save identity".
   @State private var identityEmoji = ""
   @State private var identityColor: String?
+  @AppStorage(DiscreetMode.key) private var discreet = false
 
   public init(
     store: BudgetStore, categoryID: UUID,
@@ -398,17 +399,17 @@ public struct BudgetItemDetailSheet: View {
           Text("On hand")
             .font(.caption)
             .foregroundStyle(.secondary)
-          Text(Money.string(cents: category.remaining))
+          Text(DiscreetMode.string(cents: category.remaining, discreet: discreet))
             .font(.largeTitle.bold())
             .monospacedDigit()
             .foregroundStyle(category.isOverspent ? .red : .primary)
           Text(
-            "\(Money.string(cents: category.spent)) spent of \(Money.string(cents: category.planned)) planned"
+            "\(DiscreetMode.string(cents: category.spent, discreet: discreet)) spent of \(DiscreetMode.string(cents: category.planned, discreet: discreet)) planned"
           )
           .font(.footnote)
           .monospacedDigit()
           .foregroundStyle(.secondary)
-          BudgetProgressBar(progress: progress, pace: monthPaceFraction())
+          BudgetProgressBar(progress: progress, pace: monthPaceFraction(), overspent: category.isOverspent)
           .accessibilityLabel(
             "Spent \(Money.string(cents: category.spent)) of \(Money.string(cents: category.planned)) planned"
           )
@@ -431,7 +432,7 @@ public struct BudgetItemDetailSheet: View {
             Label("Current vs Target", systemImage: "star.circle")
             Spacer()
             Text(
-              "\(Money.string(cents: category.remaining)) of \(fund.targetAmount.map { Money.string(cents: $0) } ?? "no target")"
+              "\(DiscreetMode.string(cents: category.remaining, discreet: discreet)) of \(fund.targetAmount.map { DiscreetMode.string(cents: $0, discreet: discreet) } ?? "no target")"
             )
             .monospacedDigit()
             .foregroundStyle(.secondary)
@@ -480,7 +481,7 @@ public struct BudgetItemDetailSheet: View {
                   .foregroundStyle(.secondary)
               }
               Spacer()
-              Text(Money.string(cents: activityAmount(tx)))
+              Text(DiscreetMode.string(cents: activityAmount(tx), discreet: discreet))
                 .font(.subheadline)
                 .monospacedDigit()
             }
@@ -494,7 +495,7 @@ public struct BudgetItemDetailSheet: View {
           Text("Spent total")
             .font(.subheadline.bold())
           Spacer()
-          Text(Money.string(cents: category.spent))
+          Text(DiscreetMode.string(cents: category.spent, discreet: discreet))
             .font(.subheadline.bold())
             .monospacedDigit()
             .foregroundStyle(category.isOverspent ? .red : .primary)
@@ -595,7 +596,7 @@ public struct IdentityColorPicker: View {
             if selection?.uppercased() == hex {
               Image(systemName: "checkmark")
                 .font(.caption.bold())
-                .foregroundStyle(.white)
+                .foregroundStyle(CategoryIdentity.isLight(hex: hex) ? .black : .white)
             }
           }
         }
