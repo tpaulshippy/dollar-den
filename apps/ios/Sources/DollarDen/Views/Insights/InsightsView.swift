@@ -94,6 +94,10 @@ public struct InsightsView: View {
       ScrollView {
         contentStack
       }
+      // Bottom content margin (settings-insights-polish): the lowest card
+      // ("Budgeted vs spent" on a fresh household) must clear the tab bar /
+      // home indicator instead of clipping at the edge.
+      .contentMargins(.bottom, 24, for: .scrollContent)
       .navigationTitle("Insights")
       .task(id: trendReloadKey) {
         await load()
@@ -198,6 +202,10 @@ public struct InsightsView: View {
   private func paceCard(points: [PacePoint]) -> some View {
     let spent = points.last?.spentCumulative ?? 0
     let planned = EnvelopeMath.totalPlanned(store.month)
+    // Fresh/empty household: no plan means no pace. Show guidance instead
+    // of the degenerate "$0.00 of $0.00" line, an axes placeholder instead
+    // of an invisible chart, and no legend describing bars that aren't there.
+    let hasPlan = planned > 0 && !points.isEmpty
     // P1-4: "today" is only the device day for the CURRENT month — any
     // other month pins to its final day so the full curve reads as actuals.
     let today: Int =
@@ -212,15 +220,32 @@ public struct InsightsView: View {
           .font(.headline)
           .foregroundStyle(.primary)
           .accessibilityAddTraits(.isHeader)
-        Text("\(Money.string(cents: spent)) spent of \(Money.string(cents: planned)) budgeted")
-          .font(.subheadline)
-          .foregroundStyle(.secondary)
-          .monospacedDigit()
-        PaceChart(points: points, today: today)
-          .frame(height: 120)
-        Text("Green bars track actuals; the blue line is an even pace. Tap for the full register.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+        if hasPlan {
+          Text("\(Money.string(cents: spent)) spent of \(Money.string(cents: planned)) budgeted")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+        } else {
+          Text("Add income and categories to see your spend pace.")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        }
+        if hasPlan {
+          PaceChart(points: points, today: today)
+            .frame(height: 120)
+        } else {
+          PacePlaceholder()
+            .frame(height: 120)
+        }
+        if hasPlan {
+          Text("Green bars track actuals; the blue line is an even pace. Tap for the full register.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        } else {
+          Text("Your daily spending and an even-pace line will appear here once the month has a plan.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
       }
       .padding()
       .background(
@@ -230,7 +255,9 @@ public struct InsightsView: View {
     }
     .buttonStyle(.plain)
     .accessibilityLabel(
-      "Spend pace. \(Money.string(cents: spent)) spent of \(Money.string(cents: planned)) budgeted, day \(min(today, points.count)) of \(points.count)."
+      hasPlan
+        ? "Spend pace. \(Money.string(cents: spent)) spent of \(Money.string(cents: planned)) budgeted, day \(min(today, points.count)) of \(points.count)."
+        : "Spend pace. No plan yet — add income and categories to see your pace."
     )
     .accessibilityHint("Open all transactions")
   }
@@ -310,7 +337,10 @@ public struct InsightsView: View {
   }
 
   private var trendCard: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    // Fresh households yield a single all-zero point ([Dec(0,0)]), so
+    // `trend.isEmpty` never fires. Gate the chart on real data instead.
+    let hasTrend = trend.contains(where: { $0.planned != 0 || $0.spent != 0 })
+    return VStack(alignment: .leading, spacing: 8) {
       Text("Budgeted vs spent")
         .font(.headline)
         .accessibilityAddTraits(.isHeader)
@@ -325,8 +355,14 @@ public struct InsightsView: View {
           .font(.footnote)
           .foregroundStyle(.secondary)
       } else {
-        TrendChart(points: trend)
-          .frame(height: 140)
+        if !hasTrend {
+          Text("Trends build as months close.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        } else {
+          TrendChart(points: trend)
+            .frame(height: 140)
+        }
         ForEach(trend) { point in
           Button {
             router.monthKey = point.monthKey
@@ -532,6 +568,41 @@ public struct PaceChart: View {
       }
       .accessibilityHidden(true)
     }
+  }
+}
+
+/// Empty-state axes placeholder for the spend-pace card (fresh household):
+/// a labeled baseline + vertical axis so the card reads as "chart with no
+/// data yet" instead of blank space. Static shapes, hidden from VoiceOver —
+/// the enclosing pace card Button already exposes the conditional
+/// "Spend pace…" label, so this placeholder must not double-announce.
+public struct PacePlaceholder: View {
+  public init() {}
+
+  public var body: some View {
+    GeometryReader { proxy in
+      let width = proxy.size.width
+      let height = proxy.size.height
+      ZStack(alignment: .bottomLeading) {
+        Path { path in
+          // Vertical axis.
+          path.move(to: CGPoint(x: 0.5, y: 0))
+          path.addLine(to: CGPoint(x: 0.5, y: height))
+          // Baseline.
+          path.move(to: CGPoint(x: 0, y: height - 0.5))
+          path.addLine(to: CGPoint(x: width, y: height - 0.5))
+        }
+        .stroke(Color.secondary.opacity(0.5), lineWidth: 1)
+        // Faint even-pace guide so the empty chart hints at its future shape.
+        Path { path in
+          path.move(to: CGPoint(x: 0, y: height - 4))
+          path.addLine(to: CGPoint(x: width, y: 4))
+        }
+        .stroke(Color.secondary.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+      }
+      .accessibilityHidden(true)
+    }
+    .accessibilityHidden(true)
   }
 }
 

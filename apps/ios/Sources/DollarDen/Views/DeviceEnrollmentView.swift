@@ -19,6 +19,13 @@ import SwiftUI
 /// tap-to-show ONLY (never auto-generated on appear); the joiner pastes a
 /// code, and joining a *different* household requires an explicit second-tap
 /// gate because the switch erases this device's local budget data.
+///
+/// Navigation contract (settings-insights-polish): this view is
+/// intentionally stack-free — no `NavigationStack`/`NavigationView` inside.
+/// The host provides the chrome exactly once: Settings presents it in a
+/// sheet wrapped in one `NavigationStack` with a Done button. Adding a
+/// stack here would render a second nav bar (the "‹ More" + "‹ Settings"
+/// double-back).
 public struct DeviceEnrollmentView: View {
   /// Posted when a join succeeds; `userInfo["householdID"]` carries the new
   /// household ID so the app root rebuilds stores for it. (SettingsView
