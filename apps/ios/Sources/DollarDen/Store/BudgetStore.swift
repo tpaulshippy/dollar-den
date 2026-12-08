@@ -485,6 +485,42 @@ public final class BudgetStore: ObservableObject {
     }
   }
 
+  /// Batch import commit (plan 02 §5): N rows → existing envelopes, ONE
+  /// outbox write + ONE snapshot persist (1000 rows <2s on-device). Mirrors
+  /// `addTransaction` semantics per row (payee link, spent bump, index) but
+  /// pays the I/O once. Rows with `amountCents == 0` are skipped; negative
+  /// amounts (inflows) ride as negative-amount ordinary rows. FIDs embed in
+  /// `note` as `⟦fid:…⟧` for exact dedupe. Returns committed count.
+  @discardableResult
+  public func commitImportedTransactions(_ rows: [ImportedRow], accountID: UUID) -> Int {
+    guard account(id: accountID) != nil else { return 0 }
+    var writes: [(change: OutboxChange, monthKey: String)] = []
+    var sidecars: [OutboxChange] = []
+    var committed = 0
+    let clock = Date()
+    for row in rows {
+      guard row.amountCents != 0 else { continue }
+      var tx = BudgetTransaction(
+        date: row.date, payee: row.payee, amountCents: row.amountCents,
+        note: ImportDedupe.noteWithFID(memo: row.memo, fid: row.financialID),
+        checkNumber: row.checkNumber,
+        importedName: row.payee, accountID: accountID,
+        updatedAt: clock.addingTimeInterval(Double(committed) * 0.000_001))
+      let cars = preparePayeeLink(for: &tx, fillCategory: true, clock: tx.updatedAt)
+      sidecars.append(contentsOf: cars)
+      transactions.append(tx)
+      bumpSpent(for: tx, sign: +1)
+      indexUpsert(tx)
+      writes.append((.transaction(tx), month.monthKey))
+      committed += 1
+    }
+    guard committed > 0 else { return 0 }
+    outbox.append(contentsOf: sidecars.map { ($0, "") } + writes)
+    if !sidecars.isEmpty { savePayeeLedger() }
+    persistSnapshot()
+    return committed
+  }
+
   /// Split gate (plan 08 §3): `nil`/empty = unsplit (valid); otherwise at
   /// most 20 children (`SplitTransactionError`-style cap), non-negative
   /// amounts, Σ children == parent amount exactly. Never silent corruption:
@@ -1240,6 +1276,12 @@ public final class BudgetStore: ObservableObject {
       let partnerID = tx.transferID
       if tx.categoryID == nil && !tx.isOpeningBalance && tx.transferID == nil {
         expungedUnassignedCents += tx.amountCents
+      }
+      // Plan 02 §5: a permanently removed bank row keeps its fid in the
+      // deleted ledger, so future imports stay excluded unless the user
+      // opts into Re-import deleted.
+      if let fid = ImportDedupe.fidTag(in: tx) {
+        DeletedFIDStore.record([fid])
       }
       transactions.remove(at: idx)
       indexRemove(id: id)

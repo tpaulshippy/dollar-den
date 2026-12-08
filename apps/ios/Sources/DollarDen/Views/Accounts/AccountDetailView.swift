@@ -36,6 +36,8 @@ public struct AccountDetailView: View {
   @State private var deleteDraft = ""
   @State private var fundDetailID: UUID?
   @State private var assigning = false
+  @State private var showingImport = false
+  @State private var showingExport = false
 
   public init(store: BudgetStore, accountID: UUID, onDismissDetail: @escaping () -> Void = {}) {
     self.store = store
@@ -167,6 +169,16 @@ public struct AccountDetailView: View {
         }
       }
       Section("Recent transactions") {
+        HStack {
+          Button("Import file") { showingImport = true }
+            .buttonStyle(.plain)
+            .foregroundStyle(.green)
+          Spacer()
+          Button("Export CSV") { showingExport = true }
+            .buttonStyle(.plain)
+            .foregroundStyle(.blue)
+        }
+        .font(.footnote.bold())
         if recent.isEmpty {
           Text("Nothing here yet — new entries in this account appear here.")
             .font(.footnote)
@@ -279,6 +291,17 @@ public struct AccountDetailView: View {
           dismiss()
           onDismissDetail()
         })
+    }
+    .sheet(isPresented: $showingImport) {
+      ImportFlowView(store: store, accountID: account.id)
+    }
+    .sheet(isPresented: $showingExport) {
+      let txs = store.runQuery(
+        TransactionQuery(accountIDs: [account.id], scope: .alive)
+      ).allItems.filter { !$0.isOpeningBalance }
+      ExportCSVShareSheet(
+        csv: ImportExport.csv(transactions: txs, accountNickname: account.nickname),
+        filename: "\(account.nickname)-export.csv")
     }
   }
 
