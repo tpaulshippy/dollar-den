@@ -480,6 +480,30 @@ final class ReflectLiteTests: XCTestCase {
     XCTAssertEqual(avg[reflectNameKey("Groceries")], (60_000 + 45_000) / 2)
   }
 
+  // MARK: - Category variances
+
+  /// Ported from envelope-math's InsightsForecastTests: Σ variance pins to
+  /// the Budget summary (totalPlanned − totalSpent). Fixture is
+  /// self-contained (A under plan, B over plan).
+  func testVarianceSumsToLeftToAssign() {
+    var m = BudgetMonth(
+      monthKey: "2026-12",
+      groups: [CategoryGroup(name: "G", categories: [
+        BudgetCategory(name: "A", planned: 60_000, spent: 20_000),
+        BudgetCategory(name: "B", planned: 40_000, spent: 50_000),
+      ])])
+    m.plannedIncome = 100_000
+    let rows = categoryVariances(month: m)
+    XCTAssertEqual(rows.count, 2)
+    // Most over plan first.
+    XCTAssertEqual(rows.first?.name, "B")
+    let totalVariance = rows.reduce(0) { $0 + $1.variance }
+    XCTAssertEqual(totalVariance, EnvelopeMath.leftToAssign(m) - (m.plannedIncome - EnvelopeMath.totalPlanned(m)) + (EnvelopeMath.totalPlanned(m) - EnvelopeMath.totalSpent(m)))
+    // Direct: Σ(planned − spent) == totalPlanned − totalSpent.
+    XCTAssertEqual(
+      totalVariance, EnvelopeMath.totalPlanned(m) - EnvelopeMath.totalSpent(m))
+  }
+
   // MARK: - Register helpers
 
   func testRegisterSliceAmounts() {

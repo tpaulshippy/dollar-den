@@ -353,9 +353,13 @@ public func trendPoints(
 // with overspend-risk nudge, goal projection from fund targets, custom
 // reports (Mode × Split × Flow), CSV export, and Year-in-Review.
 //
-// Name-collision note: the sibling debt/AoM lane owns `ReflectForecast.swift`
-// (`SpendForecast`/`forecastSpend`, debt engine, `ageOfMoney`). Nothing here
-// redefines those names; a follow-up may unify the two forecast helpers.
+// Combined Reflect + debt/AoM lane (plan 04 §1 + §2 + §3): this file owns
+// both the forecast-display selectors (`BurnRateNudge`/`burnRateNudge`,
+// `GoalProjection`/`projectGoal`) and the Age-of-Money/Buffer-Score math
+// (`cashOutflowsForAoM`, `ageOfMoneyDays`, `nextMonthFundedPercent`,
+// `streakNudgeBody`); the debt payoff engine (`Loan`, `DebtStrategy`,
+// `DebtPayoffPlan`) lives in Models.swift. No separate forecast module:
+// `BurnRateNudge` supersedes the earlier `forecastSpend` sketch.
 // This file stays persistence-free: every input is caller-supplied, every
 // output is a value.
 
@@ -633,9 +637,9 @@ public func netWorthTrend(
 // MARK: - Burn-rate forecast + goal projection
 
 /// Burn-rate nudge for the live month (plan 04 §1): "at this pace you'll be
-/// $X over". Distinct from the debt-lane `SpendForecast` (see file header):
-/// this one adds the budget-crossing day (`overByDay`) that powers the
-/// "over by the 24th" copy. Pure.
+/// $X over". Historical note: this supersedes the earlier `forecastSpend`
+/// sketch — the nudge adds the budget-crossing day (`overByDay`) that powers
+/// the "over by the 24th" copy. Pure.
 public struct BurnRateNudge: Equatable {
   /// Projected month-end total at the current daily pace.
   public var projectedTotal: Int
