@@ -603,3 +603,458 @@ public struct TransactionEntrySheet: View {
     dismiss()
   }
 }
+
+// MARK: - Quick-add sheet (plan 03 §micro-interaction 1)
+//
+// Amount-first, 10-second target: a big currency-aware keypad, a
+// recents-ordered category grid of full-screen cards, and one optional
+// "what was it?" field (defaults to the category name). Prefilled with
+// today's date and the last-used account, so the common path is three taps:
+// open → pick a category → Save.
+//
+// Full-screen cards (not clipped): the grid scrolls inside a large-detent
+// sheet, cards grow vertically (`minHeight`, no fixed height, 3-line limit)
+// so Dynamic Type XXXL never clips. Static shapes only — Reduce Motion safe
+// by construction. Discreet mode masks the remaining hints.
+
+/// Recency-ordered expense categories for the quick-add grid. Categories
+/// with recent use come first (most recent first); the rest sort by spend
+/// (hot categories surface), then name. Pure for testing.
+public func recentCategoryOrder(
+  categories: [BudgetCategory],
+  transactions: [BudgetTransaction],
+  now: Date = Date(),
+  limit: Int = 12
+) -> [BudgetCategory] {
+  var lastUsed: [UUID: Date] = [:]
+  for tx in transactions where tx.isAlive {
+    let ids: [UUID?] =
+      if let splits = tx.splits, !splits.isEmpty {
+        splits.map(\.categoryID)
+      } else {
+        [tx.categoryID]
+      }
+    for id in ids {
+      guard let id else { continue }
+      if let prev = lastUsed[id] {
+        if tx.date > prev { lastUsed[id] = tx.date }
+      } else {
+        lastUsed[id] = tx.date
+      }
+    }
+  }
+  _ = now // Reserved for future recency windows (e.g. last-30d weighting).
+  return categories.sorted { a, b in
+    switch (lastUsed[a.id], lastUsed[b.id]) {
+    case let (da?, db?):
+      if da != db { return da > db }
+    case (_?, nil):
+      return true
+    case (nil, _?):
+      return false
+    case (nil, nil):
+      break
+    }
+    if a.spent != b.spent { return a.spent > b.spent }
+    return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+  }
+  .prefix(limit)
+  .map { $0 }
+}
+
+/// Amount-first quick-add. Add flow only (edits keep `TransactionEntrySheet`).
+public struct QuickAddSheet: View {
+  @ObservedObject var store: BudgetStore
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  /// Same discreet flag as Today (shared AppStorage key, per-device).
+  @AppStorage("dd.discreetToday") private var discreet = false
+
+  @State private var amountText = ""
+  @State private var categoryID: UUID?
+  @State private var what = ""
+  @State private var accountID: UUID?
+  @State private var savedWin: Bool?
+  @State private var seeded = false
+  /// Set on the first keypad press or category tap: validation errors stay
+  /// a neutral hint until the user has interacted (the amount prefills, so
+  /// an instant red "Pick a category." would scold on open).
+  @State private var interacted = false
+
+  public init(store: BudgetStore) {
+    self.store = store
+  }
+
+  /// Harness/preview seeding (mirrors `preloadedTrend` in InsightsView):
+  /// prefills amount + selection so shots show the 3-tap path. `nil`
+  /// restores the live path (prefill last amount on appear). Same module
+  /// only — the public add flow always starts blank-ish via `seed()`.
+  init(store: BudgetStore, previewAmount: String? = nil, previewCategoryID: UUID? = nil) {
+    self.store = store
+    _amountText = State(initialValue: previewAmount ?? "")
+    _categoryID = State(initialValue: previewCategoryID)
+    _seeded = State(initialValue: previewAmount != nil || previewCategoryID != nil)
+  }
+
+  private var expenseCategories: [BudgetCategory] {
+    store.month.groups.filter { !CategoryGroup.isIncomeGroupName($0.name) }
+      .flatMap(\.categories).filter { !$0.isHidden }
+  }
+
+  private var orderedCategories: [BudgetCategory] {
+    recentCategoryOrder(categories: expenseCategories, transactions: store.transactions)
+  }
+
+  private var amountCents: Int? {
+    guard let cents = centsFromDollars(amountText), cents > 0 else { return nil }
+    return cents
+  }
+
+  private var pickedCategory: BudgetCategory? {
+    expenseCategories.first(where: { $0.id == categoryID })
+  }
+
+  private var firstError: String? {
+    if amountCents == nil { return "Enter an amount." }
+    if categoryID == nil { return "Pick a category." }
+    return nil
+  }
+
+  private var monthRange: ClosedRange<Date>? {
+    let parts = store.month.monthKey.split(separator: "-").compactMap { Int($0) }
+    guard parts.count == 2 else { return nil }
+    var comps = DateComponents()
+    comps.year = parts[0]
+    comps.month = parts[1]
+    comps.day = 1
+    let calendar = Calendar.current
+    guard let start = calendar.date(from: comps),
+      let next = calendar.date(byAdding: .month, value: 1, to: start)
+    else { return nil }
+    return start...(next.addingTimeInterval(-1))
+  }
+
+  public var body: some View {
+    NavigationStack {
+      ScrollView {
+        formContent
+      }
+      .navigationTitle("Quick add")
+      .inlineNavTitle()
+      .onAppear(perform: seed)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel") { dismiss() }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Save", action: save)
+            .disabled(firstError != nil)
+        }
+      }
+    }
+    .presentationDetents([.medium, .large])
+  }
+
+  /// Sheet content without navigation/scroll chrome, for the screenshot
+  /// harness (`ImageRenderer` cannot host those containers). Public for the
+  /// harness only.
+  public var formContent: some View {
+    VStack(spacing: 16) {
+      amountDisplay
+      QuickAmountKeypad(text: $amountText, onKey: { interacted = true })
+      categoryGrid
+      whatField
+      if let savedWin {
+        winBanner(win: savedWin)
+      } else if let firstError {
+        Text(interacted ? firstError : "Enter an amount, pick a category, save.")
+          .font(.footnote)
+          .foregroundStyle(interacted ? .red : .secondary)
+          .accessibilityLabel("Cannot save yet: \(firstError)")
+      }
+    }
+    .padding()
+  }
+
+  // MARK: Sections
+
+  private var amountDisplay: some View {
+    VStack(spacing: 2) {
+      Text(amountText.isEmpty ? Money.string(cents: 0) : formattedAmount)
+        .font(.system(size: 44, weight: .bold, design: .rounded))
+        .monospacedDigit()
+        .minimumScaleFactor(0.5)
+        .lineLimit(1)
+      Text(dateLine)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+    .frame(maxWidth: .infinity)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("Amount \(spokenAmount). \(dateLine)")
+  }
+
+  private var formattedAmount: String {
+    if let cents = centsFromDollars(amountText) {
+      return Money.string(cents: cents)
+    }
+    return amountText
+  }
+
+  private var spokenAmount: String {
+    if let cents = amountCents {
+      return Money.string(cents: cents)
+    }
+    return "nothing entered"
+  }
+
+  private var dateLine: String {
+    let today = Date()
+    let clamped: Date
+    if let range = monthRange {
+      clamped = min(max(today, range.lowerBound), range.upperBound)
+    } else {
+      clamped = today
+    }
+    let account = accountID.flatMap { id in
+      store.openAccounts.first(where: { $0.id == id })?.nickname
+    }
+    let whereLine = account.map { " · \($0)" } ?? ""
+    return "\(clamped.formatted(.dateTime.month(.abbreviated).day()))\(whereLine)"
+  }
+
+  private var categoryGrid: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Category")
+        .font(.headline)
+        .accessibilityAddTraits(.isHeader)
+      if orderedCategories.isEmpty {
+        Text("No categories yet — add some in the Budget tab first.")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      } else {
+        LazyVGrid(
+          columns: [GridItem(.adaptive(minimum: 104), spacing: 10)], spacing: 10
+        ) {
+          ForEach(orderedCategories) { category in
+            QuickCategoryCard(
+              category: category, selected: category.id == categoryID,
+              discreet: discreet
+            )
+            .onTapGesture {
+              pick(category)
+            }
+            .accessibilityAddTraits(category.id == categoryID ? .isSelected : [])
+            .accessibilityLabel(
+              "\(category.name), \(discreet ? "amount hidden" : "\(Money.string(cents: category.remaining)) left"). Pick category.")
+            .accessibilityHint("Double tap to pick \(category.name)")
+          }
+        }
+      }
+    }
+  }
+
+  private var whatField: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text("What was it? (optional)")
+        .font(.headline)
+        .accessibilityAddTraits(.isHeader)
+      TextField(
+        "Defaults to the category name", text: $what)
+        .padding(10)
+        .background(
+          RoundedRectangle(cornerRadius: 10)
+            .fill(Color.secondary.opacity(0.1))
+        )
+        .accessibilityLabel("What was it, optional")
+        .accessibilityHint("Defaults to the category name when blank")
+    }
+  }
+
+  private func winBanner(win: Bool) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: win ? "party.popper" : "info.circle")
+        .foregroundStyle(win ? .green : .orange)
+        .accessibilityHidden(true)
+      Text(
+        win ? "Under budget 🎉 — nicely paced."
+          : "Saved. Over plan — adjust or roll over when ready.")
+        .font(.footnote)
+        .foregroundStyle(win ? .green : .primary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding()
+    .background(
+      RoundedRectangle(cornerRadius: 12)
+        .fill((win ? Color.green : Color.orange).opacity(0.12))
+    )
+    .accessibilityLabel(
+      win ? "Saved. Under budget." : "Saved. Over plan.")
+  }
+
+  // MARK: Keypad + save
+
+  private func pick(_ category: BudgetCategory) {
+    interacted = true
+    if reduceMotion {
+      categoryID = category.id
+    } else {
+      withAnimation(.easeInOut(duration: 0.15)) {
+        categoryID = category.id
+      }
+    }
+    BudgetHaptics.light()
+  }
+
+  private func seed() {
+    guard !seeded else { return }
+    seeded = true
+    accountID = store.defaultAccountID()
+    // 3-tap path: prefill the last amount so open → category → Save works.
+    if let last = store.transactions.filter({ $0.isAlive && !$0.isOpeningBalance })
+      .sorted(by: { $0.date > $1.date }).first
+    {
+      amountText = dollarsText(cents: abs(last.amountCents))
+    }
+  }
+
+  private func save() {
+    guard let cents = amountCents, let category = pickedCategory else { return }
+    var today = Date()
+    if let range = monthRange {
+      today = min(max(today, range.lowerBound), range.upperBound)
+    }
+    let trimmed = what.trimmingCharacters(in: .whitespacesAndNewlines)
+    store.addTransaction(
+      BudgetTransaction(
+        date: today,
+        payee: trimmed.isEmpty ? category.name : trimmed,
+        categoryID: category.id,
+        amountCents: cents,
+        accountID: accountID))
+    let remaining = (expenseCategories.first(where: { $0.id == category.id })?.remaining) ?? 0
+    savedWin = remaining >= 0
+    BudgetHaptics.success()
+    if reduceMotion {
+      dismiss()
+    } else {
+      // Let the win banner land for a beat, then close.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+        dismiss()
+      }
+    }
+  }
+}
+
+/// Big touch targets for the amount-first keypad. Static buttons (no
+/// animation) — Reduce Motion safe by construction.
+private struct QuickAmountKeypad: View {
+  @Binding var text: String
+  var onKey: () -> Void = {}
+
+  private let rows: [[String]] = [
+    ["1", "2", "3"],
+    ["4", "5", "6"],
+    ["7", "8", "9"],
+    [".", "0", "⌫"],
+  ]
+
+  var body: some View {
+    VStack(spacing: 8) {
+      ForEach(rows, id: \.self) { row in
+        HStack(spacing: 8) {
+          ForEach(row, id: \.self) { key in
+            Button {
+              press(key)
+            } label: {
+              Text(key)
+                .font(.title2.bold())
+                .monospacedDigit()
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 52)
+                .background(
+                  RoundedRectangle(cornerRadius: 10)
+                    .fill(Color.secondary.opacity(0.12))
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(key == "⌫" ? "Delete last digit" : key)
+          }
+        }
+      }
+    }
+    .accessibilityLabel("Amount keypad")
+  }
+
+  private func press(_ key: String) {
+    onKey()
+    if key == "⌫" {
+      if !text.isEmpty { text.removeLast() }
+      return
+    }
+    if key == "." {
+      if text.contains(".") { return }
+      text = text.isEmpty ? "0." : text + "."
+      return
+    }
+    // Cap: 7 integer digits + optional .cc (never traps the parser).
+    let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+    if parts.count == 2, parts[1].count >= 2 { return }
+    if parts.count == 1 {
+      let intDigits = parts[0].drop(while: { $0 == "0" }).count
+      if intDigits >= 7 { return }
+    }
+    text += key
+  }
+}
+
+// MARK: - iOS-only inline title (no-op on macOS so `swift build` keeps working)
+
+extension View {
+  @ViewBuilder
+  func inlineNavTitle() -> some View {
+    #if os(iOS)
+      self.navigationBarTitleDisplayMode(.inline)
+    #else
+      self
+    #endif
+  }
+}
+
+/// Full-screen category card: grows vertically, never clips at XXXL.
+private struct QuickCategoryCard: View {
+  var category: BudgetCategory
+  var selected: Bool
+  var discreet: Bool
+
+  var body: some View {
+    VStack(spacing: 4) {
+      Text(String(category.name.prefix(1)).uppercased())
+        .font(.title3.bold())
+        .frame(width: 36, height: 36)
+        .background(Circle().fill(selected ? Color.accentColor : Color.secondary.opacity(0.15)))
+        .foregroundStyle(selected ? .white : .primary)
+        .accessibilityHidden(true)
+      Text(category.name)
+        .font(.subheadline.bold())
+        .multilineTextAlignment(.center)
+        .lineLimit(3)
+        .minimumScaleFactor(0.8)
+        .fixedSize(horizontal: false, vertical: true)
+      Text(discreet ? "•••" : Money.string(cents: category.remaining))
+        .font(.caption)
+        .monospacedDigit()
+        .foregroundStyle(category.isOverspent ? .red : .secondary)
+    }
+    .frame(maxWidth: .infinity, minHeight: 96)
+    .padding(8)
+    .background(
+      RoundedRectangle(cornerRadius: 12)
+        .fill(selected ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.1))
+        .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 2)
+    )
+    .contentShape(Rectangle())
+  }
+}

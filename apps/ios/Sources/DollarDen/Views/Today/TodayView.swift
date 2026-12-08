@@ -1,19 +1,277 @@
 import Foundation
 import SwiftUI
 
-// MARK: - Today digest (plan 14 §4.1)
+// MARK: - Today tab (plan 03: Dime + Squirrel shell)
 //
-// The glanceable layer: time-aware greeting, month summary, top
-// categories, attention list with deep links, recent activity with
-// jump-to-edit, and empty/new-household states. Read-only over the store
-// (plus coordinator descriptors for the rollover-draft signal).
+// Today-first, not Budget-first. The hero is safe-to-spend (day + week) with
+// a pace ring — not total balance — framed as a weekly allowance. Below it:
+// a GitHub-style heatmap strip (from `paceCurve`), upcoming bills, attention
+// items with deep links, and recent activity. A prominent `+` opens the
+// amount-first quick-add sheet (see `QuickAddSheet` in EntrySheets.swift).
+//
+// All numbers derive from the store snapshot read-only. Charts are custom
+// static shapes (renderer-safe, no animation → Reduce Motion safe by
+// construction). Amounts respect the discreet toggle (masked as •••).
+//
+// Dime shape: system-first chrome, SF tabular, true-black dark (system
+// backgrounds, no hard whites), one warm accent per status.
+// Squirrel voice: plain-English, playful, never scolding.
 
-/// Today tab root. ScrollView + cards (renderer-safe); all numbers route
-/// somewhere via `router`.
+// MARK: - Pure helpers (unit-tested in TodayHeroTests)
+
+/// Safe-to-spend guidance derived from the month snapshot.
+public struct SafeSpend: Equatable {
+  /// Money left to spend this month (planned − spent incl. unassigned).
+  public var remaining: Int
+  /// Guidance for today (remaining ÷ days left, floored at 0).
+  public var day: Int
+  /// Guidance for the next 7 days.
+  public var week: Int
+  public var daysLeft: Int
+  public var daysInMonth: Int
+  /// Fraction of planned budget already spent (for the pace ring).
+  public var progress: Double
+  /// Fraction of the month elapsed (optimal-pace triangle marker).
+  public var paceTarget: Double
+
+  public init(
+    remaining: Int, day: Int, week: Int, daysLeft: Int, daysInMonth: Int,
+    progress: Double, paceTarget: Double
+  ) {
+    self.remaining = remaining
+    self.day = day
+    self.week = week
+    self.daysLeft = daysLeft
+    self.daysInMonth = daysInMonth
+    self.progress = progress
+    self.paceTarget = paceTarget
+  }
+}
+
+public enum SpendStatus: Equatable {
+  /// Under 85% of planned: calm green.
+  case onTrack
+  /// 85–100%: amber nudge, never scolding.
+  case nudge
+  /// Over planned: gentle red with guidance.
+  case over
+}
+
+public func spendStatus(progress: Double) -> SpendStatus {
+  if progress >= 1 { return .over }
+  if progress >= 0.85 { return .nudge }
+  return .onTrack
+}
+
+/// Safe-to-spend from one store read. `spent` must equal the Budget summary
+/// number (assigned spend + unassigned rows + expunged ledger) — the caller
+/// passes `MonthDigest.spent` so the hero can never drift from the tab.
+public func safeSpend(
+  planned: Int,
+  spent: Int,
+  monthKey: String,
+  now: Date = Date(),
+  calendar: Calendar = .current
+) -> SafeSpend {
+  let parts = monthKey.split(separator: "-").compactMap { Int($0) }
+  var daysInMonth = 30
+  var daysLeft = 1
+  if parts.count == 2,
+    let start = calendar.date(
+      from: DateComponents(year: parts[0], month: parts[1], day: 1)),
+    let range = calendar.range(of: .day, in: .month, for: start)
+  {
+    daysInMonth = range.count
+    let today = calendar.component(.day, from: now)
+    let thisMonth = calendar.dateComponents([.year, .month], from: now)
+    if thisMonth.year == parts[0], thisMonth.month == parts[1] {
+      daysLeft = max(daysInMonth - today + 1, 1)
+    } else if let nowMonthStart = calendar.date(
+      from: DateComponents(year: thisMonth.year, month: thisMonth.month, day: 1)),
+      start > nowMonthStart
+    {
+      // Future month: the whole month is ahead.
+      daysLeft = daysInMonth
+    } else {
+      // Past month: nothing left to pace.
+      daysLeft = 1
+    }
+  }
+  let remaining = planned - spent
+  let day = remaining <= 0 ? 0 : remaining / daysLeft
+  let progress = planned > 0 ? Double(max(spent, 0)) / Double(planned) : 0
+  let elapsed: Double
+  if daysInMonth > 0 {
+    let comps = calendar.dateComponents([.year, .month], from: now)
+    if parts.count == 2, comps.year == parts[0], comps.month == parts[1] {
+      elapsed = Double(min(calendar.component(.day, from: now), daysInMonth))
+        / Double(daysInMonth)
+    } else {
+      elapsed = 1
+    }
+  } else {
+    elapsed = 1
+  }
+  // The week guidance never exceeds what is actually left: near month-end
+  // day*7 would promise more than `remaining` (e.g. on the last day
+  // day == remaining, so an uncapped week shows 7× the money left).
+  let week = min(day * 7, max(remaining, 0))
+  return SafeSpend(
+    remaining: remaining, day: day, week: week, daysLeft: daysLeft,
+    daysInMonth: daysInMonth, progress: progress, paceTarget: elapsed)
+}
+
+/// One heatmap cell: calendar day + spend that day.
+public struct DaySpend: Equatable {
+  public var day: Int
+  public var cents: Int
+
+  public init(day: Int, cents: Int) {
+    self.day = day
+    self.cents = cents
+  }
+}
+
+/// Per-day spend deltas from the cumulative pace curve. Pure.
+public func dailySpend(curve: [PacePoint]) -> [DaySpend] {
+  var prev = 0
+  return curve.map { point in
+    let delta = max(point.spentCumulative - prev, 0)
+    prev = point.spentCumulative
+    return DaySpend(day: point.day, cents: delta)
+  }
+}
+
+/// Heat intensity bucket 0–4 for a day, relative to the month's max day.
+public func heatBucket(cents: Int, maxCents: Int) -> Int {
+  guard cents > 0, maxCents > 0 else { return 0 }
+  let frac = Double(cents) / Double(maxCents)
+  if frac >= 0.75 { return 4 }
+  if frac >= 0.5 { return 3 }
+  if frac >= 0.25 { return 2 }
+  return 1
+}
+
+/// One upcoming bill row. Pure data; the view deep-links each kind.
+public struct UpcomingItem: Equatable, Identifiable {
+  public var id: String
+  public var title: String
+  public var detail: String
+  public var kind: Kind
+
+  public enum Kind: Equatable {
+    case paycheck(id: UUID)
+    case fundDue(id: UUID)
+  }
+
+  public init(id: String, title: String, detail: String, kind: Kind) {
+    self.id = id
+    self.title = title
+    self.detail = detail
+    self.kind = kind
+  }
+}
+
+/// Upcoming bills from paycheck expectations + fund due dates. Pure.
+/// Excludes held-for-next-month rows (they belong to next month's pickup).
+/// Sorted by due date (dateless paychecks last), so the rail reads as a
+/// timeline instead of paychecks-then-funds.
+public func upcomingItems(
+  expectations: [IncomeExpectation],
+  received: (IncomeExpectation) -> Int,
+  funds: [(category: BudgetCategory, state: FundState)],
+  now: Date = Date(),
+  calendar: Calendar = .current,
+  limit: Int = 3
+) -> [UpcomingItem] {
+  var dated: [(date: Date?, item: UpcomingItem)] = []
+  let startOfToday = calendar.startOfDay(for: now)
+  for row in expectations where !row.tombstone && !row.heldForNextMonth {
+    let got = received(row)
+    let missing = row.expectedAmount - got
+    guard missing > 0 else { continue }
+    if let due = row.expectedDate {
+      let days = calendar.dateComponents(
+        [.day], from: startOfToday, to: calendar.startOfDay(for: due)).day ?? 0
+      if days < -30 { continue }
+      let when: String
+      if days < 0 {
+        when = "was expected \(-days)d ago"
+      } else if days == 0 {
+        when = "expected today"
+      } else if days == 1 {
+        when = "expected tomorrow"
+      } else if days <= 14 {
+        when = "expected in \(days)d"
+      } else {
+        continue
+      }
+      dated.append(
+        (due,
+         UpcomingItem(
+           id: "pay-\(row.id.uuidString)", title: row.name,
+           detail: "\(Money.string(cents: missing)) still to come — \(when)",
+           kind: .paycheck(id: row.id))))
+    } else {
+      dated.append(
+        (nil,
+         UpcomingItem(
+           id: "pay-\(row.id.uuidString)", title: row.name,
+           detail: "\(Money.string(cents: missing)) still to come this month",
+           kind: .paycheck(id: row.id))))
+    }
+  }
+  for entry in funds where entry.state.isAlive {
+    guard let due = entry.state.dueDate else { continue }
+    let days = calendar.dateComponents(
+      [.day], from: startOfToday, to: calendar.startOfDay(for: due)).day ?? 0
+    guard days >= -7, days <= 30 else { continue }
+    let when: String
+    if days < 0 {
+      when = "was due \(-days)d ago"
+    } else if days == 0 {
+      when = "due today"
+    } else if days == 1 {
+      when = "due tomorrow"
+    } else {
+      when = "due in \(days)d"
+    }
+    let target = entry.state.targetAmount.map { Money.string(cents: $0) } ?? "no target"
+    dated.append(
+      (due,
+       UpcomingItem(
+         id: "fund-\(entry.state.id.uuidString)", title: entry.category.name,
+         detail: "\(Money.string(cents: entry.category.remaining)) of \(target) — \(when)",
+         kind: .fundDue(id: entry.category.id))))
+  }
+  // Earliest due first; dateless paychecks sink to the end in stable order.
+  dated.sort { lhs, rhs in
+    switch (lhs.date, rhs.date) {
+    case let (l?, r?): return l < r
+    case (.some, .none): return true
+    case (.none, .some): return false
+    case (.none, .none): return false
+    }
+  }
+  return Array(dated.prefix(limit).map(\.item))
+}
+
+// MARK: - Today view
+
+/// Today tab root. ScrollView + cards (renderer-safe); the hero routes to
+/// Budget, categories route to filtered Track, recents route to edit.
 public struct TodayView: View {
   @ObservedObject var store: BudgetStore
   var coordinator: MonthStore?
   @ObservedObject var router: DenRouter
+  /// Discreet mode (plan 03): masks money as •••. Per-device, never synced.
+  @AppStorage("dd.discreetToday") private var discreet = false
+  /// Work-hours toggle (Finance Squirrel steal): show "≈ Xh of work" under
+  /// the hero. Wage is per-device (AppStorage cents/hour), never synced.
+  @AppStorage("dd.showWorkHours") private var showWorkHours = false
+  @AppStorage("dd.hourlyWageCents") private var hourlyWageCents: Int = 2500
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var showingQuickAdd = false
 
   public init(store: BudgetStore, coordinator: MonthStore? = nil, router: DenRouter) {
     self.store = store
@@ -42,12 +300,103 @@ public struct TodayView: View {
       && store.transactions.isEmpty
   }
 
+  private var heroSpend: SafeSpend {
+    let d = digest
+    return safeSpend(
+      planned: EnvelopeMath.totalPlanned(store.month),
+      spent: d.spent,
+      monthKey: store.month.monthKey)
+  }
+
+  private var curve: [PacePoint] {
+    paceCurve(month: store.month, transactions: store.transactions)
+  }
+
+  private var upcoming: [UpcomingItem] {
+    upcomingItems(
+      expectations: store.liveExpectations,
+      received: { store.receivedAmount(for: $0) },
+      funds: store.liveFunds)
+  }
+
+  private var pendingSyncCount: Int {
+    store.pendingUploadTransactionIDs.count
+  }
+
   public var body: some View {
     NavigationStack {
       ScrollView {
         contentStack
       }
       .navigationTitle("Today")
+      .toolbar {
+        ToolbarItem(placement: .secondaryAction) {
+          Button {
+            withMotion { discreet.toggle() }
+          } label: {
+            Image(systemName: discreet ? "eye.slash" : "eye")
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(discreet ? "Show amounts" : "Hide amounts")
+          .accessibilityHint("Discreet mode masks money on this screen")
+        }
+        ToolbarItem(placement: .primaryAction) {
+          Button {
+            showingQuickAdd = true
+          } label: {
+            Label("Add transaction", systemImage: "plus")
+          }
+          .accessibilityLabel("Add transaction")
+          .accessibilityHint("Log spending in under 10 seconds")
+        }
+      }
+      .sheet(isPresented: $showingQuickAdd) {
+        QuickAddSheet(store: store)
+      }
+      .onAppear {
+        claimQuickAdd()
+        writeWidgetSnapshot()
+      }
+      .onChange(of: router.quickAddRequested) { _, requested in
+        if requested {
+          _ = router.consumeQuickAdd()
+          showingQuickAdd = true
+        }
+      }
+      // The hero paces plan totals AND amounts: a plan edit or an amount
+      // edit keeps `transactions.count` fixed while moving `spent`/`assigned`,
+      // so observe the actual snapshot inputs (plus the month) instead of the
+      // count. Stale widget snapshots (P1-1) came from watching the count.
+      .onChange(of: digest.spent) { _, _ in writeWidgetSnapshot() }
+      .onChange(of: digest.assigned) { _, _ in writeWidgetSnapshot() }
+      .onChange(of: store.month.monthKey) { _, _ in writeWidgetSnapshot() }
+    }
+  }
+
+  private func claimQuickAdd() {
+    if router.quickAddRequested {
+      _ = router.consumeQuickAdd()
+      showingQuickAdd = true
+    }
+  }
+
+  /// Best-effort widget handoff (plan 03 design-first): no store changes,
+  /// no network — the widget reads this file on its next timeline refresh.
+  private func writeWidgetSnapshot() {
+    let snapshot = makeTodayWidgetSnapshot(
+      month: store.month,
+      transactions: store.transactions,
+      expungedUnassignedCents: store.expungedUnassignedCents)
+    if let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+      TodaySnapshotStore.write(snapshot, to: base)
+    }
+  }
+
+  private func withMotion(_ apply: () -> Void) {
+    if reduceMotion {
+      apply()
+    } else {
+      withAnimation(.easeInOut(duration: 0.2), apply)
     }
   }
 
@@ -57,13 +406,17 @@ public struct TodayView: View {
     // The digest builds ONCE per body evaluation (plan 14 review P1-5):
     // the cards slice it instead of each recomputing sorts/filters.
     let d = digest
+    let hero = heroSpend
+    let days = dailySpend(curve: curve)
+    let coming = upcoming
     return VStack(spacing: 16) {
       if isNewHousehold {
         welcomeCard
       } else {
         greetingHeader
-        summaryCard(digest: d)
-        topCategoriesCard(tops: d.topCategories)
+        safeSpendHero(hero)
+        heatmapCard(days: days)
+        upcomingCard(items: coming)
         attentionCard(items: d.attention)
         recentsCard(recents: d.recents)
       }
@@ -74,132 +427,275 @@ public struct TodayView: View {
   // MARK: Sections
 
   private var greetingHeader: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      Text("\(dayGreeting()), here's your money.")
-        .font(.title2.bold())
-        .accessibilityAddTraits(.isHeader)
-      Text(store.month.monthKey.monthTitle)
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
+    HStack(alignment: .top) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text("\(dayGreeting()), here's your money.")
+          .font(.title2.bold())
+          .accessibilityAddTraits(.isHeader)
+        Text(store.month.monthKey.monthTitle)
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+      }
+      Spacer()
+      syncDot
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .combine)
     .accessibilityLabel("\(dayGreeting()). \(store.month.monthKey.monthTitle) summary.")
   }
 
-  private func summaryCard(digest d: MonthDigest) -> some View {
-    let income = max(d.plannedIncome, 0)
-    let spentFrac = income > 0 ? Double(min(d.spent, income)) / Double(income) : 0
-    let assignedFrac = income > 0 ? Double(min(d.assigned, income)) / Double(income) : 0
-    return Button {
-      router.tab = .budget
-    } label: {
-      VStack(alignment: .leading, spacing: 8) {
-        summaryRow(label: "Planned income", cents: d.plannedIncome)
-        summaryRow(label: "Placed", cents: d.assigned)
-        summaryRow(label: "Spent", cents: d.spent)
-        HStack {
-          Text("Ready to place")
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-          Spacer()
-          Text(Money.string(cents: d.leftToAssign))
-            .font(.headline)
-            .monospacedDigit()
-            .foregroundStyle(d.leftToAssign == 0 ? .green : (d.leftToAssign > 0 ? .orange : .red))
-        }
-        .accessibilityLabel("Ready to place, \(Money.string(cents: d.leftToAssign))")
-        GeometryReader { proxy in
-          let width = proxy.size.width
-          ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 4)
-              .fill(Color.secondary.opacity(0.2))
-              .frame(height: 8)
-            RoundedRectangle(cornerRadius: 4)
-              .fill(Color.blue.opacity(0.7))
-              .frame(width: width * assignedFrac, height: 8)
-            RoundedRectangle(cornerRadius: 4)
-              .fill(Color.green)
-              .frame(width: width * spentFrac, height: 8)
-          }
-          .frame(height: 8)
-        }
-        .frame(height: 8)
+  /// Truthful sync dot (plan 03): green when everything is uploaded, amber
+  /// with a count while the outbox still holds this device's changes.
+  private var syncDot: some View {
+    HStack(spacing: 4) {
+      Circle()
+        .fill(pendingSyncCount == 0 ? Color.green : Color.orange)
+        .frame(width: 8, height: 8)
         .accessibilityHidden(true)
-        Text("Placed \(Money.string(cents: d.assigned)) of \(Money.string(cents: d.plannedIncome)) planned; spent \(Money.string(cents: d.spent)).")
-          .font(.caption)
+      if pendingSyncCount > 0 {
+        Text("\(pendingSyncCount)")
+          .font(.caption2.bold())
+          .monospacedDigit()
           .foregroundStyle(.secondary)
-          .accessibilityLabel(
-            "Placed \(Money.string(cents: d.assigned)) of \(Money.string(cents: d.plannedIncome)) planned income. Spent \(Money.string(cents: d.spent)).")
-        if d.plannedIncome == 0 && d.assigned == 0 && d.spent == 0 {
-          Text("Log your first transaction in Track to start your history.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
       }
-      .padding()
-      .background(
-        RoundedRectangle(cornerRadius: 12)
-          .fill(Color.secondary.opacity(0.12))
-      )
     }
-    .buttonStyle(.plain)
-    .accessibilityHint("Open the Budget tab")
+    .accessibilityLabel(
+      pendingSyncCount == 0
+        ? "All changes synced" : "\(pendingSyncCount) changes waiting to sync")
   }
 
-  private func summaryRow(label: String, cents: Int) -> some View {
-    HStack {
-      Text(label)
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-      Spacer()
-      Text(Money.string(cents: cents))
-        .font(.subheadline)
-        .monospacedDigit()
+  // MARK: Safe-to-spend hero
+
+  private func safeSpendHero(_ hero: SafeSpend) -> some View {
+    let status = spendStatus(progress: hero.progress)
+    return VStack(alignment: .leading, spacing: 12) {
+      Button {
+        router.tab = .budget
+      } label: {
+        HStack(spacing: 16) {
+          PaceRing(progress: hero.progress, target: hero.paceTarget, status: status)
+            .frame(width: 84, height: 84)
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Safe to spend today")
+              .font(.subheadline)
+              .foregroundStyle(.secondary)
+              .accessibilityAddTraits(.isHeader)
+            Text(masked(hero.day))
+              .font(.largeTitle.bold())
+              .monospacedDigit()
+              .minimumScaleFactor(0.6)
+              .lineLimit(1)
+              .foregroundStyle(heroColor(status))
+            Text("this week: \(masked(hero.week))")
+              .font(.subheadline.bold())
+              .monospacedDigit()
+              .foregroundStyle(.primary)
+          }
+          Spacer()
+          Image(systemName: "chevron.right")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(
+        "Safe to spend \(Money.string(cents: hero.day)) today, \(Money.string(cents: hero.week)) this week. \(heroCopy(hero, status: status))")
+      .accessibilityHint("Open the Budget tab")
+      Text(heroCopy(hero, status: status))
+        .font(.footnote)
+        .foregroundStyle(status == .over ? .red : .secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      if showWorkHours, hourlyWageCents > 0 {
+        Text("That's ≈ \(workHours(cents: hero.day)) of work — money keeps you free.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityLabel("Safe to spend today equals \(workHours(cents: hero.day)) of work.")
+      }
+      HStack(spacing: 12) {
+        Button {
+          showingQuickAdd = true
+        } label: {
+          Label("Log spending", systemImage: "plus.circle.fill")
+            .font(.subheadline.bold())
+            .foregroundStyle(.green)
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Log spending now")
+        .accessibilityHint("Opens the quick-add sheet")
+        Spacer()
+        Button {
+          withMotion { showWorkHours.toggle() }
+        } label: {
+          Text(showWorkHours ? "Hide work hours" : "Show work hours")
+            .font(.caption.bold())
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(showWorkHours ? "Hide work-hours equivalent" : "Show work-hours equivalent")
+      }
     }
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(label), \(Money.string(cents: cents))")
+    .padding()
+    .background(
+      RoundedRectangle(cornerRadius: 12)
+        .fill(Color.secondary.opacity(0.12))
+    )
+  }
+
+  private func workHours(cents: Int) -> String {
+    let hours = Double(max(cents, 0)) / Double(max(hourlyWageCents, 1))
+    if hours < 0.1 { return "a few minutes" }
+    if hours < 1 { return "\(Int((hours * 60).rounded())) min" }
+    return String(format: "%.1fh", hours)
+  }
+
+  private func masked(_ cents: Int) -> String {
+    discreet ? "•••" : Money.string(cents: cents)
+  }
+
+  private func heroColor(_ status: SpendStatus) -> Color {
+    switch status {
+    case .onTrack: return .green
+    case .nudge: return .orange
+    case .over: return .red
+    }
+  }
+
+  private func heroCopy(_ hero: SafeSpend, status: SpendStatus) -> String {
+    switch status {
+    case .over:
+      let over = -hero.remaining
+      return "\(Money.string(cents: over)) over — adjust or roll over? No scolding, just math."
+    case .nudge:
+      return "\(masked(hero.remaining)) left for the next \(hero.daysLeft) day\(hero.daysLeft == 1 ? "" : "s") — pacing close to plan."
+    case .onTrack:
+      if hero.remaining <= 0 && hero.progress <= 0 {
+        return "Nothing placed yet — fund your first envelope to start pacing."
+      }
+      return "\(masked(hero.remaining)) left for the next \(hero.daysLeft) day\(hero.daysLeft == 1 ? "" : "s")."
+    }
+  }
+
+  // MARK: Heatmap
+
+  private func heatmapCard(days: [DaySpend]) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text("Daily rhythm")
+          .font(.headline)
+          .accessibilityAddTraits(.isHeader)
+        Spacer()
+        Text("this month")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      if days.isEmpty {
+        Text("No days yet — your spending rhythm appears here.")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+      } else {
+        HeatmapStrip(days: days)
+          .accessibilityHidden(true)
+        heatmapLegend(days: days)
+      }
+    }
+    .padding()
+    .background(
+      RoundedRectangle(cornerRadius: 12)
+        .fill(Color.secondary.opacity(0.12))
+    )
+    .accessibilityLabel(heatmapSummary(days: days))
+  }
+
+  private func heatmapLegend(days: [DaySpend]) -> some View {
+    let active = days.filter { $0.cents > 0 }.count
+    let total = days.reduce(0) { $0 + $1.cents }
+    return Text("\(active) active day\(active == 1 ? "" : "s") · \(masked(total)) total")
+      .font(.caption)
+      .monospacedDigit()
+      .foregroundStyle(.secondary)
+  }
+
+  private func heatmapSummary(days: [DaySpend]) -> String {
+    let active = days.filter { $0.cents > 0 }.count
+    let total = days.reduce(0) { $0 + $1.cents }
+    return "Daily rhythm. \(active) active days, \(Money.string(cents: total)) total this month."
+  }
+
+  // MARK: Upcoming
+
+  private func upcomingIcon(_ item: UpcomingItem) -> String {
+    switch item.kind {
+    case .paycheck: return "dollarsign.circle"
+    case .fundDue: return "calendar"
+    }
   }
 
   @ViewBuilder
-  private func topCategoriesCard(tops: [MonthDigest.TopCategory]) -> some View {
-    if !tops.isEmpty {
-      VStack(alignment: .leading, spacing: 8) {
-        Text("Top spending")
-          .font(.headline)
-          .accessibilityAddTraits(.isHeader)
-        ForEach(tops, id: \.id) { top in
+  private func upcomingCard(items: [UpcomingItem]) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Coming up")
+        .font(.headline)
+        .accessibilityAddTraits(.isHeader)
+      if items.isEmpty {
+        Text("Nothing on the horizon — paychecks you expect and fund due dates land here.")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      } else {
+        ForEach(items) { item in
           Button {
-            router.showTransactions(TransactionQuery(categoryIDs: [top.id], includeUnassigned: false))
+            switch item.kind {
+            case .paycheck:
+              router.tab = .budget
+            case .fundDue(let id):
+              router.showTransactions(
+                TransactionQuery(categoryIDs: [id], includeUnassigned: false))
+            }
           } label: {
-            VStack(alignment: .leading, spacing: 4) {
-              HStack {
-                Text(top.name)
+            HStack(spacing: 10) {
+              Image(systemName: upcomingIcon(item))
+                .foregroundStyle(.blue)
+                .frame(width: 24)
+                .accessibilityHidden(true)
+              VStack(alignment: .leading, spacing: 1) {
+                Text(item.title)
                   .font(.subheadline)
                   .foregroundStyle(.primary)
-                Spacer()
-                Text(Money.string(cents: top.spent))
-                  .font(.subheadline)
-                  .monospacedDigit()
+                Text(discreet ? item.detail.maskedAmounts : item.detail)
+                  .font(.caption)
                   .foregroundStyle(.secondary)
+                  .fixedSize(horizontal: false, vertical: true)
               }
-              BudgetProgressBar(progress: top.share, tint: .green)
+              Spacer()
+              Image(systemName: "chevron.right")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-          .accessibilityLabel(
-            "\(top.name), spent \(Money.string(cents: top.spent)), \(Int(top.share * 100)) percent of spending. Show transactions.")
+          // Discreet mode masks VoiceOver too: the spoken label uses the
+          // same masked string the row renders, never the raw detail.
+          .accessibilityLabel("\(item.title). \(discreet ? item.detail.maskedAmounts : item.detail)")
+          if item.id != items.last?.id {
+            Divider()
+          }
         }
       }
-      .padding()
-      .background(
-        RoundedRectangle(cornerRadius: 12)
-          .fill(Color.secondary.opacity(0.12))
-      )
     }
+    .padding()
+    .background(
+      RoundedRectangle(cornerRadius: 12)
+        .fill(Color.secondary.opacity(0.12))
+    )
   }
+
+  // MARK: Attention + recents (plan 14, kept)
 
   @ViewBuilder
   private func attentionCard(items: [AttentionItem]) -> some View {
@@ -246,6 +742,7 @@ public struct TodayView: View {
           .font(.subheadline)
           .foregroundStyle(.primary)
           .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
         Spacer()
         Image(systemName: "chevron.right")
           .font(.caption)
@@ -304,12 +801,13 @@ public struct TodayView: View {
                 Text(tx.payee)
                   .font(.subheadline)
                   .foregroundStyle(.primary)
+                  .lineLimit(2)
                 Text(tx.date.formatted(.dateTime.month(.abbreviated).day()))
                   .font(.caption)
                   .foregroundStyle(.secondary)
               }
               Spacer()
-              Text(Money.string(cents: tx.amountCents))
+              Text(masked(tx.amountCents))
                 .font(.subheadline)
                 .monospacedDigit()
                 .foregroundStyle(.primary)
@@ -329,6 +827,9 @@ public struct TodayView: View {
         RoundedRectangle(cornerRadius: 12)
           .fill(Color.secondary.opacity(0.12))
       )
+      // Today's transactions surface: the digest's recents double as the
+      // day rail — today's rows appear first, older rows follow.
+      .accessibilityLabel("Recent activity. Today's transactions appear first.")
     }
   }
 
@@ -359,6 +860,109 @@ public struct TodayView: View {
   }
 }
 
+// MARK: - Pace ring
+
+/// Circular spend-vs-plan ring with an optimal-pace triangle marker.
+/// Static shapes only (Reduce Motion safe by construction).
+public struct PaceRing: View {
+  public var progress: Double
+  public var target: Double
+  public var status: SpendStatus
+
+  public init(progress: Double, target: Double, status: SpendStatus) {
+    self.progress = progress
+    self.target = target
+    self.status = status
+  }
+
+  private var tint: Color {
+    switch status {
+    case .onTrack: return .green
+    case .nudge: return .orange
+    case .over: return .red
+    }
+  }
+
+  public var body: some View {
+    GeometryReader { proxy in
+      let side = min(proxy.size.width, proxy.size.height)
+      let lineWidth: CGFloat = 10
+      let radius = max((side - lineWidth) / 2 - 8, 8)
+      ZStack {
+        Circle()
+          .stroke(Color.secondary.opacity(0.2), lineWidth: lineWidth)
+        Circle()
+          .trim(from: 0, to: CGFloat(min(max(progress, 0), 1)))
+          .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+          .rotationEffect(.degrees(-90))
+        // Optimal-pace triangle: where even spending should be today.
+        // The marker rides a full-size layer so the rotation pivots around
+        // the ring center, not the marker itself.
+        ZStack {
+          TriangleMarker()
+            .fill(Color.blue)
+            .frame(width: 12, height: 10)
+            .offset(y: -radius)
+        }
+        .frame(width: side, height: side)
+        .rotationEffect(.degrees(360 * min(max(target, 0), 1)))
+      }
+    }
+    .accessibilityHidden(true)
+  }
+}
+
+private struct TriangleMarker: Shape {
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    path.move(to: CGPoint(x: rect.midX, y: rect.maxY))
+    path.addLine(to: CGPoint(x: rect.minX, y: rect.minY))
+    path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+    path.closeSubpath()
+    return path
+  }
+}
+
+// MARK: - Heatmap strip
+
+/// GitHub-style month heatmap: one rounded cell per day, intensity by share
+/// of the month's max day. Static shapes (no animation).
+public struct HeatmapStrip: View {
+  public var days: [DaySpend]
+
+  public init(days: [DaySpend]) {
+    self.days = days
+  }
+
+  private let columns = Array(
+    repeating: GridItem(.flexible(), spacing: 3), count: 7)
+
+  public var body: some View {
+    LazyVGrid(columns: columns, spacing: 3) {
+      ForEach(days, id: \.day) { day in
+        RoundedRectangle(cornerRadius: 3)
+          .fill(heatColor(bucket: heatBucket(cents: day.cents, maxCents: maxDay)))
+          .frame(minHeight: 16)
+          .frame(height: 16)
+      }
+    }
+  }
+
+  private var maxDay: Int {
+    days.map(\.cents).max() ?? 0
+  }
+
+  private func heatColor(bucket: Int) -> Color {
+    switch bucket {
+    case 4: return .green
+    case 3: return .green.opacity(0.7)
+    case 2: return .green.opacity(0.45)
+    case 1: return .green.opacity(0.25)
+    default: return Color.secondary.opacity(0.15)
+    }
+  }
+}
+
 private extension String {
   /// "2026-12" → "December 2026".
   var monthTitle: String {
@@ -367,5 +971,25 @@ private extension String {
     let comps = DateComponents(year: parts[0], month: parts[1])
     guard let date = Calendar.current.date(from: comps) else { return self }
     return date.formatted(.dateTime.year().month(.wide))
+  }
+}
+
+extension String {
+  /// Discreet-mode masking for composed strings (upcoming details).
+  /// Masks MONEY (currency-symbol amounts like "$1,234" and decimal amounts
+  /// like "1,234.00") but leaves day counts ("in 3d") readable — a word-split
+  /// on $€£ alone misses bare-decimal amounts and leaks them. Day counts
+  /// never carry decimals; `Money.string` always renders two, so decimals
+  /// are the money signal.
+  var maskedAmounts: String {
+    let pattern = #"[$€£]\s?[\d,]+(\.\d{2})?|\b\d[\d,]*\.\d{2}\b"#
+    guard let regex = try? NSRegularExpression(pattern: pattern) else {
+      return components(separatedBy: " ").map { word in
+        word.contains("$") || word.contains("€") || word.contains("£") ? "•••" : word
+      }.joined(separator: " ")
+    }
+    let range = NSRange(startIndex..., in: self)
+    return regex.stringByReplacingMatches(
+      in: self, range: range, withTemplate: "•••")
   }
 }
