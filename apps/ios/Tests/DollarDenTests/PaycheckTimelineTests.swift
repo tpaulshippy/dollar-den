@@ -142,12 +142,23 @@ final class PaycheckTimelineTests: XCTestCase {
     await store.addIncomeExpectation(
       name: "Dated", incomeCategoryID: payID, expectedAmount: 100_000,
       expectedDate: date(20))
+    // Actually undated: no expected date at all (second income category —
+    // one category backs at most one row).
+    let sideID = await store.ensureIncomeCategory(named: "Side gig")
+    let side = try XCTUnwrap(sideID)
+    let undatedID = await store.addIncomeExpectation(
+      name: "Anytime", incomeCategoryID: side, expectedAmount: 50_000,
+      expectedDate: nil)
+    XCTAssertNotNil(undatedID)
     let cards = await store.timelinePaychecks
-    XCTAssertEqual(cards.count, 1)
-    // Far-future "now" still resolves to the last card, never nil while
-    // paychecks exist.
+    XCTAssertEqual(cards.count, 2)
+    XCTAssertEqual(cards[0].name, "Dated", "dated checks sort before undated")
+    XCTAssertEqual(cards[1].name, "Anytime")
+    XCTAssertNil(cards[1].expectedDate)
+    // Far-future "now" (past every dated check) falls back to the last
+    // card — the undated one here — never nil while paychecks exist.
     let current = await store.currentTimelineCard(now: date(28))
-    XCTAssertEqual(current?.id, cards.first?.id)
+    XCTAssertEqual(current?.id, cards.last?.id)
     let today = await store.safeToday(now: date(28))
     XCTAssertNotNil(today)
   }
@@ -199,12 +210,109 @@ final class PaycheckTimelineTests: XCTestCase {
     XCTAssertEqual(back.paycheckGroupingID, group)
   }
 
-  // MARK: - True-expense monthly math (mirrors TrueExpenseSheet ceiling rule)
+  // MARK: - True-expense monthly math (production path)
 
   func testTrueExpenseMonthlyCeilFullyFundsGoal() {
-    // $720 / 6mo → $120/mo exactly; $1000 / 6mo rounds UP so the goal funds.
-    XCTAssertEqual((72_000 + 6 - 1) / 6, 12_000)
-    XCTAssertEqual((100_000 + 6 - 1) / 6, 16_667)
+    // Through `TrueExpenseMath.monthlyNeed` — the exact function the sheet's
+    // save path calls, not a re-typed formula.
+    XCTAssertEqual(TrueExpenseMath.monthlyNeed(totalCents: 72_000, months: 6), 12_000)
+    XCTAssertEqual(TrueExpenseMath.monthlyNeed(totalCents: 100_000, months: 6), 16_667)
     XCTAssertEqual(16_667 * 6, 100_002, "ceiling never under-funds")
+    XCTAssertNil(TrueExpenseMath.monthlyNeed(totalCents: 0, months: 6))
+    XCTAssertNil(TrueExpenseMath.monthlyNeed(totalCents: 100, months: 0))
+    XCTAssertNil(TrueExpenseMath.monthlyNeed(totalCents: 100, months: 61))
+  }
+
+  /// The sheet's save path writes the fund target + monthly plan through the
+  /// existing store APIs: target holds the total, planned holds the monthly
+  /// need (replace), due date rides the fund.
+  func testTrueExpenseSavePathWritesFundAndPlan() async throws {
+    let payID = UUID()
+    let billID = UUID()
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try await seedStore(
+      month: month(payID: payID, bills: [(billID, "Car insurance", 0)]), dir: dir)
+    let monthly = try XCTUnwrap(TrueExpenseMath.monthlyNeed(totalCents: 72_000, months: 6))
+    let comps = DateComponents(year: 2026, month: 6, day: 1)
+    let due = Calendar.current.date(from: comps)!
+    await store.setFundState(
+      categoryID: billID, isFund: true, targetAmount: 72_000, dueDate: due)
+    await store.setPlanned(categoryID: billID, cents: monthly)
+    let fund = await store.fundState(for: billID)
+    XCTAssertEqual(fund?.targetAmount, 72_000)
+    let fundDue = try XCTUnwrap(fund?.dueDate?.timeIntervalSince1970)
+    XCTAssertEqual(fundDue, due.timeIntervalSince1970, accuracy: 1)
+    let planned = await store.month.groups.flatMap(\.categories)
+      .first(where: { $0.id == billID })?.planned
+    XCTAssertEqual(planned, 12_000)
+    // The bill now appears on the timeline (planned > 0) with its due date.
+    let bills = await store.timelineBills
+    XCTAssertEqual(bills.count, 1)
+    let billDue = try XCTUnwrap(bills.first?.dueDate?.timeIntervalSince1970)
+    XCTAssertEqual(billDue, due.timeIntervalSince1970, accuracy: 1)
+  }
+
+  // MARK: - Pile-on: over-commitment conservation + warnings
+
+  /// Bills exceeding total income pile onto the last check: its SafeSpend
+  /// goes negative (warning — never clamped), the total still conserves
+  /// (income − bills), and every bill is allocated exactly once.
+  func testLastCheckPileOnWarnsAndConserves() async throws {
+    let payID = UUID()
+    let rent = UUID()
+    let card = UUID()
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try await seedStore(
+      month: month(
+        payID: payID,
+        bills: [(rent, "Rent", 150_000), (card, "Card", 100_000)]), dir: dir)
+    await store.addIncomeExpectation(
+      name: "Only check", incomeCategoryID: payID, expectedAmount: 100_000,
+      expectedDate: date(5))
+    let perCheck = await store.safeSpendPerCheck()
+    XCTAssertEqual(perCheck.count, 1)
+    let safe = try XCTUnwrap(perCheck.values.first)
+    XCTAssertEqual(safe, 100_000 - 250_000)
+    XCTAssertLessThan(safe, 0, "over-commitment surfaces as negative SafeSpend")
+    let alloc = await store.autoAllocateBills()
+    let ids = alloc.values.flatMap { $0 }.map(\.categoryID)
+    XCTAssertEqual(ids.count, 2, "100% of bills allocated")
+    XCTAssertEqual(Set(ids).count, 2, "each bill exactly once")
+    let totalSafe = perCheck.values.reduce(0, +)
+    XCTAssertEqual(totalSafe, 100_000 - 250_000, "conservation: no money created or lost")
+  }
+
+  /// Multi-check over-commit: small checks against big bills — the last check
+  /// absorbs the overflow and warns while earlier checks stay non-negative.
+  func testMultiCheckOverCommitWarnsOnLastOnly() async throws {
+    let payID = UUID()
+    let rent = UUID()
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try await seedStore(
+      month: month(payID: payID, bills: [(rent, "Rent", 200_000)]), dir: dir)
+    await store.addIncomeExpectation(
+      name: "Check 1", incomeCategoryID: payID, expectedAmount: 100_000,
+      expectedDate: date(5))
+    let sideID = await store.ensureIncomeCategory(named: "Side gig")
+    let side = try XCTUnwrap(sideID)
+    await store.addIncomeExpectation(
+      name: "Check 2", incomeCategoryID: side, expectedAmount: 50_000,
+      expectedDate: date(19))
+    let perCheck = await store.safeSpendPerCheck()
+    XCTAssertEqual(perCheck.count, 2)
+    let cards = await store.timelinePaychecks
+    let first = try XCTUnwrap(cards.first)
+    let last = try XCTUnwrap(cards.last)
+    // The oversized bill skips the check it can't fit (bills are atomic) and
+    // piles onto the last check: first stays non-negative, last warns.
+    let firstSafe = try XCTUnwrap(perCheck[first.id])
+    let lastSafe = try XCTUnwrap(perCheck[last.id])
+    XCTAssertGreaterThanOrEqual(firstSafe, 0)
+    XCTAssertLessThan(lastSafe, 0, "overflow lands on the last check")
+    let totalSafe = perCheck.values.reduce(0, +)
+    XCTAssertEqual(totalSafe, 150_000 - 200_000)
   }
 }

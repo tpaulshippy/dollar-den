@@ -2332,9 +2332,11 @@ public final class BudgetStore: ObservableObject {
     public var amountCents: Int
   }
 
-  /// Timeline cards in pay order: dated first (ascending), undated last
-  /// (creation order preserved). Manual adds are ordinary expectation rows,
-  /// so they appear here with no extra machinery.
+  /// Timeline cards in pay order: dated first (ascending, ties keep
+  /// creation order), undated last (creation order preserved). Stable by
+  /// construction (index tiebreak — `sorted` alone is not stable).
+  /// Manual adds are ordinary expectation rows, so they appear here with no
+  /// extra machinery.
   public var timelinePaychecks: [PaycheckCard] {
     var groups: [UUID: [IncomeExpectation]] = [:]
     var order: [UUID] = []
@@ -2343,7 +2345,7 @@ public final class BudgetStore: ObservableObject {
       if groups[key] == nil { order.append(key) }
       groups[key, default: []].append(row)
     }
-    return order.compactMap { key -> PaycheckCard? in
+    let cards = order.compactMap { key -> PaycheckCard? in
       guard let rows = groups[key], !rows.isEmpty else { return nil }
       let dated = rows.compactMap(\.expectedDate).sorted()
       return PaycheckCard(
@@ -2352,14 +2354,17 @@ public final class BudgetStore: ObservableObject {
         name: rows.count == 1 ? rows[0].name : rows.map(\.name).joined(separator: " + "),
         expectedDate: dated.first,
         amountCents: rows.reduce(0) { $0 + $1.expectedAmount })
-    }.sorted(by: {
-      switch ($0.expectedDate, $1.expectedDate) {
-      case let (a?, b?): return a < b
+    }
+    return cards.enumerated().sorted { a, b in
+      switch (a.element.expectedDate, b.element.expectedDate) {
+      case let (x?, y?):
+        if x != y { return x < y }
       case (_?, nil): return true
       case (nil, _?): return false
-      default: return $0.name < $1.name
+      default: break
       }
-    })
+      return a.offset < b.offset
+    }.map(\.element)
   }
 
   /// Timeline bills in due order: expense categories with `planned > 0`.
@@ -2389,11 +2394,15 @@ public final class BudgetStore: ObservableObject {
   }
 
   /// Auto-sort bills across paychecks (due order → pay order): fill each
-  /// check with the earliest-due unpaid bills while it has room; any bills
-  /// that don't fit land on the last check (its SafeSpend goes negative with
-  /// a warning — never silently dropped, so allocation always covers 100%).
+  /// check with the earliest-due unpaid bills that fit; a bill that doesn't
+  /// fit moves to the next check (bills are atomic — never split), so only
+  /// the last check accepts overflow: its SafeSpend goes negative with a
+  /// warning instead of silently dropping anything, and allocation always
+  /// covers 100%. Earlier checks stay non-negative whenever a later check
+  /// can absorb the bill.
   /// Manual drag overrides apply on top in the view (view-local state).
-  /// Returns paycheck id → bills in due order. Empty paychecks → `[:]`.
+  /// Returns paycheck id → bills, each card's list in due order (same rule
+  /// as `timelineBills`, so manual re-sorts match). Empty paychecks → `[:]`.
   public func autoAllocateBills() -> [UUID: [PaycheckBill]] {
     let cards = timelinePaychecks
     let bills = timelineBills
@@ -2404,8 +2413,8 @@ public final class BudgetStore: ObservableObject {
       uniqueKeysWithValues: cards.map { ($0.id, $0.amountCents) })
     var cardIdx = 0
     for bill in bills {
-      while cardIdx < cards.count - 1, (remaining[cards[cardIdx].id] ?? 0) < bill.amountCents,
-        !(out[cards[cardIdx].id] ?? []).isEmpty
+      while cardIdx < cards.count - 1,
+        (remaining[cards[cardIdx].id] ?? 0) < bill.amountCents
       {
         cardIdx += 1
       }
@@ -2415,6 +2424,16 @@ public final class BudgetStore: ObservableObject {
       if cardIdx < cards.count - 1, (remaining[card.id] ?? 0) <= 0 {
         cardIdx += 1
       }
+    }
+    // Normalize each card's list to due order (insertion already follows
+    // `timelineBills`, but the view's override path re-sorts the same way —
+    // one rule, both paths).
+    let order = Dictionary(
+      uniqueKeysWithValues: bills.enumerated().map { ($0.element.categoryID, $0.offset) })
+    for key in out.keys {
+      out[key]?.sort(by: {
+        (order[$0.categoryID] ?? Int.max) < (order[$1.categoryID] ?? Int.max)
+      })
     }
     return out
   }

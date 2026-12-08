@@ -12,6 +12,16 @@ extension View {
     #endif
   }
 
+  /// Whole-number pad (counts like months), no-op off iOS.
+  @ViewBuilder
+  func integerKeyboard() -> some View {
+    #if os(iOS)
+      self.keyboardType(.numberPad)
+    #else
+      self
+    #endif
+  }
+
   /// iOS-only autocapitalization suppression, no-op elsewhere.
   @ViewBuilder
   func neverAutocapitalize() -> some View {
@@ -988,6 +998,7 @@ public struct BudgetHomeView: View {
         ) {
           store.setHeldForNextMonth(id: expectation.id, held: !expectation.heldForNextMonth)
         }
+        mergeMenu(expectation)
         Button("Delete paycheck", role: .destructive) {
           confirmingDeleteExpectation = expectation
         }
@@ -1000,6 +1011,31 @@ public struct BudgetHomeView: View {
   }
 
   // MARK: Plan / Paychecks segment (plan 01 §3).
+
+  /// Group/ungroup affordance (plan 01 §3): split deposits arriving as one
+  /// physical check share a `paycheckGroupingID` so the timeline renders one
+  /// card. Grouping rides the existing update path (no new store API).
+  @ViewBuilder
+  private func mergeMenu(_ expectation: IncomeExpectation) -> some View {
+    let others = store.liveExpectations.filter { $0.id != expectation.id }
+    if expectation.paycheckGroupingID != nil {
+      Button("Show as separate check") {
+        var next = expectation
+        next.paycheckGroupingID = nil
+        store.updateIncomeExpectation(next)
+      }
+    } else if !others.isEmpty {
+      Menu("Group with…") {
+        ForEach(others) { other in
+          Button(other.name) {
+            var next = expectation
+            next.paycheckGroupingID = other.paycheckGroupingID ?? other.id
+            store.updateIncomeExpectation(next)
+          }
+        }
+      }
+    }
+  }
 
   /// Budget tab segment: the classic plan list vs the EveryDollar-style
   /// paycheck timeline (paychecks + bills by due date, SafeSpend per check).
@@ -2425,6 +2461,9 @@ public struct PaycheckTimelineView: View {
   private var hasOverrides: Bool { !overrides.isEmpty }
 
   /// Safe-to-spend hero: current check + safe today (Budget-local reframe).
+  /// Override-aware throughout: both numbers derive from the view's
+  /// `allocation` (auto + manual overrides), never the store's
+  /// auto-only `safeToday()`.
   @ViewBuilder
   private var safeHero: some View {
     if let current = store.currentTimelineCard() {
@@ -2440,12 +2479,11 @@ public struct PaycheckTimelineView: View {
           .foregroundStyle(safe < 0 ? .red : .green)
           .accessibilityLabel(
             "Safe to spend this check, \(Money.string(cents: safe))")
-        if let today = store.safeToday() {
-          Text("Safe today: \(Money.string(cents: today)) · \(current.name)")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .accessibilityLabel("Safe today, \(Money.string(cents: today))")
-        }
+        Text("Safe today: \(Money.string(cents: safe)) · \(current.name)")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+          .accessibilityLabel(
+            "Safe today, \(Money.string(cents: safe)), from \(current.name)")
         if safe < 0 {
           Text("Over-committed by \(Money.string(cents: -safe)) — move a bill to a later check or trim a plan.")
             .font(.footnote)
@@ -2474,7 +2512,9 @@ public struct PaycheckTimelineView: View {
     .accessibilityLabel("Add the first expected paycheck")
   }
 
-  /// Horizontal rail of checks in pay order.
+  /// Horizontal rail of checks in pay order (visual summary — hidden from
+  /// VoiceOver because each card below already announces name, date, amount,
+  /// and SafeSpend).
   private var timelineRail: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 8) {
@@ -2499,11 +2539,10 @@ public struct PaycheckTimelineView: View {
             RoundedRectangle(cornerRadius: 10)
               .fill(Color.secondary.opacity(0.12))
           )
-          .accessibilityLabel(
-            "\(card.name), \(Money.string(cents: card.amountCents))")
         }
       }
     }
+    .accessibilityHidden(true)
   }
 
   private func checkCard(_ card: BudgetStore.PaycheckCard) -> some View {
@@ -2609,7 +2648,17 @@ public struct PaycheckTimelineView: View {
       }
       .disabled(store.isClosed)
     }
-    .accessibilityLabel("\(bill.name), \(Money.string(cents: bill.amountCents))")
+    .accessibilityLabel(billAccessibilityLabel(bill))
+  }
+
+  /// Full bill reading (name + amount + due) so VoiceOver never truncates
+  /// the row to name-and-amount.
+  private func billAccessibilityLabel(_ bill: BudgetStore.PaycheckBill) -> String {
+    if let due = bill.dueDate {
+      return
+        "\(bill.name), \(Money.string(cents: bill.amountCents)), due \(due.formatted(.dateTime.month(.wide).day()))"
+    }
+    return "\(bill.name), \(Money.string(cents: bill.amountCents)), no due date"
   }
 
   private var trueExpenseCTA: some View {

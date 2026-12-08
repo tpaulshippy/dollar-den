@@ -521,11 +521,19 @@ public struct BudgetItemDetailSheet: View {
 /// ride `UNUserNotificationCenter` — no server, no new envelope. Best-effort:
 /// denied permission or missing notification support skips silently.
 public enum TrueExpenseNudge {
+  /// Stable identifier per category (one pending nudge per bill at a time).
+  public static func identifier(for categoryID: UUID) -> String {
+    "true-expense-\(categoryID.uuidString)"
+  }
+
   public static func schedule(
-    categoryName: String, dueDate: Date, monthlyCents: Int
+    categoryID: UUID, categoryName: String, dueDate: Date, monthlyCents: Int
   ) {
     #if canImport(UserNotifications)
       let center = UNUserNotificationCenter.current()
+      // Cancel-before-schedule: re-saving a bill replaces its nudge instead
+      // of stacking duplicates.
+      center.removePendingNotificationRequests(withIdentifiers: [identifier(for: categoryID)])
       center.getNotificationSettings { settings in
         guard settings.authorizationStatus == .authorized else { return }
         let content = UNMutableNotificationContent()
@@ -544,7 +552,7 @@ public enum TrueExpenseNudge {
             [.year, .month, .day, .hour], from: fire),
           repeats: false)
         let request = UNNotificationRequest(
-          identifier: "true-expense-\(categoryName)-\(dueDate.timeIntervalSince1970)",
+          identifier: identifier(for: categoryID),
           content: content, trigger: trigger)
         center.add(request)
       }
@@ -557,6 +565,17 @@ public enum TrueExpenseNudge {
         _, _ in
       }
     #endif
+  }
+}
+
+/// Testable true-expense math (plan 01 §4): the monthly need for a total over
+/// N months, rounded UP so the goal always fully funds on time ($720/6mo →
+/// $120/mo; $1000/6mo → $16,667/mo… i.e. 16667¢ — ceiling never under-funds).
+/// Internal for `@testable` coverage; the sheet calls through.
+public enum TrueExpenseMath {
+  public static func monthlyNeed(totalCents: Int, months: Int) -> Int? {
+    guard totalCents > 0, months >= 1, months <= 60 else { return nil }
+    return (totalCents + months - 1) / months
   }
 }
 
@@ -575,7 +594,7 @@ public struct TrueExpenseSheet: View {
   @State private var monthsText = "6"
   @State private var dueDate = Calendar.current.date(
     byAdding: .month, value: 6, to: Date()) ?? Date()
-  @State private var didRequestNudge = false
+  @State private var confirmingOverwrite = false
 
   public init(store: BudgetStore) {
     self.store = store
@@ -598,10 +617,11 @@ public struct TrueExpenseSheet: View {
   }
 
   /// Monthly need, rounded UP so the goal is always fully funded on time
-  /// ($720/6mo → $120/mo; $1000/6mo → $166.67/mo).
+  /// ($720/6mo → $120/mo; $1000/6mo → $166.67/mo). Through `TrueExpenseMath`
+  /// so tests cover the production path.
   private var monthlyCents: Int? {
     guard let total = totalCents, let n = months else { return nil }
-    return (total + n - 1) / n
+    return TrueExpenseMath.monthlyNeed(totalCents: total, months: n)
   }
 
   private var daysLeft: Int? {
@@ -634,11 +654,14 @@ public struct TrueExpenseSheet: View {
                 Text(cat.name).tag(cat.id as UUID?)
               }
             }
+            .accessibilityLabel("Bill category")
           }
           MoneyField(label: "Total amount", text: $totalText, allowZero: false)
           TextField("Months to save (1–60)", text: $monthsText)
-            .decimalKeyboard()
+            .integerKeyboard()
+            .accessibilityLabel("Months to save, 1 to 60")
           DatePicker("Due date", selection: $dueDate, displayedComponents: .date)
+            .accessibilityLabel("Bill due date")
         }
         if let monthly = monthlyCents, let countdown {
           Section("Plan") {
@@ -669,31 +692,74 @@ public struct TrueExpenseSheet: View {
         }
         ToolbarItem(placement: .confirmationAction) {
           Button("Save") {
-            guard let categoryID, let total = totalCents,
-              let monthly = monthlyCents
+            guard let categoryID, totalCents != nil,
+              monthlyCents != nil
             else { return }
             guard !store.isClosed else { dismiss(); return }
-            store.setFundState(
-              categoryID: categoryID, isFund: true,
-              targetAmount: total, dueDate: dueDate)
-            store.setPlanned(categoryID: categoryID, cents: monthly)
-            if let cat = expenseCategories.first(where: { $0.id == categoryID }) {
-              TrueExpenseNudge.schedule(
-                categoryName: cat.name, dueDate: dueDate,
-                monthlyCents: monthly)
+            // Never silently clobber an existing plan: a nonzero planned
+            // amount that differs from the computed need asks first
+            // (replace vs add to what's there).
+            if let current = expenseCategories.first(where: { $0.id == categoryID }),
+              current.planned > 0, current.planned != monthlyCents
+            {
+              confirmingOverwrite = true
+            } else {
+              save(replacingPlanned: true)
             }
-            dismiss()
           }
           .disabled(
             categoryID == nil || monthlyCents == nil || store.isClosed)
         }
       }
-      .onAppear {
-        if !didRequestNudge {
-          didRequestNudge = true
-          TrueExpenseNudge.requestPermission()
+      .confirmationDialog(
+        "This category already has a plan",
+        isPresented: $confirmingOverwrite,
+        titleVisibility: .visible
+      ) {
+        Button("Replace with \(savePreview())") { save(replacingPlanned: true) }
+        Button("Add to existing plan") { save(replacingPlanned: false) }
+        Button("Cancel", role: .cancel) {}
+      } message: {
+        if let categoryID,
+          let current = expenseCategories.first(where: { $0.id == categoryID }),
+          let monthly = monthlyCents
+        {
+          Text(
+            "\(current.name) already plans \(Money.string(cents: current.planned)) — the true expense needs \(Money.string(cents: monthly)) a month."
+          )
         }
       }
     }
+  }
+
+  /// Save-time preview for the overwrite confirm ("Replace with $120.00").
+  private func savePreview() -> String {
+    monthlyCents.map { Money.string(cents: $0) } ?? "the monthly need"
+  }
+
+  /// The sheet's save path: fund target + due via `setFundState`, monthly
+  /// need via `setPlanned` (replace or add to the existing plan), then the
+  /// local nudge. Permission is requested here at Save time — opening the
+  /// sheet never prompts.
+  private func save(replacingPlanned: Bool) {
+    guard let categoryID, let total = totalCents,
+      let monthly = monthlyCents
+    else { return }
+    guard !store.isClosed else { dismiss(); return }
+    TrueExpenseNudge.requestPermission()
+    store.setFundState(
+      categoryID: categoryID, isFund: true,
+      targetAmount: total, dueDate: dueDate)
+    if replacingPlanned {
+      store.setPlanned(categoryID: categoryID, cents: monthly)
+    } else if let current = expenseCategories.first(where: { $0.id == categoryID }) {
+      store.setPlanned(categoryID: categoryID, cents: current.planned + monthly)
+    }
+    if let cat = expenseCategories.first(where: { $0.id == categoryID }) {
+      TrueExpenseNudge.schedule(
+        categoryID: categoryID, categoryName: cat.name, dueDate: dueDate,
+        monthlyCents: monthly)
+    }
+    dismiss()
   }
 }
