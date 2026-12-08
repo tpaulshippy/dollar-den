@@ -80,7 +80,9 @@ public enum QuickAddInbox {
   /// the claim hook lands.
   @available(iOS 17, *)
   public struct LogExpenseIntent: AppIntent {
-    public static var title: LocalizedStringResource = "Log expense"
+    // Title doubles as the Shortcuts action name: "Log spending" matches
+    // the hero button and stays clear of Dime's "Log Expense" label.
+    public static var title: LocalizedStringResource = "Log spending"
     public static var description = IntentDescription(
       "Log spending to a budget category without opening the app.")
 
