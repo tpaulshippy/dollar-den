@@ -52,73 +52,17 @@ jobs:
           node-version: 22
           # NOTE: no `cache: npm` -- api/ has no lockfile and zero
           # dependencies, so there is nothing to cache.
-      - name: Resolve or create D1 database by name and inject database_id
+      - name: Verify D1 database binding
+        # Single-account app: the D1 id is stable and committed in
+        # wrangler.toml. This step only verifies the binding resolves;
+        # first-run creation is a documented manual step (see api/README).
         working-directory: api
         run: |
           set -euo pipefail
           DB_NAME="dollarden"
-          # Prefer the direct lookup: `d1 list` output shape has drifted
-          # across wrangler versions (and silently empty pages fail the
-          # parse below), while `d1 info` answers for exactly this name.
-          DB_ID="$(npx -y wrangler@4.171.0 d1 info "$DB_NAME" --json 2>/dev/null | node -e "
-            let s = '';
-            process.stdin.on('data', (d) => (s += d)).on('end', () => {
-              try {
-                const a = JSON.parse(s);
-                const db = Array.isArray(a) ? a[0] : (a.result || a);
-                process.stdout.write(db ? db.uuid || db.id || '' : '');
-              } catch (e) { /* not found */ }
-            });
-          " || true)"
-          if [ -z "$DB_ID" ]; then
-            LIST_JSON="$(npx -y wrangler@4.171.0 d1 list --json)"
-            DB_ID="$(echo "$LIST_JSON" | DB_NAME="$DB_NAME" node -e "
-            let s = '';
-            process.stdin.on('data', (d) => (s += d)).on('end', () => {
-              try {
-                const a = JSON.parse(s);
-                const arr = Array.isArray(a) ? a : a.result || [];
-                const db = arr.find((d) => d.name === process.env.DB_NAME);
-                process.stdout.write(db ? db.uuid || db.id || '' : '');
-              } catch (e) { /* not found */ }
-            });
-          ")"
-          fi
-          if [ -z "$DB_ID" ]; then
-            echo "D1 database '$DB_NAME' not found -- creating on first run..."
-            # NOTE: `wrangler d1 create` has no --json flag (list does).
-            # Parse the database UUID out of the human-readable output.
-            # A concurrent first run can win the name between our lookups:
-            # treat already-exists as resolve-instead-of-create.
-            CREATE_OUT="$(npx -y wrangler@4.171.0 d1 create "$DB_NAME" 2>&1)" && \
-              DB_ID="$(echo "$CREATE_OUT" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -n 1)" || true
-            if [ -z "$DB_ID" ]; then
-              if echo "$CREATE_OUT" | grep -qi 'already exists'; then
-                echo "Create raced (already exists) -- re-resolving via d1 info..."
-                DB_ID="$(npx -y wrangler@4.171.0 d1 info "$DB_NAME" --json 2>/dev/null | node -e "
-                  let s = '';
-                  process.stdin.on('data', (d) => (s += d)).on('end', () => {
-                    try {
-                      const a = JSON.parse(s);
-                      const db = Array.isArray(a) ? a[0] : (a.result || a);
-                      process.stdout.write(db ? db.uuid || db.id || '' : '');
-                    } catch (e) { /* not found */ }
-                  });
-                " || true)"
-              else
-                echo "$CREATE_OUT"
-              fi
-            else
-              echo "$CREATE_OUT"
-            fi
-          fi
-          if [ -z "$DB_ID" ]; then
-            echo "::error::Could not resolve a D1 database id for '$DB_NAME'."
-            exit 1
-          fi
-          sed -i "s/^database_id = \".*\"/database_id = \"$DB_ID\"/" wrangler.toml
-          grep -q "$DB_ID" wrangler.toml
-          echo "D1 '$DB_NAME' -> $DB_ID injected into api/wrangler.toml"
+          INFO="$(npx -y wrangler@4.171.0 d1 info "$DB_NAME" --json)"
+          echo "$INFO" | grep -q '"name": *"dollarden"' || echo "$INFO" | grep -q '"name":"dollarden"'
+          echo "D1 '$DB_NAME' binding verified"
       # No R2 step: the v2 worker stores everything in D1 (no blobs).
       - name: Apply D1 migrations to remote
         # Every file under migrations/ is replayed on each deploy, so each
