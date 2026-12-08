@@ -766,6 +766,13 @@ public struct QuickAddSheet: View {
       whatField
       if let savedWin {
         winBanner(win: savedWin)
+        // Reduce Motion keeps the sheet open on the banner (no auto-dismiss
+        // flash); the user confirms with an explicit Done.
+        if reduceMotion {
+          Button("Done") { dismiss() }
+            .buttonStyle(.borderedProminent)
+            .accessibilityHint("Close the quick-add sheet")
+        }
       } else if let firstError {
         Text(interacted ? firstError : "Enter an amount, pick a category, save.")
           .font(.footnote)
@@ -904,14 +911,28 @@ public struct QuickAddSheet: View {
       withAnimation(.easeInOut(duration: 0.15)) {
         categoryID = category.id
       }
+      BudgetHaptics.light()
     }
-    BudgetHaptics.light()
   }
 
   private func seed() {
     guard !seeded else { return }
     seeded = true
     accountID = store.defaultAccountID()
+    // Intent handoff: the launch/activate path already drains the inbox into
+    // real transactions, so anything still queued arrived while the app was
+    // active (e.g. Siri over a foregrounded app). Claim it here and prefill
+    // from the first request instead of adding behind the user's back — the
+    // user reviews and saves explicitly, so the request is never doubled.
+    // Queued requests beyond the first are consumed, not materialized.
+    let claimed = QuickAddInbox.claimAll()
+    if let first = claimed.first {
+      amountText = dollarsText(cents: first.amountCents)
+      categoryID = QuickAddInbox.resolveCategory(named: first.categoryName, in: store)?.id
+      let note = first.note.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !note.isEmpty { what = first.note }
+      return
+    }
     // 3-tap path: prefill the last amount so open → category → Save works.
     if let last = store.transactions.filter({ $0.isAlive && !$0.isOpeningBalance })
       .sorted(by: { $0.date > $1.date }).first
@@ -921,6 +942,9 @@ public struct QuickAddSheet: View {
   }
 
   private func save() {
+    // Never double-add: Save stays enabled while the win banner shows, so a
+    // second tap (or the delayed-dismiss window) must no-op.
+    guard savedWin == nil else { return }
     guard let cents = amountCents, let category = pickedCategory else { return }
     var today = Date()
     if let range = monthRange {
@@ -936,14 +960,14 @@ public struct QuickAddSheet: View {
         accountID: accountID))
     let remaining = (expenseCategories.first(where: { $0.id == category.id })?.remaining) ?? 0
     savedWin = remaining >= 0
+    // Reduce Motion: no haptics, no auto-dismiss flash — the banner stays up
+    // with an explicit Done button (see `formContent`) so VoiceOver and
+    // low-vision users get the confirmation before leaving.
+    guard !reduceMotion else { return }
     BudgetHaptics.success()
-    if reduceMotion {
+    // Let the win banner land for a beat, then close.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
       dismiss()
-    } else {
-      // Let the win banner land for a beat, then close.
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
-        dismiss()
-      }
     }
   }
 }

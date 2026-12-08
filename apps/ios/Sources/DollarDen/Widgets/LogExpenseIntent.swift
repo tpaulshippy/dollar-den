@@ -2,9 +2,9 @@ import Foundation
 
 // MARK: - Quick-add inbox + Siri intent (plan 03 §micro-interactions 1–2)
 //
-// "Log coffee" without opening the app: the Siri / App Intent and the
-// home-icon quick action both drop an amount + category name into the
-// inbox; the app claims it on launch/activate and creates the transaction
+// "Log coffee" without opening the app: the Siri / App Intent drops an
+// amount + category name into the inbox; the app claims it on launch/activate
+// (`QuickAddInbox.drain(into:)` in this file) and creates the transaction
 // through `BudgetStore.addTransaction` (so envelope math, payee linking,
 // and sync stay on the one true path).
 //
@@ -65,14 +65,86 @@ public enum QuickAddInbox {
     defaults.removeObject(forKey: key)
     return queue
   }
+
+  /// First-expense-category match for an intent category name
+  /// (case-insensitive, mirroring the QuickAddSheet grid which hides
+  /// income-group and hidden categories). Nil when the name doesn't
+  /// resolve — the caller falls back to an unassigned row.
+  @MainActor
+  public static func resolveCategory(
+    named name: String, in store: BudgetStore
+  ) -> BudgetCategory? {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    return store.month.groups
+      .filter { !CategoryGroup.isIncomeGroupName($0.name) }
+      .flatMap(\.categories)
+      .filter { !$0.isHidden }
+      .first {
+        $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame
+      }
+  }
+
+  /// Clamp a date into the store's open month (mirrors QuickAddSheet.save):
+  /// intents carry no date, so "today" is the only sane default and the
+  /// sheet never writes outside its month either.
+  @MainActor
+  public static func clampedToday(for store: BudgetStore, now: Date = Date()) -> Date {
+    let parts = store.month.monthKey.split(separator: "-").compactMap { Int($0) }
+    guard parts.count == 2 else { return now }
+    var comps = DateComponents()
+    comps.year = parts[0]
+    comps.month = parts[1]
+    comps.day = 1
+    let calendar = Calendar.current
+    guard let start = calendar.date(from: comps),
+      let next = calendar.date(byAdding: .month, value: 1, to: start)
+    else { return now }
+    return min(max(now, start), next.addingTimeInterval(-1))
+  }
+}
+
+extension QuickAddInbox {
+  /// Claim everything and materialize one transaction per request on `store`
+  /// (the launch/activate path in `DollarDenApp`). Category names resolve
+  /// via `resolveCategory(named:in:)`; an unresolvable name falls back to an
+  /// unassigned row (`categoryID == nil`) with the raw name as payee —
+  /// exactly what the sheet produces when no category is picked, and
+  /// `addTransaction`'s payee-default fill can still attach a category.
+  /// Returns the created transactions, oldest request first.
+  @MainActor
+  @discardableResult
+  public static func drain(
+    into store: BudgetStore, defaults: UserDefaults = .standard
+  ) -> [BudgetTransaction] {
+    let requests = claimAll(defaults: defaults)
+    var created: [BudgetTransaction] = []
+    for request in requests {
+      let match = resolveCategory(named: request.categoryName, in: store)
+      // Sheet parity: an explicit note wins as payee, else the category name.
+      let note = request.note.trimmingCharacters(in: .whitespacesAndNewlines)
+      let tx = BudgetTransaction(
+        date: clampedToday(for: store, now: request.requestedAt),
+        payee: note.isEmpty ? request.categoryName : note,
+        categoryID: match?.id,
+        amountCents: request.amountCents,
+        accountID: store.defaultAccountID())
+      store.addTransaction(tx)
+      created.append(tx)
+    }
+    return created
+  }
 }
 
 #if canImport(AppIntents)
   import AppIntents
 
   /// Siri: "Log coffee in Dollar Den". Amount + category name; the request
-  /// lands in `QuickAddInbox` and the app materializes it on next activate
-  /// (no store access from the intent process — one creation path only).
+  /// lands in `QuickAddInbox` and the app materializes it via
+  /// `QuickAddInbox.drain(into:)` on launch/activate (no store access from
+  /// the intent process — one creation path only). Anything still queued
+  /// when the quick-add sheet appears is claimed there for prefill instead,
+  /// so the same request is never added twice.
   @available(iOS 17, *)
   public struct LogExpenseIntent: AppIntent {
     public static var title: LocalizedStringResource = "Log expense"

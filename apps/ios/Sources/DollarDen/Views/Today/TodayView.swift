@@ -271,6 +271,7 @@ public struct TodayView: View {
   @AppStorage("dd.showWorkHours") private var showWorkHours = false
   @AppStorage("dd.hourlyWageCents") private var hourlyWageCents: Int = 2500
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
   @State private var showingQuickAdd = false
 
   public init(store: BudgetStore, coordinator: MonthStore? = nil, router: DenRouter) {
@@ -370,6 +371,13 @@ public struct TodayView: View {
       .onChange(of: digest.spent) { _, _ in writeWidgetSnapshot() }
       .onChange(of: digest.assigned) { _, _ in writeWidgetSnapshot() }
       .onChange(of: store.month.monthKey) { _, _ in writeWidgetSnapshot() }
+      // Overnight rollover: safe-to-spend divides by days left, so a snapshot
+      // written yesterday is stale math today even with identical totals.
+      // Rewriting on every foreground covers the real case (suspended
+      // overnight, reopened in the morning).
+      .onChange(of: scenePhase) { _, newPhase in
+        if newPhase == .active { writeWidgetSnapshot() }
+      }
     }
   }
 

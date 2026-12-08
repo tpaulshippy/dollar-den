@@ -221,17 +221,23 @@ final class TodayHeroTests: XCTestCase {
   func testWidgetSnapshotMatchesHero() {
     let month = monthWith(categories: [(name: "Rent", planned: 1000_00, spent: 400_00)])
     let txs: [BudgetTransaction] = []
+    // ONE digest feeds both sides: the hero's `spent` comes from the same
+    // `makeMonthDigest` the tab renders, so the widget and the tab can never
+    // disagree even if the fixture's category spend changes.
+    let digest = makeMonthDigest(
+      month: month, transactions: txs, expungedUnassignedCents: 0,
+      unassignedFundNames: [], rolloverDraftKey: nil)
     let snapshot = makeTodayWidgetSnapshot(
       month: month, transactions: txs, expungedUnassignedCents: 0,
       now: date(2026, 12, 10), calendar: calendar)
     let hero = safeSpend(
-      planned: 1000_00, spent: 400_00, monthKey: "2026-12",
+      planned: digest.assigned, spent: digest.spent, monthKey: "2026-12",
       now: date(2026, 12, 10), calendar: calendar)
     XCTAssertEqual(snapshot.todayLeft, hero.day)
     XCTAssertEqual(snapshot.weekLeft, hero.week)
     XCTAssertEqual(snapshot.daysLeft, hero.daysLeft)
-    XCTAssertEqual(snapshot.spentMonth, 400_00)
-    XCTAssertEqual(snapshot.plannedMonth, 1000_00)
+    XCTAssertEqual(snapshot.spentMonth, digest.spent)
+    XCTAssertEqual(snapshot.plannedMonth, digest.assigned)
   }
 
   func testSnapshotRoundTripsThroughStore() throws {
@@ -248,8 +254,9 @@ final class TodayHeroTests: XCTestCase {
   // MARK: - Quick-add inbox
 
   func testQuickAddInboxCapsAndClaims() {
-    let defaults = UserDefaults(suiteName: "dd.todayHero.\(UUID().uuidString)")!
-    defer { defaults.removePersistentDomain(forName: "dd.todayHero") }
+    let suite = "dd.todayHero.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
     for i in 0..<25 {
       XCTAssertTrue(QuickAddInbox.save(
         QuickAddRequest(amountCents: 100 + i, categoryName: "Coffee"),
@@ -262,28 +269,63 @@ final class TodayHeroTests: XCTestCase {
   }
 
   func testQuickAddInboxRefusesBadInput() {
-    let defaults = UserDefaults(suiteName: "dd.todayHero.\(UUID().uuidString)")!
-    defer { defaults.removePersistentDomain(forName: "dd.todayHero") }
+    let suite = "dd.todayHero.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    // Zero/blank requests are refused and never touch the queue…
     XCTAssertFalse(QuickAddInbox.save(
       QuickAddRequest(amountCents: 0, categoryName: "Coffee"), defaults: defaults))
     XCTAssertFalse(QuickAddInbox.save(
       QuickAddRequest(amountCents: 100, categoryName: "  "), defaults: defaults))
-  }
-
-  func testInboxRefusesBadRequestsAndClaimsAtomically() {
-    let defaults = UserDefaults(suiteName: "dd.todayHeroTests")!
-    defaults.removeObject(forKey: "dd.quickAddInbox.v1")
-    XCTAssertFalse(
-      QuickAddInbox.save(
-        QuickAddRequest(amountCents: 0, categoryName: "Coffee"), defaults: defaults))
-    XCTAssertFalse(
-      QuickAddInbox.save(
-        QuickAddRequest(amountCents: 100, categoryName: "  "), defaults: defaults))
+    XCTAssertTrue(QuickAddInbox.pending(defaults: defaults).isEmpty)
+    // …while a valid request queues and claims atomically: one claim drains
+    // everything, and a second claim sees an empty inbox.
     XCTAssertTrue(
       QuickAddInbox.save(
         QuickAddRequest(amountCents: 450, categoryName: "Coffee"), defaults: defaults))
     XCTAssertEqual(QuickAddInbox.claimAll(defaults: defaults).count, 1)
     XCTAssertTrue(QuickAddInbox.pending(defaults: defaults).isEmpty)
+    XCTAssertTrue(QuickAddInbox.claimAll(defaults: defaults).isEmpty)
+  }
+
+  func testDrainMaterializesClaimedRequests() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    // Seed the month file directly (same harness as BudgetStructureTests):
+    // one expense category the intent name resolves against.
+    let coffee = BudgetCategory(name: "Coffee", planned: 10_000, spent: 0)
+    let seeded = BudgetMonth(
+      monthKey: "2026-12",
+      groups: [CategoryGroup(name: "Food", categories: [coffee])])
+    struct DrainSnap: Codable { var month: BudgetMonth; var transactions: [BudgetTransaction] }
+    try JSONEncoder().encode(DrainSnap(month: seeded, transactions: [])).write(
+      to: dir.appendingPathComponent("budget-2026-12.json"), options: .atomic)
+    let outbox = OutboxStore(directory: dir)
+    let store = BudgetStore(monthKey: "2026-12", directory: dir, outbox: outbox)
+
+    let suite = "dd.todayHero.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    XCTAssertTrue(QuickAddInbox.save(
+      QuickAddRequest(amountCents: 450, categoryName: "coffee", note: "Oat latte"),
+      defaults: defaults))
+    // An unresolvable name still materializes — as an unassigned row.
+    XCTAssertTrue(QuickAddInbox.save(
+      QuickAddRequest(amountCents: 200, categoryName: "Mystery"), defaults: defaults))
+
+    let created = QuickAddInbox.drain(into: store, defaults: defaults)
+    XCTAssertEqual(created.count, 2)
+    XCTAssertTrue(QuickAddInbox.pending(defaults: defaults).isEmpty)
+
+    let txs = store.transactions
+    XCTAssertEqual(txs.count, 2)
+    let latte = try XCTUnwrap(txs.first(where: { $0.payee == "Oat latte" }))
+    XCTAssertEqual(latte.amountCents, 450)
+    XCTAssertEqual(latte.categoryID, coffee.id)
+    let mystery = try XCTUnwrap(txs.first(where: { $0.payee == "Mystery" }))
+    XCTAssertEqual(mystery.amountCents, 200)
+    XCTAssertNil(mystery.categoryID)
   }
 
   // MARK: - Router quick-add one-shot

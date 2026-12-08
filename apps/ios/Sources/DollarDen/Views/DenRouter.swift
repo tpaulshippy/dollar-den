@@ -24,9 +24,11 @@ public final class DenRouter: ObservableObject {
   /// One-shot: jump the Budget tab to this month (consumed by the month
   /// switch path, then cleared).
   @Published public var monthKey: String?
-  /// One-shot: open the amount-first quick-add sheet (Today `+` button,
-  /// home quick action, Siri intent claim). Consumed by Today, then cleared
-  /// so a re-render never re-presents the sheet.
+  /// One-shot: open the amount-first quick-add sheet. Armed programmatically
+  /// via `requestQuickAdd()`; consumed once by Today, then cleared so a
+  /// re-render never re-presents the sheet. (Siri intents do NOT arm this —
+  /// they queue in `QuickAddInbox` and materialize silently on activate, or
+  /// prefill the sheet when it opens.)
   @Published public var quickAddRequested: Bool = false
 
   public init(
@@ -70,15 +72,16 @@ public final class DenRouter: ObservableObject {
     return monthKey
   }
 
-  /// Deep link to the amount-first quick-add sheet (plan 03: Today `+`,
-  /// home quick action, widget button). Routes to Today; Today consumes it.
+  /// Deep link to the amount-first quick-add sheet: routes to Today and arms
+  /// the one-shot; Today consumes it on change. (Today's own `+` buttons
+  /// present the sheet directly without arming this.)
   public func requestQuickAdd() {
     quickAddRequested = true
     tab = .today
   }
 
   /// Consume the pending quick-add request: returns true once, then clears.
-  /// Covered by `DenRouterTests`.
+  /// Covered by `testQuickAddOneShotConsumesExactlyOnce` in TodayHeroTests.
   public func consumeQuickAdd() -> Bool {
     defer { quickAddRequested = false }
     return quickAddRequested
