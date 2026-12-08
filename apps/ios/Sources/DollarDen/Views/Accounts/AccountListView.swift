@@ -249,7 +249,7 @@ public struct AccountCard: View {
   public var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 10) {
-        Image(systemName: account.kind == .banking ? "building.columns" : "banknote")
+        Image(systemName: account.kind == .banking ? "building.columns" : account.kind == .creditCard ? "creditcard" : "banknote")
           .font(.title2)
           .foregroundStyle(.secondary)
           .frame(width: 32)
@@ -279,7 +279,7 @@ public struct AccountCard: View {
                 .foregroundStyle(.secondary)
             }
           }
-          Text(account.kind == .banking ? bankSubtitle : "Cash")
+          Text(account.kind == .banking ? bankSubtitle : account.kind == .creditCard ? cardSubtitle : "Cash")
             .font(.caption)
             .foregroundStyle(.secondary)
         }
@@ -316,7 +316,7 @@ public struct AccountCard: View {
     )
     .accessibilityElement(children: .combine)
     .accessibilityLabel(
-      "\(account.nickname), \(account.kind == .banking ? "banking" : "cash") account, balance \(Money.string(cents: balance))\(account.closedAt != nil ? ", closed" : "")")
+      "\(account.nickname), \(account.kind == .banking ? "banking" : account.kind == .creditCard ? "credit card" : "cash") account, balance \(Money.string(cents: balance))\(account.closedAt != nil ? ", closed" : "")")
   }
 
   private var bankSubtitle: String {
@@ -331,6 +331,11 @@ public struct AccountCard: View {
       parts.append("· \(account.institutionName)")
     }
     return parts.joined(separator: " ")
+  }
+
+  private var cardSubtitle: String {
+    account.institutionName.isEmpty
+      ? "Credit card" : "\(account.institutionName) · Credit card"
   }
 }
 

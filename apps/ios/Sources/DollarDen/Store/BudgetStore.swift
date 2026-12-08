@@ -2061,7 +2061,7 @@ public final class BudgetStore: ObservableObject {
     guard let idx = accounts.firstIndex(where: { $0.id == id && !$0.tombstone }) else {
       return
     }
-    guard accounts[idx].kind == .banking else { return }
+    guard accounts[idx].kind != .cash else { return }
     let trimmed = institutionName.trimmingCharacters(in: .whitespacesAndNewlines)
     guard accounts[idx].institutionName != trimmed else { return }
     accounts[idx].institutionName = trimmed
@@ -2083,9 +2083,9 @@ public final class BudgetStore: ObservableObject {
   }
 
   /// Banking subtype correction (plan 13 review P2-6): edits `subtype`
-  /// only; cash rows and unknown/deleted rows are a no-op (cash has no
-  /// subtype — the field is hidden, never written). Like renames, metadata
-  /// edits are allowed on closed accounts.
+  /// only; cash and credit-card rows and unknown/deleted rows are a no-op
+  /// (neither has a subtype — the field is hidden, never written). Like
+  /// renames, metadata edits are allowed on closed accounts.
   public func setBankingSubtype(id: UUID, subtype: BankingSubtype) {
     guard let idx = accounts.firstIndex(where: { $0.id == id && !$0.tombstone }),
       accounts[idx].kind == .banking
@@ -2606,6 +2606,14 @@ public final class BudgetStore: ObservableObject {
   /// Fund→account location rows (`id` = fund id, 1:1; tombstone = unassigned).
   @Published public private(set) var fundAssignments: [FundAssignment] = []
 
+  // MARK: - Debts (plan 04 §2)
+
+  /// Debt rows for this month (tombstoned rows included;
+  /// `liveLoans` is the UI working set). Month-scoped `loan` envelopes,
+  /// LWW on `updatedAt`, tombstone rides in-row — same contract as the
+  /// 03/04/05/06 rows.
+  @Published public private(set) var loans: [Loan] = []
+
   /// Live funds with their categories: flagged, not deleted, category still
   /// in the month. The balancer/worklist/Place UI working set.
   public var liveFunds: [(category: BudgetCategory, state: FundState)] {
@@ -2772,6 +2780,97 @@ public final class BudgetStore: ObservableObject {
     outbox.append(.fundAssignment(fundAssignments[idx]), monthKey: month.monthKey)
     persistSnapshot()
     return true
+  }
+
+  // MARK: - Debts (plan 04 §2)
+
+  /// Live (non-deleted) loans in display order.
+  public var liveLoans: [Loan] {
+    loans.filter(\.isAlive).sorted {
+      if $0.order != $1.order { return $0.order < $1.order }
+      return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedSame
+    }
+  }
+
+  /// Total owed across live loans (cents). Feeds the net-worth card.
+  public var totalDebtCents: Int {
+    loans.filter(\.isAlive).reduce(0) { $0 + max($1.balance, 0) }
+  }
+
+  private func validatedLoan(
+    name: String, balance: Int, apr: Double, minPayment: Int, dueDay: Int
+  ) -> (name: String, balance: Int, apr: Double, minPayment: Int, dueDay: Int)? {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, balance > 0, minPayment > 0,
+      apr.isFinite, apr >= 0, apr <= 100
+    else { return nil }
+    return (trimmed, balance, apr, minPayment, min(max(dueDay, 1), 28))
+  }
+
+  /// Add a debt. Returns the new id, or `nil` (no-op) for blank names,
+  /// non-positive balances/minimums, or out-of-range APRs. Closed months
+  /// are immutable.
+  @discardableResult
+  public func addLoan(
+    name: String, balance: Int, apr: Double, minPayment: Int, dueDay: Int = 1
+  ) -> UUID? {
+    guard !isClosed else { return nil }
+    guard
+      let valid = validatedLoan(
+        name: name, balance: balance, apr: apr, minPayment: minPayment,
+        dueDay: dueDay)
+    else { return nil }
+    let nextOrder = (loans.map(\.order).max() ?? -1) + 1
+    let row = Loan(
+      monthKey: month.monthKey, name: valid.name, balance: valid.balance,
+      apr: valid.apr, minPayment: valid.minPayment, dueDay: valid.dueDay,
+      order: nextOrder)
+    loans.append(row)
+    outbox.append(.loan(row), monthKey: month.monthKey)
+    persistSnapshot()
+    return row.id
+  }
+
+  /// Replace a loan wholesale (name/balance/apr/min/due/order). Unknown ids
+  /// and invalid rows are a no-op — nothing enqueued. `monthKey` and the
+  /// tombstone are immutable here (rows never move months; delete owns the
+  /// tombstone). Month-scoped: edits apply to this month's snapshot only —
+  /// other months keep their own copies (rollover carries forward, never
+  /// backward). Bumps `updatedAt` monotonically so the edit wins LWW.
+  public func updateLoan(_ row: Loan) {
+    guard !isClosed else { return }
+    guard let idx = loans.firstIndex(where: { $0.id == row.id }) else { return }
+    guard
+      let valid = validatedLoan(
+        name: row.name, balance: row.balance, apr: row.apr,
+        minPayment: row.minPayment, dueDay: row.dueDay)
+    else { return }
+    var next = row
+    next.monthKey = loans[idx].monthKey
+    next.tombstone = loans[idx].tombstone
+    next.name = valid.name
+    next.balance = valid.balance
+    next.apr = valid.apr
+    next.minPayment = valid.minPayment
+    next.dueDay = valid.dueDay
+    next.updatedAt = max(Date(), loans[idx].updatedAt.addingTimeInterval(0.001))
+    loans[idx] = next
+    outbox.append(.loan(next), monthKey: month.monthKey)
+    persistSnapshot()
+  }
+
+  /// Soft-delete a loan (tombstone rides in-row — paying a loan off deletes
+  /// it, and the delete converges within this month's scope). Month-scoped:
+  /// other months keep their own snapshots. Unknown ids and already-deleted
+  /// rows are a no-op.
+  public func deleteLoan(id: UUID) {
+    guard !isClosed else { return }
+    guard let idx = loans.firstIndex(where: { $0.id == id && !$0.tombstone })
+    else { return }
+    loans[idx].tombstone = true
+    loans[idx].updatedAt = max(Date(), loans[idx].updatedAt.addingTimeInterval(0.001))
+    outbox.append(.loan(loans[idx]), monthKey: month.monthKey)
+    persistSnapshot()
   }
 
   // MARK: - Remote apply (v2 blind sync: no outbox append)
@@ -3079,6 +3178,24 @@ public final class BudgetStore: ObservableObject {
         fundAssignments.append(row)
       }
       return true
+    case .loan(let row):
+      // Month-scoped LWW upsert (plan 04 §2): a strictly newer row wins
+      // (ties keep the stored row, so re-delivery is a no-op); the tombstone
+      // rides in-row, so delete-vs-edit converges on the newest clock.
+      // Malformed rows (blank name, non-positive balance/minimum, NaN or
+      // out-of-range APR) never materialize.
+      guard row.monthKey == month.monthKey else { return false }
+      guard !row.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        row.balance > 0, row.minPayment > 0,
+        row.apr.isFinite, row.apr >= 0, row.apr <= 100
+      else { return false }
+      if let idx = loans.firstIndex(where: { $0.id == row.id }) {
+        guard row.updatedAt > loans[idx].updatedAt else { return false }
+        loans[idx] = row
+      } else {
+        loans.append(row)
+      }
+      return true
     case .month:
       // Month descriptors apply at the coordinator (`MonthStore`), never
       // the month store: a batch routed here ignores them (the engine only
@@ -3115,6 +3232,7 @@ public final class BudgetStore: ObservableObject {
     expectations = []
     fundStates = []
     fundAssignments = []
+    loans = []
     structureVersion = Date()
     deletedGroupIDs = [:]
     deletedCategoryIDs = [:]
@@ -3134,6 +3252,13 @@ public final class BudgetStore: ObservableObject {
   /// (locations are month-local). No persist — see above.
   func coordinatorAppendFundStates(_ rows: [FundState]) {
     fundStates.append(contentsOf: rows)
+  }
+
+  /// Append debt rows without envelopes (rollover cloning): debts carry
+  /// forward month-to-month (same ids, new month scope) — the caller
+  /// enqueues the matching `loan` writes. No persist — see above.
+  func coordinatorAppendLoans(_ rows: [Loan]) {
+    loans.append(contentsOf: rows)
   }
 
   /// Current structure payload for the coordinator (rollover draft
@@ -3190,7 +3315,7 @@ public final class BudgetStore: ObservableObject {
         month: month, transactions: transactions, tombstones: tombstones,
         expungedUnassignedCents: expungedUnassignedCents,
         expectations: expectations, fundStates: fundStates,
-        fundAssignments: fundAssignments, closed: isClosed,
+        fundAssignments: fundAssignments, loans: loans, closed: isClosed,
         structureVersion: structureVersion,
         deletedGroupIDs: deletedGroupIDs.map { TombstoneMark(id: $0.key, at: $0.value) }
           .sorted(by: { $0.id.uuidString < $1.id.uuidString }),
@@ -3212,6 +3337,9 @@ public final class BudgetStore: ObservableObject {
     var fundStates: [FundState]
     /// Added in plan 06; missing in older files → [] (all funds unassigned).
     var fundAssignments: [FundAssignment]
+    /// Added in plan 04 §2 (debt engine); missing in older files → []
+    /// (no debts yet).
+    var loans: [Loan]
     /// Added in plan 10; missing in older files → false (open).
     var closed: Bool
     /// Added in plan 11; missing in older files → distantPast (any structure
@@ -3225,6 +3353,7 @@ public final class BudgetStore: ObservableObject {
       tombstones: [UUID: Date] = [:], expungedUnassignedCents: Int = 0,
       expectations: [IncomeExpectation] = [],
       fundStates: [FundState] = [], fundAssignments: [FundAssignment] = [],
+      loans: [Loan] = [],
       closed: Bool = false, structureVersion: Date = .distantPast,
       deletedGroupIDs: [TombstoneMark] = [], deletedCategoryIDs: [TombstoneMark] = []
     ) {
@@ -3235,6 +3364,7 @@ public final class BudgetStore: ObservableObject {
       self.expectations = expectations
       self.fundStates = fundStates
       self.fundAssignments = fundAssignments
+      self.loans = loans
       self.closed = closed
       self.structureVersion = structureVersion
       self.deletedGroupIDs = deletedGroupIDs
@@ -3243,7 +3373,7 @@ public final class BudgetStore: ObservableObject {
 
     private enum CodingKeys: String, CodingKey {
       case month, transactions, tombstones, expungedUnassignedCents, expectations,
-        fundStates, fundAssignments, closed, structureVersion, deletedGroupIDs,
+        fundStates, fundAssignments, loans, closed, structureVersion, deletedGroupIDs,
         deletedCategoryIDs
     }
 
@@ -3260,6 +3390,7 @@ public final class BudgetStore: ObservableObject {
         try c.decodeIfPresent([FundState].self, forKey: .fundStates) ?? []
       fundAssignments =
         try c.decodeIfPresent([FundAssignment].self, forKey: .fundAssignments) ?? []
+      loans = try c.decodeIfPresent([Loan].self, forKey: .loans) ?? []
       closed = try c.decodeIfPresent(Bool.self, forKey: .closed) ?? false
       structureVersion =
         try c.decodeIfPresent(Date.self, forKey: .structureVersion) ?? .distantPast
@@ -3287,6 +3418,7 @@ public final class BudgetStore: ObservableObject {
       expectations = snapshot.expectations
       fundStates = snapshot.fundStates
       fundAssignments = snapshot.fundAssignments
+      loans = snapshot.loans
       isClosed = snapshot.closed
       structureVersion = snapshot.structureVersion
       deletedGroupIDs = Dictionary(
@@ -3341,6 +3473,8 @@ public enum SyncEntity {
   public static let fund = "fund"
   /// Fund→account map rows (plan 06). Month-scoped like transactions.
   public static let fundAssignment = "fund-assignment"
+  /// Debt rows (plan 04 §2). Month-scoped like transactions.
+  public static let loan = "loan"
   /// Month descriptors (plan 10). Household-scoped (monthKey nil): the
   /// registry route only (unregistered peers preserve without applying).
   public static let month = "month"
@@ -3351,7 +3485,7 @@ public enum SyncEntity {
   /// appliers.
   public static func isMonthScoped(_ entity: String) -> Bool {
     entity == transaction || entity == budget || entity == incomeExpectation
-      || entity == fund || entity == fundAssignment
+      || entity == fund || entity == fundAssignment || entity == loan
   }
   /// Legacy marker: v1 payloads predate entities, so the engine derives the
   /// entity from the change instead (see `entity(for:)`).
@@ -3375,6 +3509,8 @@ public enum SyncEntity {
       return fund
     case .fundAssignment:
       return fundAssignment
+    case .loan:
+      return loan
     case .month:
       return month
     }
@@ -3545,6 +3681,10 @@ public enum OutboxChange: Codable, Equatable {
   /// plan's `setFundState / assignFund / unassignFund` trio — same pattern
   /// as 03/04/05: fewer envelopes, same semantics.)
   case fundAssignment(FundAssignment)
+  /// Debt row upsert (plan 04 §2): create/update/delete/hold are field
+  /// edits on this same envelope; the tombstone rides in-row, LWW on the
+  /// row's `updatedAt`. Month-scoped (monthKey = owning month).
+  case loan(Loan)
   /// Month descriptor upsert (plan 10): draft/open/closed transitions,
   /// LWW on the row's `updatedAt` with closed-wins-on-tie (closes are
   /// never lost). Household-scoped (monthKey nil): descriptors are

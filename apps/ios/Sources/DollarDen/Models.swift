@@ -474,6 +474,11 @@ public struct PayeeAlias: Codable, Equatable, Identifiable {
 /// later; every manual row carries its manual nature by construction.
 public enum AccountKind: String, Codable, CaseIterable {
   case banking, cash
+  /// Credit card (plan 04 §2): swipes are debt, not cash outflows — AoM
+  /// excludes spend on these accounts while card *payments* (transfer legs
+  /// from cash) still count. Never use `offBudget` as a card proxy: savings
+  /// can be off-budget without being cards, and cards can be on-budget.
+  case creditCard
 }
 
 public enum BankingSubtype: String, Codable, CaseIterable {
@@ -484,7 +489,7 @@ public struct Account: Codable, Equatable, Identifiable {
   public let id: UUID
   public var kind: AccountKind
   /// Validated: banking always carries a subtype (`.other` when unspecified);
-  /// cash is always `nil`.
+  /// cash and credit cards are always `nil`.
   public var subtype: BankingSubtype?
   /// The bank; `""` when not applicable (cash hides the field).
   public var institutionName: String
@@ -513,7 +518,8 @@ public struct Account: Codable, Equatable, Identifiable {
     self.id = id
     self.kind = kind
     // Validated taxonomy at the model boundary: banking always has a
-    // subtype, cash never does, cash hides the institution field.
+    // subtype, cash and credit cards never do (cards pair an issuer with a
+    // nickname instead), cash hides the institution field.
     switch kind {
     case .banking:
       self.subtype = subtype ?? .other
@@ -521,6 +527,9 @@ public struct Account: Codable, Equatable, Identifiable {
     case .cash:
       self.subtype = nil
       self.institutionName = ""
+    case .creditCard:
+      self.subtype = nil
+      self.institutionName = institutionName
     }
     self.nickname = nickname
     self.startingBalance = startingBalance
@@ -944,4 +953,384 @@ public enum Money {
 /// — kept here so every view shares the one conformance.
 extension UUID: @retroactive Identifiable {
   public var id: UUID { self }
+}
+
+// MARK: - Dual debt engine (plan 04 §2)
+//
+// `Loan` rides the blind outbox/envelope pipeline as a month-scoped `loan`
+// envelope (LWW on `updatedAt`, tombstone in-row — same contract as
+// 03/04/05/06 rows). All payoff math is pure (`DebtMath`) so the what-if
+// slider never touches sync or persistence.
+
+/// One debt (credit card, auto, student, mortgage…).
+public struct Loan: Codable, Equatable, Identifiable {
+  public let id: UUID
+  /// Owning month ("2026-12"). Rows never move months.
+  public var monthKey: String
+  /// Display name ("Chase Sapphire").
+  public var name: String
+  /// Cents owed.
+  public var balance: Int
+  /// Annual percent rate (19.99 = 19.99%).
+  public var apr: Double
+  /// Minimum due each month, cents.
+  public var minPayment: Int
+  /// Day of month the minimum is due (1...28 — February-safe).
+  public var dueDay: Int
+  /// Manual display order (tiebreak inside a strategy).
+  public var order: Int
+  /// Soft delete. Tombstoned rows converge and suppress re-synthesis.
+  public var tombstone: Bool
+  /// LWW clock. Bumped on every local mutation.
+  public var updatedAt: Date
+
+  public init(
+    id: UUID = UUID(), monthKey: String, name: String, balance: Int,
+    apr: Double, minPayment: Int, dueDay: Int = 1, order: Int = 0,
+    tombstone: Bool = false, updatedAt: Date = Date()
+  ) {
+    self.id = id
+    self.monthKey = monthKey
+    self.name = name
+    self.balance = balance
+    self.apr = apr
+    self.minPayment = minPayment
+    self.dueDay = min(max(dueDay, 1), 28)
+    self.order = order
+    self.tombstone = tombstone
+    self.updatedAt = updatedAt
+  }
+
+  public var isAlive: Bool { !tombstone }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, monthKey, name, balance, apr, minPayment, dueDay, order,
+      tombstone, updatedAt
+  }
+
+  /// Validating decoder (same idea as `Account`): the synthesized decoder
+  /// would assign `dueDay` directly, letting ledger loads and remote
+  /// applies persist out-of-range days. Routing through the memberwise
+  /// `init` re-applies the 1...28 clamp, so every `Loan` in memory is
+  /// valid no matter which path materialized it.
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      id: try c.decode(UUID.self, forKey: .id),
+      monthKey: try c.decode(String.self, forKey: .monthKey),
+      name: try c.decode(String.self, forKey: .name),
+      balance: try c.decode(Int.self, forKey: .balance),
+      apr: try c.decode(Double.self, forKey: .apr),
+      minPayment: try c.decode(Int.self, forKey: .minPayment),
+      dueDay: try c.decodeIfPresent(Int.self, forKey: .dueDay) ?? 1,
+      order: try c.decodeIfPresent(Int.self, forKey: .order) ?? 0,
+      tombstone: try c.decodeIfPresent(Bool.self, forKey: .tombstone) ?? false,
+      updatedAt: try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast)
+  }
+}
+
+/// Payoff order: Avalanche pays the highest APR first (cheapest —
+/// YNAB math), Snowball the smallest balance first (fastest win —
+/// Ramsey momentum).
+public enum DebtStrategy: String, Codable, CaseIterable {
+  case avalanche, snowball
+
+  public var title: String {
+    switch self {
+    case .avalanche: return "Avalanche"
+    case .snowball: return "Snowball"
+    }
+  }
+
+  public var subtitle: String {
+    switch self {
+    case .avalanche: return "Highest APR first — least interest"
+    case .snowball: return "Smallest balance first — fastest win"
+    }
+  }
+}
+
+/// One loan's payoff outcome inside a plan.
+public struct LoanPayoff: Equatable {
+  public var loanID: UUID
+  /// Months from `asOf` until this loan hits zero (`nil` = never at this
+  /// budget — the minimums don't cover the interest).
+  public var months: Int?
+  public var interestPaid: Int  // cents
+
+  public init(loanID: UUID, months: Int?, interestPaid: Int) {
+    self.loanID = loanID
+    self.months = months
+    self.interestPaid = interestPaid
+  }
+}
+
+/// Whole-plan payoff outcome.
+public struct DebtPayoffPlan: Equatable {
+  public var strategy: DebtStrategy
+  /// Per-loan outcomes in payoff order (soonest first; never-payoff last).
+  public var loans: [LoanPayoff]
+  /// Months until EVERY loan hits zero (`nil` when any loan never does).
+  public var monthsToDebtFree: Int?
+  public var totalInterest: Int  // cents
+  /// Calendar date of the final payoff (`nil` when never).
+  public var debtFreeDate: Date?
+
+  public init(
+    strategy: DebtStrategy, loans: [LoanPayoff],
+    monthsToDebtFree: Int?, totalInterest: Int, debtFreeDate: Date?
+  ) {
+    self.strategy = strategy
+    self.loans = loans
+    self.monthsToDebtFree = monthsToDebtFree
+    self.totalInterest = totalInterest
+    self.debtFreeDate = debtFreeDate
+  }
+}
+
+/// Pure debt math (plan 04 §2): PMT, interest/principal split, Avalanche vs
+/// Snowball simulation with a what-if extra payment. No I/O.
+public enum DebtMath {
+  /// Monthly rate for an APR percent (19.99 → 0.01999/12).
+  public static func monthlyRate(aprPercent: Double) -> Double {
+    max(aprPercent, 0) / 100.0 / 12.0
+  }
+
+  /// Standard amortizing payment (cents, rounded up) to retire `balanceCents`
+  /// at `aprPercent` over `months` payments.
+  public static func pmt(balanceCents: Int, aprPercent: Double, months: Int) -> Int {
+    guard balanceCents > 0, months > 0 else { return 0 }
+    let r = monthlyRate(aprPercent: aprPercent)
+    guard r > 0 else { return Int(ceil(Double(balanceCents) / Double(months))) }
+    let payment = Double(balanceCents) * r / (1.0 - pow(1.0 + r, Double(-months)))
+    return Int(ceil(payment))
+  }
+
+  /// One month's interest vs principal split (cents) for a payment.
+  /// Interest accrues first; principal is whatever is left (floored at the
+  /// remaining balance — the final payment shrinks).
+  public static func monthlySplit(
+    balanceCents: Int, aprPercent: Double, paymentCents: Int
+  ) -> (interest: Int, principal: Int) {
+    guard balanceCents > 0, paymentCents > 0 else { return (0, 0) }
+    let interest = Int((Double(balanceCents) * monthlyRate(aprPercent: aprPercent)).rounded(.down))
+    let principal = min(max(paymentCents - interest, 0), balanceCents)
+    return (interest, principal)
+  }
+
+  /// Simulate payoff. Every month each open loan accrues interest, minimums
+  /// are paid on all non-target loans, and everything left of the fixed
+  /// monthly budget (Σ live minimums + `extraCents`, held constant so
+  /// paid-off loans' minimums snowball into the target) goes to the current
+  /// target: the highest-APR (Avalanche) or smallest-balance (Snowball)
+  /// open loan, `order` breaking ties. Caps at 1_200 months; loans that
+  /// never retire (minimums below monthly interest) report `months == nil`.
+  public static func payoff(
+    loans: [Loan], strategy: DebtStrategy, extraCents: Int = 0,
+    asOf: Date = Date(), calendar: Calendar = .current
+  ) -> DebtPayoffPlan {
+    let live = loans.filter(\.isAlive)
+    guard !live.isEmpty else {
+      return DebtPayoffPlan(strategy: strategy, loans: [], monthsToDebtFree: 0, totalInterest: 0, debtFreeDate: asOf)
+    }
+    var balances: [UUID: Double] = Dictionary(
+      uniqueKeysWithValues: live.map { ($0.id, Double($0.balance)) })
+    var interestPaid: [UUID: Double] = Dictionary(
+      uniqueKeysWithValues: live.map { ($0.id, 0.0) })
+    var payoffMonth: [UUID: Int] = [:]
+    var open = Set(live.map(\.id))
+    let byID = Dictionary(uniqueKeysWithValues: live.map { ($0.id, $0) })
+    let extra = max(extraCents, 0)
+    var month = 0
+    var totalInterest = 0.0
+    // Fixed monthly budget: EVERY live loan's minimum + extra, held constant
+    // for the whole simulation. Paid-off loans release their minimums into
+    // the target payment (the snowball) — the budget must NOT shrink when a
+    // loan leaves `open`, or the freed cash vanishes and the plan stalls.
+    let budget = Double(live.reduce(0) { $0 + $1.minPayment } + extra)
+
+    func target(in open: Set<UUID>) -> UUID? {
+      switch strategy {
+      case .avalanche:
+        return open.sorted {
+          let a = byID[$0]!, b = byID[$1]!
+          if a.apr != b.apr { return a.apr > b.apr }
+          // Live balances (like snowball below), so extra payments re-target
+          // consistently instead of pinning to the opening snapshot.
+          let ba = balances[$0] ?? Double(a.balance), bb = balances[$1] ?? Double(b.balance)
+          if ba != bb { return ba < bb }
+          return a.order < b.order
+        }.first
+      case .snowball:
+        return open.sorted {
+          let a = byID[$0]!, b = byID[$1]!
+          let ba = balances[$0] ?? Double(a.balance), bb = balances[$1] ?? Double(b.balance)
+          if ba != bb { return ba < bb }
+          if a.apr != b.apr { return a.apr > b.apr }
+          return a.order < b.order
+        }.first
+      }
+    }
+
+    while !open.isEmpty, month < 1_200 {
+      month += 1
+      // 1. Accrue.
+      for id in open {
+        let loan = byID[id]!
+        let interest = balances[id]! * monthlyRate(aprPercent: loan.apr)
+        balances[id]! += interest
+        interestPaid[id]! += interest
+        totalInterest += interest
+      }
+      // 2. Pay non-targets their minimum first out of the fixed budget.
+      var remaining = budget
+      guard let focus = target(in: open) else { break }
+      // 3. Pay non-targets their minimum first. The *applied* amount leaves
+      // the budget — when a tail balance sits below its minimum, the
+      // unneeded remainder flows to the target instead of vanishing.
+      for id in open where id != focus {
+        let pay = Double(byID[id]!.minPayment)
+        let applied = min(pay, balances[id]!)
+        balances[id]! -= applied
+        remaining -= applied
+        if balances[id]! < 0.5 {
+          balances[id] = 0
+          payoffMonth[id] = month
+          open.remove(id)
+        }
+      }
+      // 4. Everything left goes to the target.
+      if open.contains(focus) {
+        let applied = min(max(remaining, 0), balances[focus]!)
+        balances[focus]! -= applied
+        if balances[focus]! < 0.5 {
+          balances[focus] = 0
+          payoffMonth[focus] = month
+          open.remove(focus)
+        }
+      }
+      // 5. Stall check: the total balance outruns twice the starting total
+      // plus everything paid in — minimums don't cover the interest, so
+      // the plan never retires.
+      let total = balances.values.reduce(0, +)
+      let start = Double(live.reduce(0) { $0 + $1.balance })
+      if total > start * 2.0 + budget * Double(month) { break }
+    }
+
+    // Order outcomes soonest-payoff-first; never-payoff last (stable by id).
+    let rows = live.map { loan -> LoanPayoff in
+      LoanPayoff(
+        loanID: loan.id, months: payoffMonth[loan.id],
+        interestPaid: Int(interestPaid[loan.id]!.rounded()))
+    }.sorted {
+      switch ($0.months, $1.months) {
+      case let (a?, b?): return a == b ? $0.loanID.uuidString < $1.loanID.uuidString : a < b
+      case (nil, _?): return false
+      case (_?, nil): return true
+      case (nil, nil): return $0.loanID.uuidString < $1.loanID.uuidString
+      }
+    }
+    let debtFree: Int? = payoffMonth.count == live.count ? rows.compactMap(\.months).max() : nil
+    let date: Date? = debtFree.map { months in
+      var comps = DateComponents()
+      comps.month = months
+      // Clamp the day: adding months to Jan 31 lands on Mar 2/3 without it.
+      let shifted = calendar.date(byAdding: comps, to: asOf) ?? asOf
+      let parts = calendar.dateComponents([.year, .month], from: shifted)
+      var pinned = DateComponents()
+      pinned.year = parts.year
+      pinned.month = parts.month
+      pinned.day = min(calendar.component(.day, from: asOf), calendar.range(of: .day, in: .month, for: shifted)?.count ?? 28)
+      return calendar.date(from: pinned) ?? shifted
+    }
+    return DebtPayoffPlan(
+      strategy: strategy, loans: rows, monthsToDebtFree: debtFree,
+      totalInterest: Int(totalInterest.rounded()), debtFreeDate: date)
+  }
+
+  /// Interest saved by `preferred` vs `baseline` (positive = preferred is
+  /// cheaper). `nil` when either plan never retires.
+  public static func interestSaved(preferred: DebtPayoffPlan, baseline: DebtPayoffPlan) -> Int? {
+    guard preferred.monthsToDebtFree != nil, baseline.monthsToDebtFree != nil else {
+      return nil
+    }
+    return baseline.totalInterest - preferred.totalInterest
+  }
+}
+
+// MARK: - Baby Steps + net worth + retirement (plan 04 §2)
+
+/// Dave Ramsey Baby Steps 1–7 (tracker; the store never auto-marks — the
+/// user checks steps off, the app only *suggests* the current step from
+/// balances).
+public enum BabyStep: Int, Codable, CaseIterable {
+  case one = 1, two, three, four, five, six, seven
+
+  public var title: String {
+    switch self {
+    case .one: return "Baby Step 1"
+    case .two: return "Baby Step 2"
+    case .three: return "Baby Step 3"
+    case .four: return "Baby Step 4"
+    case .five: return "Baby Step 5"
+    case .six: return "Baby Step 6"
+    case .seven: return "Baby Step 7"
+    }
+  }
+
+  public var headline: String {
+    switch self {
+    case .one: return "Save a $1,000 starter emergency fund"
+    case .two: return "Pay off all debt except the house"
+    case .three: return "Save 3–6 months of expenses"
+    case .four: return "Invest 15% for retirement"
+    case .five: return "Save for kids' college"
+    case .six: return "Pay off the house early"
+    case .seven: return "Build wealth and give"
+    }
+  }
+}
+
+/// Baby-step + projection math (plan 04 §2). Pure.
+public enum BabyStepMath {
+  /// Suggest the current step from balances. Manual check-offs live in the
+  /// view (`@AppStorage`); this is the suggestion only.
+  /// - `starterSaved`: $1,000 starter fund in place.
+  /// - `nonMortgageDebtCents`: Σ non-mortgage loan balances.
+  /// - `emergencyMonths`: funded months of expenses (3–6 completes BS3).
+  /// - `investing`: investing 15% for retirement.
+  /// - `collegeSaving`: kids' college funded (or no kids — pass `true`).
+  /// - `mortgageOwedCents`: 0 completes BS6.
+  public static func suggestedStep(
+    starterSaved: Bool, nonMortgageDebtCents: Int, emergencyMonths: Double,
+    investing: Bool, collegeSaving: Bool, mortgageOwedCents: Int
+  ) -> BabyStep {
+    if !starterSaved { return .one }
+    if nonMortgageDebtCents > 0 { return .two }
+    if emergencyMonths < 3.0 { return .three }
+    if !investing { return .four }
+    if !collegeSaving { return .five }
+    if mortgageOwedCents > 0 { return .six }
+    return .seven
+  }
+
+  /// Net worth = assets − debts (cents).
+  public static func netWorth(assetsCents: Int, debtsCents: Int) -> Int {
+    assetsCents - debtsCents
+  }
+
+  /// Linear retirement projection: future value of current savings plus a
+  /// fixed monthly contribution compounding at `annualReturnPercent`.
+  /// Pure linear math (not advice — the card says so).
+  public static func retirementFV(
+    currentCents: Double, monthlyCents: Double,
+    annualReturnPercent: Double, years: Int
+  ) -> Double {
+    guard years > 0 else { return currentCents }
+    let r = max(annualReturnPercent, 0) / 100.0 / 12.0
+    let n = Double(years * 12)
+    guard r > 0 else { return currentCents + monthlyCents * n }
+    let growth = pow(1.0 + r, n)
+    return currentCents * growth + monthlyCents * (growth - 1.0) / r
+  }
 }

@@ -38,17 +38,23 @@ public struct MonthlyPlanView: View {
   /// month store via `onSelectMonth`.
   var coordinator: MonthStore?
   var onSelectMonth: ((String) -> Void)?
-  @StateObject private var router = DenRouter()
+  /// Screenshot harness (plan 04 §2): the seed path opens straight on the
+  /// Debts tab. Defaults to Today — normal launches are unaffected.
+  var initialTab: DenTab
+  @StateObject private var router: DenRouter
 
   public init(
     store: BudgetStore, outbox: OutboxStore, session: SessionManager,
-    coordinator: MonthStore? = nil, onSelectMonth: ((String) -> Void)? = nil
+    coordinator: MonthStore? = nil, onSelectMonth: ((String) -> Void)? = nil,
+    initialTab: DenTab = .today
   ) {
     self.store = store
     self.outbox = outbox
     self.session = session
     self.coordinator = coordinator
     self.onSelectMonth = onSelectMonth
+    self.initialTab = initialTab
+    _router = StateObject(wrappedValue: DenRouter(tab: initialTab))
   }
 
   public var body: some View {
@@ -68,6 +74,9 @@ public struct MonthlyPlanView: View {
       AccountListView(store: store)
         .tabItem { Label("Accounts", systemImage: "banknote") }
         .tag(DenTab.accounts)
+      DebtView(store: store, router: router)
+        .tabItem { Label("Debts", systemImage: "creditcard") }
+        .tag(DenTab.debts)
       InsightsView(store: store, coordinator: coordinator, router: router)
         .tabItem { Label("Insights", systemImage: "chart.line.uptrend.xyaxis") }
         .tag(DenTab.insights)
