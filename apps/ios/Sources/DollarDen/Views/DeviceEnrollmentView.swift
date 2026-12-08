@@ -68,7 +68,7 @@ public struct DeviceEnrollmentView: View {
   public var body: some View {
     Form {
       Section {
-        Text("Link another one of your devices. The code holds the key to your budget — anyone who scans it can read everything. Only share it with a device you own.")
+        Text(TrustCopy.devicesInviteNote)
           .font(.footnote)
           .foregroundStyle(.secondary)
       }

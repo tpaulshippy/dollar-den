@@ -229,8 +229,9 @@ public struct InsightsView: View {
           loadedKeys.append(k)
         } catch {
           // Surface instead of swallowing (P1-3): the trend still renders
-          // the months that did load.
-          loadError = "Couldn't load \(k): \(error.localizedDescription)"
+          // the months that did load. Raw detail never reaches the screen —
+          // `FriendlyError` keeps the calm generic.
+          loadError = FriendlyError.sanitize("Couldn't load \(k)")
         }
       }
     }
@@ -884,7 +885,7 @@ public struct InsightsView: View {
       if let loadError {
         Text(loadError)
           .font(.footnote)
-          .foregroundStyle(.red)
+          .foregroundStyle(.orange)
           .accessibilityLabel("Trend load error: \(loadError)")
       }
       if trend.isEmpty {
