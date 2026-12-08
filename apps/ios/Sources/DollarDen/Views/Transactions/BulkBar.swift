@@ -119,7 +119,7 @@ public struct BulkUndoBanner: View {
     HStack {
       Text("\(appliedCount) transaction\(appliedCount == 1 ? "" : "s") updated")
         .font(.footnote)
-        .accessibilityLabel("\(appliedCount) transactions updated. Undo available.")
+        .accessibilityLabel("\(appliedCount) transaction\(appliedCount == 1 ? "" : "s") updated. Undo available.")
       Spacer()
       Button("Undo", action: onUndo)
         .font(.footnote.bold())
