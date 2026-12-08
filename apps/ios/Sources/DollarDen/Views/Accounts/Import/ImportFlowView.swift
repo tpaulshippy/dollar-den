@@ -245,25 +245,32 @@ public struct ImportFlowView: View {
   func previewDecisionView(_ decision: ImportDecision) -> some View {
     switch decision {
     case .fresh(let r), .reimportable(let r):
+      let excluded = excludedIDs.contains(r.id)
+      let inflow = r.amountCents < 0
       HStack {
         Button {
-          if excludedIDs.contains(r.id) { excludedIDs.remove(r.id) }
+          if excluded { excludedIDs.remove(r.id) }
           else { excludedIDs.insert(r.id) }
         } label: {
-          Image(systemName: excludedIDs.contains(r.id) ? "square" : "checkmark.square.fill")
-            .foregroundStyle(excludedIDs.contains(r.id) ? Color.secondary : Color.green)
+          Image(systemName: excluded ? "square" : "checkmark.square.fill")
+            .foregroundStyle(excluded ? Color.secondary : Color.green)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(excluded ? "Include \(r.payee) in import" : "Exclude \(r.payee) from import")
+        .accessibilityHint(excluded ? "Currently excluded from this import." : "Currently included in this import.")
         VStack(alignment: .leading, spacing: 1) {
           Text(r.payee).font(.subheadline).lineLimit(1)
           Text(String("\(r.date.formatted(.dateTime.month(.abbreviated).day())) · \(r.memo)".prefix(80)))
             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
         Spacer()
-        Text(Money.string(cents: abs(r.amountCents)))
+        // Non-color inflow cue: "+" prefix (VoiceOver names income/spend).
+        Text((inflow ? "+" : "") + Money.string(cents: abs(r.amountCents)))
           .font(.subheadline).monospacedDigit()
           .foregroundStyle(r.amountCents > 0 ? Color.primary : Color.green)
       }
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel("\(r.payee), \(inflow ? "income" : "spending") of \(Money.string(cents: abs(r.amountCents))), \(excluded ? "excluded from" : "included in") this import")
     case .duplicate(let r, let reason):
       HStack {
         Image(systemName: "minus.circle").foregroundStyle(.secondary)
@@ -275,6 +282,8 @@ public struct ImportFlowView: View {
         Text(Money.string(cents: abs(r.amountCents)))
           .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
       }
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel("\(r.payee), \(Money.string(cents: abs(r.amountCents))), skipped: \(reason)")
     }
   }
 
@@ -294,6 +303,9 @@ public struct ImportFlowView: View {
       parseError = e.localizedDescription
     case .success(let urls):
       guard let url = urls.first else { return }
+      // New pick = new session: drop the previous file's rows/decisions
+      // FIRST, so an empty/unreadable file can't leave stale rows behind.
+      resetImportState()
       filename = url.lastPathComponent
       let ext = url.pathExtension.lowercased()
       isCSV = ext == "csv" || ext == "tsv" || ext == "txt" || ext.isEmpty
@@ -353,8 +365,23 @@ public struct ImportFlowView: View {
       case .duplicate: return nil
       }
     }
-    profile.save(accountID: accountID)
+    // CSV only: QIF/OFX/CAMT have no mapper state, and saving the default
+    // profile here would clobber the account's remembered CSV layout.
+    if isCSV { profile.save(accountID: accountID) }
     committedCount = store.commitImportedTransactions(fresh, accountID: accountID)
+  }
+
+  /// New pick = new session (P1-7): stale rows/decisions must never
+  /// survive an empty or unreadable file.
+  private func resetImportState() {
+    rows = []
+    decisions = []
+    excludedIDs = []
+    sniffedGrid = []
+    rawText = ""
+    parseError = nil
+    rawDataEmpty = false
+    committedCount = nil
   }
 }
 
@@ -373,12 +400,25 @@ public struct ImportFlowView: View {
     }
 
     public func makeUIViewController(context: Context) -> UIActivityViewController {
-      let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-      try? csv.write(to: url, atomically: true, encoding: .utf8)
-      return UIActivityViewController(activityItems: [url], applicationActivities: nil)
+      if let url = writeTempFile() {
+        return UIActivityViewController(activityItems: [url], applicationActivities: nil)
+      }
+      // Temp write failed (disk full, sandbox): share the raw text so the
+      // export is never silently lost.
+      return UIActivityViewController(activityItems: [csv], applicationActivities: nil)
     }
 
     public func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+
+    private func writeTempFile() -> URL? {
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+      do {
+        try csv.write(to: url, atomically: true, encoding: .utf8)
+        return url
+      } catch {
+        return nil
+      }
+    }
   }
 #else
   /// macOS/test fallback: writes the CSV to a temp file and shows its path

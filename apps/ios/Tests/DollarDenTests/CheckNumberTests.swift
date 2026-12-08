@@ -251,15 +251,18 @@ final class CheckNumberTests: XCTestCase {
     XCTAssertEqual(food2, 0)
     XCTAssertEqual(fun2, 2_500)
 
-    // Unknown id and negative amounts are no-ops (nothing enqueued).
+    // Unknown id is a no-op (nothing enqueued). Negative amounts now
+    // apply (plan 02 §5): signed rows stay editable — replacing +2500
+    // with -1 moves Fun 2500 → -1 instead of refusing.
     let pendingBefore = outbox.pending.count
     await store.updateTransaction(BudgetTransaction(payee: "Ghost", amountCents: 5))
-    var bad = await store.transactions.first!
-    bad.amountCents = -1
-    await store.updateTransaction(bad)
     XCTAssertEqual(outbox.pending.count, pendingBefore)
+    var neg = await store.transactions.first!
+    neg.amountCents = -1
+    await store.updateTransaction(neg)
+    XCTAssertEqual(outbox.pending.count, pendingBefore + 1)
     let fun3 = await store.month.groups.flatMap(\.categories).first { $0.id == funID }?.spent
-    XCTAssertEqual(fun3, 2_500)
+    XCTAssertEqual(fun3, -1)
   }
 
   func testUpdateBumpIsMonotonicAgainstFutureStamp() async throws {

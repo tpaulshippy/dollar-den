@@ -219,6 +219,14 @@ final class ImportKitTests: XCTestCase {
 
   @MainActor
   func testExpungeRecordsDeletedFID() throws {
+    // P2 hygiene: stash the shared ledger, start clean, restore after.
+    let key = "dd.deletedFIDs.default"
+    let stash = UserDefaults.standard.stringArray(forKey: key)
+    defer {
+      if let stash { UserDefaults.standard.set(stash, forKey: key) }
+      else { UserDefaults.standard.removeObject(forKey: key) }
+    }
+    UserDefaults.standard.removeObject(forKey: key)
     let store = try makeStore()
     let acct = store.addAccount(kind: .banking, nickname: "Checking", startingBalance: 0)!
     let rows = [ImportedRow(date: Date(), payee: "Gone", amountCents: 500, financialID: "GONE-9")]
@@ -248,5 +256,162 @@ final class ImportKitTests: XCTestCase {
     XCTAssertTrue(lines[0].hasPrefix("Date,Payee,Amount"))
     XCTAssertTrue(lines[1].contains("\"Acme, Inc.\""))
     XCTAssertTrue(lines[1].hasSuffix(",F-9"))
+  }
+
+  // MARK: - P0-2: signed rows survive commit → edit → sync → reload
+
+  @MainActor
+  func testNegativeIncomeCommitEditRemoteApplyRoundTrip() throws {
+    let store = try makeStore()
+    let acct = store.addAccount(kind: .banking, nickname: "Checking", startingBalance: 0)!
+    let cal = Calendar(identifier: .gregorian)
+    let day = cal.date(from: DateComponents(year: 2026, month: 11, day: 30))!
+    let rows = [
+      ImportedRow(date: day, payee: "Paycheck", amountCents: -250000, financialID: "PAY-1"),
+      ImportedRow(date: day, payee: "Groceries", amountCents: 8210, financialID: "G-1"),
+    ]
+    XCTAssertEqual(store.commitImportedTransactions(rows, accountID: acct), 2)
+
+    // Local edit of the income row (rename + amount fix) must apply.
+    var income = try XCTUnwrap(store.transactions.first(where: { ImportDedupe.fidTag(in: $0) == "PAY-1" }))
+    income.payee = "Paycheck ACME"
+    income.amountCents = -260000
+    store.updateTransaction(income)
+    let edited = try XCTUnwrap(store.transactions.first(where: { $0.id == income.id }))
+    XCTAssertEqual(edited.payee, "Paycheck ACME")
+    XCTAssertEqual(edited.amountCents, -260000)
+
+    // Snapshot reload: both signs survive disk.
+    let reloaded = BudgetStore(
+      monthKey: "2026-12", directory: store.directoryURL,
+      outbox: OutboxStore(directory: store.directoryURL))
+    XCTAssertEqual(reloaded.transactions.first(where: { $0.id == income.id })?.amountCents, -260000)
+    XCTAssertEqual(reloaded.transactions.first(where: { ImportDedupe.fidTag(in: $0) == "G-1" })?.amountCents, 8210)
+
+    // Remote apply on a peer (the old non-negative guard dropped this row):
+    // the edited negative row materializes with its values.
+    let peerDir = try makeTempDir()
+    let peer = BudgetStore(
+      monthKey: "2026-12", directory: peerDir, outbox: OutboxStore(directory: peerDir))
+    let applied = try peer.applyRemoteBatch(
+      [("2026-12", .transaction(edited))], monthKey: "2026-12")
+    XCTAssertEqual(applied, 1)
+    XCTAssertEqual(peer.transactions.first(where: { $0.id == income.id })?.amountCents, -260000)
+    XCTAssertEqual(peer.transactions.first(where: { $0.id == income.id })?.payee, "Paycheck ACME")
+
+    // Stale re-delivery still loses LWW.
+    var stale = edited
+    stale.payee = "Stale"
+    stale.updatedAt = edited.updatedAt.addingTimeInterval(-10)
+    XCTAssertEqual(
+      try peer.applyRemoteBatch([("2026-12", .transaction(stale))], monthKey: "2026-12"), 0)
+    XCTAssertEqual(peer.transactions.first(where: { $0.id == income.id })?.payee, "Paycheck ACME")
+  }
+
+  @MainActor
+  func testNegativeIncomeBalanceAndSpentEffects() throws {
+    let store = try makeStore()
+    let acct = store.addAccount(kind: .banking, nickname: "Checking", startingBalance: 100000)!
+    let group = try XCTUnwrap(store.addGroup(name: "Income"))
+    let cat = try XCTUnwrap(store.addCategory(groupID: group, name: "Pay"))
+    XCTAssertEqual(
+      store.commitImportedTransactions(
+        [ImportedRow(date: Date(), payee: "Paycheck", amountCents: -250000, financialID: "PAY-2")],
+        accountID: acct), 1)
+    // Inflow raises the derived balance (baseline 100000 + 250000).
+    XCTAssertEqual(store.currentBalance(accountID: acct), 350000)
+    // Categorizing the income fans out algebraically to the category.
+    var tx = try XCTUnwrap(store.transactions.first(where: { ImportDedupe.fidTag(in: $0) == "PAY-2" }))
+    tx.categoryID = cat
+    store.updateTransaction(tx)
+    let spent = store.month.groups.flatMap(\.categories).first(where: { $0.id == cat })?.spent
+    XCTAssertEqual(spent, -250000)
+    // …and the Income group stays out of the spending total.
+    XCTAssertEqual(EnvelopeMath.totalSpent(store.month), 0)
+  }
+
+  @MainActor
+  func testNegativeParentSplitsSignConsistent() throws {
+    let store = try makeStore()
+    let acct = store.addAccount(kind: .banking, nickname: "Checking", startingBalance: 0)!
+    XCTAssertEqual(
+      store.commitImportedTransactions(
+        [ImportedRow(date: Date(), payee: "Refund", amountCents: -1000, financialID: "R-1")],
+        accountID: acct), 1)
+    let id = try XCTUnwrap(store.transactions.first(where: { ImportDedupe.fidTag(in: $0) == "R-1" })!.id)
+    // Non-positive children summing to a negative parent: valid.
+    XCTAssertTrue(store.setTransactionSplits(
+      id: id, splits: [TransactionSplit(amountCents: -600), TransactionSplit(amountCents: -400)]))
+    // Mixed-sign child under a negative parent: refused, row untouched.
+    XCTAssertFalse(store.setTransactionSplits(
+      id: id, splits: [TransactionSplit(amountCents: -1200), TransactionSplit(amountCents: 200)]))
+    XCTAssertEqual(store.transactions.first(where: { $0.id == id })?.splits?.count, 2)
+  }
+
+  // MARK: - P1/P2 parser fixes
+
+  func testPlaceholderFIDsNormalizeToNil() {
+    for ph in ["NOTPROVIDED", "notprovided", "N/A", "n/a", "NA", "none", "UNKNOWN", "  ", "-", "--", "0", ""] {
+      XCTAssertNil(
+        ImportedRow(date: Date(), payee: "x", amountCents: 1, financialID: ph).financialID, ph)
+    }
+    XCTAssertEqual(
+      ImportedRow(date: Date(), payee: "x", amountCents: 1, financialID: " F-1 ").financialID, "F-1")
+  }
+
+  func testQIFClearedLineNeverBecomesFID() {
+    let rows = QIFParser.parse("!Type:Bank\nD11/01/2026\nT-42.17\nPTrader Joes\nC*\n^\n")
+    XCTAssertEqual(rows.count, 1)
+    XCTAssertNil(rows[0].financialID)
+  }
+
+  func testQIFTwoDigitYear() {
+    let rows = QIFParser.parse("!Type:Bank\nD11/02/26\nT10.00\nPTest\n^\n")
+    XCTAssertEqual(rows.count, 1)
+    let comps = Calendar(identifier: .gregorian).dateComponents(
+      [.year, .month, .day], from: rows[0].date)
+    XCTAssertEqual(comps.year, 2026)
+    XCTAssertEqual(comps.month, 11)
+    XCTAssertEqual(comps.day, 2)
+  }
+
+  func testOFXSignKeysOffTRNTYPE() {
+    let text = """
+      <OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKTRANLIST>
+      <STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261101<MEMO>A<NAME>A<TRNAMT>12.00<FITID>1</STMTTRN>
+      <STMTTRN><TRNTYPE>CREDIT<DTPOSTED>20261101<MEMO>B<NAME>B<TRNAMT>-34.00<FITID>2</STMTTRN>
+      <STMTTRN><TRNTYPE>XFER<DTPOSTED>20261101<MEMO>C<NAME>C<TRNAMT>-56.00<FITID>3</STMTTRN>
+      </BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>
+      """
+    let rows = OFXParser.parse(text)
+    XCTAssertEqual(rows.map(\.amountCents), [1200, -3400, 5600])
+  }
+
+  func testMoneyCellDecimalComma() {
+    XCTAssertEqual(CSVParser.moneyCell("1.234,56"), 123456)
+    XCTAssertEqual(CSVParser.moneyCell("1234,56"), 123456)
+    XCTAssertEqual(CSVParser.moneyCell("1,234"), 123400) // US thousands preserved
+    XCTAssertEqual(CSVParser.moneyCell("1,234.56"), 123456)
+    XCTAssertEqual(CSVParser.moneyCell("1'234.56"), 123456)
+    XCTAssertEqual(CSVParser.moneyCell("-2.500,00"), -250000)
+    XCTAssertEqual(CSVParser.moneyCell("(1.234,56)"), -123456)
+    XCTAssertNil(CSVParser.moneyCell("1,2,3,4"))
+  }
+
+  func testCSVEmbeddedNewlineInQuotedMemo() {
+    let text = "Date,Payee,Amount,Note\n2026-12-01,Shop,10.00,\"line one\nline two\"\n2026-12-02,Other,5.00,plain\n"
+    let profile = CSVProfile(dateColumn: 0, payeeColumn: 1, amountColumn: 2, noteColumn: 3)
+    let rows = CSVParser.parse(text, profile: profile)
+    XCTAssertEqual(rows.count, 2)
+    XCTAssertEqual(rows[0].memo, "line one\nline two")
+    XCTAssertEqual(rows[1].memo, "plain")
+  }
+
+  func testMemoWithoutFIDParsesTag() {
+    XCTAssertEqual(ImportDedupe.memoWithoutFID("coffee ⟦fid:F-1⟧"), "coffee")
+    XCTAssertEqual(ImportDedupe.memoWithoutFID("⟦fid:F-1⟧"), "")
+    XCTAssertEqual(ImportDedupe.memoWithoutFID("a ⟦fid:F-1⟧ b"), "a b")
+    XCTAssertEqual(ImportDedupe.memoWithoutFID("plain"), "plain")
+    XCTAssertEqual(ImportDedupe.memoWithoutFID("unterminated ⟦fid:F-1"), "unterminated ⟦fid:F-1")
   }
 }

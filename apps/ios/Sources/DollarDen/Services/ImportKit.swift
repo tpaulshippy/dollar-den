@@ -4,8 +4,8 @@ import Foundation
 //
 // Per-account, on-device parsers for CSV / QIF / OFX / QFX / CAMT.053.
 // Pure Foundation — no server, no network, never requires sync. The queue
-// lives in memory (`ImportQueue`); commit goes through `BudgetStore`
-// envelopes in one batch (`commitImportedTransactions`).
+// lives in memory (preview + commit directly); commit goes through
+// `BudgetStore` envelopes in one batch (`commitImportedTransactions`).
 
 /// One normalized bank row, before it becomes a `BudgetTransaction`.
 public struct ImportedRow: Equatable, Identifiable {
@@ -15,18 +15,22 @@ public struct ImportedRow: Equatable, Identifiable {
   /// Raw payee/memo text from the file.
   public var payee: String
   /// Signed cents: positive = money OUT (spend), negative = money IN.
-  /// `BudgetTransaction.amountCents` is outflow-positive for ordinary rows
-  /// and sign-flipped for transfer legs; import commits map through
-  /// `ImportCommit.signedToOutflow` so CSV debit/credit conventions land
-  /// correctly. Inflows commit as negative-amount ordinary rows (the same
-  /// shape `createTransfer` uses for the inbound leg), which keeps spend
-  /// math untouched (income-group handling is the Budget tab's job).
+  /// Commits as a negative-amount ordinary row (the same shape
+  /// `createTransfer` uses for the inbound leg); the apply and edit paths
+  /// accept signed rows, so income survives sync and stays editable.
   public var amountCents: Int
   public var memo: String
   /// Stable bank id when the file carries one (OFX FITID, CAMT refs).
-  /// Drives exact dedupe; fuzzy covers the rest.
+  /// Drives exact dedupe; fuzzy covers the rest. Placeholder values some
+  /// banks emit (`NOTPROVIDED`, `N/A`, …) normalize to nil — every row
+  /// would otherwise share one fid and dedupe the whole file.
   public var financialID: String?
   public var checkNumber: String?
+
+  /// Bank placeholder ids that carry no identity (uppercased, trimmed).
+  public static let placeholderFIDs: Set<String> = [
+    "NOTPROVIDED", "NOT PROVIDED", "N/A", "NA", "NONE", "UNKNOWN", "-", "--", "0",
+  ]
 
   public init(
     id: UUID = UUID(), date: Date, payee: String, amountCents: Int,
@@ -37,7 +41,13 @@ public struct ImportedRow: Equatable, Identifiable {
     self.payee = payee
     self.amountCents = amountCents
     self.memo = memo
-    self.financialID = financialID.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    if let raw = financialID?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !raw.isEmpty, !Self.placeholderFIDs.contains(raw.uppercased())
+    {
+      self.financialID = raw
+    } else {
+      self.financialID = nil
+    }
     self.checkNumber = BudgetTransaction.normalizeCheckNumber(checkNumber)
   }
 }
@@ -230,7 +240,51 @@ public enum CSVParser {
   }
 
   static func splitLines(_ text: String) -> [String] {
-    text.components(separatedBy: .newlines)
+    splitRecords(text)
+  }
+
+  /// Quote-aware record splitter (RFC 4180): a newline inside `"…"` stays
+  /// in the field, so memo cells with embedded newlines survive instead of
+  /// splicing the row in half. `\r\n` collapses to one break; `""` is an
+  /// escaped quote, not a state change. A stray unbalanced quote degrades
+  /// to joining the tail (documented; files that broken need the mapper).
+  static func splitRecords(_ text: String) -> [String] {
+    var records: [String] = []
+    var cur = ""
+    var inQuotes = false
+    var i = text.startIndex
+    while i < text.endIndex {
+      let ch = text[i]
+      if ch == "\"" {
+        let next = text.index(after: i)
+        if inQuotes, next < text.endIndex, text[next] == "\"" {
+          cur.append("\"\"")
+          i = text.index(after: next)
+          continue
+        }
+        inQuotes.toggle()
+        cur.append(ch)
+        i = next
+        continue
+      }
+      if (ch == "\n" || ch == "\r"), !inQuotes {
+        let next = text.index(after: i)
+        if next < text.endIndex,
+          (ch == "\r" && text[next] == "\n") || (ch == "\n" && text[next] == "\r")
+        {
+          i = text.index(after: next)
+        } else {
+          i = next
+        }
+        records.append(cur)
+        cur = ""
+        continue
+      }
+      cur.append(ch)
+      i = text.index(after: i)
+    }
+    records.append(cur)
+    return records
   }
 
   /// Quote-aware row split (RFC 4180-lite): `"a, b",c` → ["a, b", "c"].
@@ -262,8 +316,31 @@ public enum CSVParser {
     parseDate(cell(cells, col), format: format)
   }
 
+  /// Day-precision for bank dates: the calendar day the FILE names, on
+  /// every device. Parsers read day-only strings as UTC midnights, then
+  /// this re-roots the y/m/d onto device-local midnight — otherwise every
+  /// import in UTC− timezones lands a day early. Instants that carry real
+  /// times (ISO-8601 with time) are untouched by the callers.
+  static func dayPrecision(_ d: Date) -> Date {
+    var utc = Calendar(identifier: .gregorian)
+    utc.timeZone = TimeZone(secondsFromGMT: 0)!
+    let comps = utc.dateComponents([.year, .month, .day], from: d)
+    return Calendar.current.date(from: comps) ?? d
+  }
+
+  /// Days since 2001-01-01 in the device calendar (same epoch+calendar for
+  /// both sides, so diffs are exact). One Calendar call per date; the fuzzy
+  /// loop then compares integers instead of repeating calendar math per
+  /// pair (1000×1000 pairs must stay <2s).
+  static func dayNumber(for date: Date) -> Int {
+    Calendar.current.dateComponents(
+      [.day], from: Date(timeIntervalSinceReferenceDate: 0), to: date
+    ).day ?? Int.min
+  }
+
   /// Accepts the mapper's explicit formats plus a broad `auto` sweep:
-  /// ISO-8601, yyyy-MM-dd, MM/dd/yyyy, dd/MM/yyyy, dd.MM.yyyy, MMM d yyyy.
+  /// ISO-8601, yyyy-MM-dd, MM/dd/yyyy, dd/MM/yyyy, dd.MM.yyyy, MMM d yyyy,
+  /// and 2-digit-year QIF forms (`MM/dd/yy`, `dd.MM.yy`, pivot 1970→2069).
   public static func parseDate(_ s: String, format: String) -> Date? {
     let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !t.isEmpty else { return nil }
@@ -272,35 +349,75 @@ public enum CSVParser {
       f.locale = Locale(identifier: "en_US_POSIX")
       f.timeZone = TimeZone(secondsFromGMT: 0)
       f.dateFormat = format
-      if let d = f.date(from: t) { return d }
+      if let d = f.date(from: t) {
+        // Formats carrying a time keep the instant; day-only formats root
+        // onto the named calendar day (see `dayPrecision`).
+        return formatHasTime(format) ? d : dayPrecision(d)
+      }
       return nil
     }
-    // ISO-8601 first (with/without time).
+    // ISO-8601 first (with/without time). Gated on shape: the date-only
+    // rule must see a real `yyyy-MM-dd` prefix, otherwise lenient field
+    // widths turn "11/02/26" into year 11 (a QIF row from 2 AD).
     let iso = ISO8601DateFormatter()
     iso.formatOptions = [.withFullDate, .withDashSeparatorInDate]
-    if let d = iso.date(from: String(t.prefix(10))) { return Calendar.current.startOfDay(for: d) }
+    let prefix10 = String(t.prefix(10))
+    if prefix10.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil,
+      let d = iso.date(from: prefix10)
+    {
+      return dayPrecision(d)
+    }
     let isoFull = ISO8601DateFormatter()
     if let d = isoFull.date(from: t) { return d }
+    // Four-digit-year formats only fire on four-digit years (same leniency
+    // trap as above); 2-digit years fall through to the `yy` rules below.
+    let hasFourDigitYear = t.range(of: #"\d{4}"#, options: .regularExpression) != nil
     let formats = ["yyyy-MM-dd", "yyyy/MM/dd", "MM/dd/yyyy", "dd/MM/yyyy", "dd.MM.yyyy", "MM-dd-yyyy", "dd-MM-yyyy", "MMM d, yyyy", "MMM d yyyy", "d MMM yyyy"]
     for fmt in formats {
+      if fmt.contains("yyyy"), !hasFourDigitYear { continue }
       let f = DateFormatter()
       f.locale = Locale(identifier: "en_US_POSIX")
       f.timeZone = TimeZone(secondsFromGMT: 0)
       f.dateFormat = fmt
-      if let d = f.date(from: t) { return Calendar.current.startOfDay(for: d) }
+      if let d = f.date(from: t) { return dayPrecision(d) }
+    }
+    // 2-digit years (QIF `D11/02/26`): 1970-pivot window, 00–69 → 2000s.
+    for fmt in ["MM/dd/yy", "dd.MM.yy", "MM-dd-yy"] {
+      let f = DateFormatter()
+      f.locale = Locale(identifier: "en_US_POSIX")
+      f.timeZone = TimeZone(secondsFromGMT: 0)
+      f.dateFormat = fmt
+      f.twoDigitStartDate = Calendar(identifier: .gregorian).date(from: DateComponents(year: 1970, month: 1, day: 1))
+      if let d = f.date(from: t) { return dayPrecision(d) }
     }
     // Bare 8-digit yyyymmdd.
     if t.count == 8, let n = Int(t) {
       let y = n / 10000, m = (n / 100) % 100, d = n % 100
       var comps = DateComponents(); comps.year = y; comps.month = m; comps.day = d
       comps.timeZone = TimeZone(secondsFromGMT: 0)
-      if let date = Calendar(identifier: .gregorian).date(from: comps) { return date }
+      if let date = Calendar(identifier: .gregorian).date(from: comps) {
+        return dayPrecision(date)
+      }
     }
     return nil
   }
 
-  /// Locale-tolerant money → cents. Strips $, £, €, commas, spaces, and
-  /// apostrophes (Swiss grouping); trailing/leading DR/CR handled by caller.
+  /// Whether a date format carries intraday time (mapper's ISO-8601 option
+  /// does — those instants survive; day-only formats root to the day).
+  /// Case-sensitive on purpose: `M` is month, `m` is minute.
+  static func formatHasTime(_ format: String) -> Bool {
+    format.contains("H") || format.contains("h") || format.contains("K")
+      || format.contains("k") || format.contains("m") || format.contains("s")
+      || format.contains("S") || format.contains("X") || format.contains("x")
+      || format.contains("Z")
+  }
+
+  /// Locale-tolerant money → cents. Handles `$1,234.56` (US), `1.234,56`
+  /// + `1234,56` (continental decimal comma), `(25.00)` parens, Swiss
+  /// apostrophe grouping, and stray spaces/currency marks. A lone comma
+  /// with a 3-digit fraction (`1,234`) keeps the US-thousands read; any
+  /// other comma placement with no later dot reads as the decimal mark.
+  /// Trailing/leading DR/CR handled by caller.
   public static func moneyCell(_ s: String) -> Int? {
     var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !t.isEmpty else { return nil }
@@ -312,9 +429,34 @@ public enum CSVParser {
     t = t.trimmingCharacters(in: .whitespacesAndNewlines)
     if t.hasPrefix("-") { negative = true; t = String(t.dropFirst()) }
     else if t.hasPrefix("+") { t = String(t.dropFirst()) }
-    let strip = CharacterSet(charactersIn: "$£€¥₹, _'  ")
-    t = t.components(separatedBy: strip).joined()
-    guard !t.isEmpty, t.rangeOfCharacter(from: CharacterSet(charactersIn: "0123456789.").inverted) == nil else { return nil }
+    // Currency marks are never grouping — drop them first.
+    t = t.components(separatedBy: CharacterSet(charactersIn: "$£€¥₹")).joined()
+    t = t.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !t.isEmpty else { return nil }
+    // Decimal-comma detection: the last comma after the last dot (or a
+    // lone comma with a non-thousands fraction) is the decimal mark.
+    if let comma = t.lastIndex(of: ",") {
+      let dot = t.lastIndex(of: ".")
+      let frac = String(t[t.index(after: comma)...])
+      let commaIsDecimal: Bool
+      if let dot, dot > comma {
+        commaIsDecimal = false // US "1,234.56"
+      } else if dot == nil, frac.count == 3, frac.allSatisfy({ $0.isNumber }) {
+        commaIsDecimal = false // US "1,234" thousands
+      } else {
+        commaIsDecimal = true // "1.234,56", "1234,56"
+      }
+      if commaIsDecimal {
+        t = t.replacingOccurrences(of: ".", with: "")
+        t = t.components(separatedBy: Self.groupingSet).joined()
+        guard t.filter({ $0 == "," }).count == 1 else { return nil }
+        t = t.replacingOccurrences(of: ",", with: ".")
+      }
+    }
+    t = t.components(separatedBy: Self.groupingOrCommaSet).joined()
+    guard !t.isEmpty, t.filter({ $0 == "." }).count <= 1,
+      t.rangeOfCharacter(from: CharacterSet(charactersIn: "0123456789.").inverted) == nil
+    else { return nil }
     guard let d = Decimal(string: t), !d.isNaN else { return nil }
     var scaled = d * 100
     var rounded = Decimal()
@@ -323,24 +465,32 @@ public enum CSVParser {
     let cents = NSDecimalNumber(decimal: rounded).intValue
     return negative ? -cents : cents
   }
+
+  /// Grouping characters moneyCell drops (explicit escapes only — never
+  /// invisible literals): space, underscore, apostrophe, NBSP, narrow
+  /// NBSP, thin space (the same space variants `Money` normalizes).
+  static let groupingSet = CharacterSet(charactersIn: " _'\u{00A0}\u{202F}\u{2009}")
+  static let groupingOrCommaSet = groupingSet.union(CharacterSet(charactersIn: ","))
 }
 
 // MARK: - QIF
 
 public enum QIFParser {
-  /// Minimal QIF (!Type:Bank): D date, T amount, P payee, M memo, N check, ^ end.
+  /// Minimal QIF (!Type:Bank): D date, T amount, P payee, M memo, N check,
+  /// ^ end. `C` (cleared status) is deliberately ignored — it carries no
+  /// identity, so it must never become a `financialID`.
   public static func parse(_ text: String) -> [ImportedRow] {
     var out: [ImportedRow] = []
-    var date: Date?; var amount: Int?; var payee = ""; var memo = ""; var check: String?; var fid: String?
+    var date: Date?; var amount: Int?; var payee = ""; var memo = ""; var check: String?
     func flush() {
       if let d = date, let a = amount, a != 0 {
         let p = payee.trimmingCharacters(in: .whitespacesAndNewlines)
         let m = memo.trimmingCharacters(in: .whitespacesAndNewlines)
         if !p.isEmpty || !m.isEmpty {
-          out.append(ImportedRow(date: d, payee: p.isEmpty ? m : p, amountCents: a, memo: m, financialID: fid, checkNumber: check))
+          out.append(ImportedRow(date: d, payee: p.isEmpty ? m : p, amountCents: a, memo: m, checkNumber: check))
         }
       }
-      date = nil; amount = nil; payee = ""; memo = ""; check = nil; fid = nil
+      date = nil; amount = nil; payee = ""; memo = ""; check = nil
     }
     for raw in text.components(separatedBy: .newlines) {
       let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -354,9 +504,8 @@ public enum QIFParser {
       case "P": payee = val
       case "M": memo = memo.isEmpty ? val : memo + " " + val
       case "N": check = val
-      case "C": fid = val // some exports use C for cleared/fid
       case "^": flush()
-      default: break
+      default: break // incl. C (cleared flag) — never identity
       }
     }
     flush()
@@ -384,8 +533,8 @@ public enum OFXParser {
       ? text.components(separatedBy: "<STMTTRN>").dropFirst().map { String($0) }
       : matches.map { ns.substring(with: $0.range(at: 1)) }
     for b in blocks {
-      let amt = tagValue("TRNAMT", in: b).flatMap(CSVParser.moneyCell) ?? 0
-      if amt == 0 { continue }
+      let rawAmt = tagValue("TRNAMT", in: b).flatMap(CSVParser.moneyCell) ?? 0
+      if rawAmt == 0 { continue }
       let dateRaw = tagValue("DTPOSTED", in: b) ?? ""
       let date = ofxDate(dateRaw) ?? Date()
       var payee = tagValue("NAME", in: b) ?? ""
@@ -393,14 +542,32 @@ public enum OFXParser {
       if payee.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { payee = memo }
       let fid = tagValue("FITID", in: b)
       let check = tagValue("CHECKNUM", in: b)
-      // OFX TRNAMT: positive = credit (money IN). ImportedRow is
-      // outflow-positive, so negate.
+      // ImportedRow is outflow-positive. Sign keys off TRNTYPE when the
+      // bank sends one (DEBIT-family = money out, CREDIT-family = money
+      // in); otherwise fall back to the classic credit-positive read
+      // (negate TRNAMT).
+      let type = (tagValue("TRNTYPE", in: b) ?? "").uppercased()
+      let amt: Int
+      if Self.inflowTypes.contains(type) {
+        amt = -abs(rawAmt)
+      } else if Self.outflowTypes.contains(type) {
+        amt = abs(rawAmt)
+      } else {
+        amt = -rawAmt // unknown/missing type: legacy credit-positive read
+      }
       out.append(ImportedRow(
-        date: date, payee: payee, amountCents: -amt, memo: memo,
+        date: date, payee: payee, amountCents: amt, memo: memo,
         financialID: fid, checkNumber: check))
     }
     return out
   }
+
+  /// OFX TRNTYPE direction sets (uppercased). Anything unrecognized falls
+  /// back to amount-sign convention, so unknown types never flip a read.
+  static let inflowTypes: Set<String> = ["CREDIT", "DEP", "DIRECTDEP", "INT", "DIV"]
+  static let outflowTypes: Set<String> = [
+    "DEBIT", "CHECK", "PAYMENT", "ATM", "POS", "FEE", "SRVCHG", "DIRECTDEBIT", "CASH",
+  ]
 
   static func tagValue(_ tag: String, in block: String) -> String? {
     let pattern = "<\(tag)>([^<]*)"
@@ -528,6 +695,12 @@ public enum ImportDedupe {
   ) -> [ImportDecision] {
     let liveFIDs = Set(existing.filter { $0.deletedAt == nil }.compactMap { fidTag(in: $0) })
     var seenInBatch = Set<String>()
+    // Day numbers once per import: the fuzzy loop below is O(rows ×
+    // history), so per-pair Calendar math would blow the <2s budget —
+    // integer diffs after one pass instead.
+    var txDays: [UUID: Int] = [:]
+    txDays.reserveCapacity(existing.count)
+    for tx in existing { txDays[tx.id] = CSVParser.dayNumber(for: tx.date) }
     return rows.map { row in
       if let fid = row.financialID {
         if liveFIDs.contains(fid) || !seenInBatch.insert(fid).inserted {
@@ -537,8 +710,7 @@ public enum ImportDedupe {
           return allowReimportDeleted ? .reimportable(row) : .duplicate(row, reason: "Deleted earlier — enable Re-import deleted to restore")
         }
       }
-      if let dup = fuzzyMatch(row, in: existing, windowDays: windowDays) {
-        _ = dup
+      if fuzzyMatch(row, dayNumber: CSVParser.dayNumber(for: row.date), in: existing, dayNumbers: txDays, windowDays: windowDays) != nil {
         return .duplicate(row, reason: "Looks like an existing entry")
       }
       return .fresh(row)
@@ -546,20 +718,22 @@ public enum ImportDedupe {
   }
 
   public static func fuzzyMatch(_ row: ImportedRow, in existing: [BudgetTransaction], windowDays: Int = 7) -> BudgetTransaction? {
+    var txDays: [UUID: Int] = [:]
+    for tx in existing { txDays[tx.id] = CSVParser.dayNumber(for: tx.date) }
+    return fuzzyMatch(row, dayNumber: CSVParser.dayNumber(for: row.date), in: existing, dayNumbers: txDays, windowDays: windowDays)
+  }
+
+  static func fuzzyMatch(_ row: ImportedRow, dayNumber rowDay: Int, in existing: [BudgetTransaction], dayNumbers: [UUID: Int], windowDays: Int) -> BudgetTransaction? {
     let target = normalizePayee(row.payee)
-    // Day-precision window (plan 02 §5 "±7d"): statement dates are
-    // day-precision; time-of-day must not flip the boundary.
-    let cal = Calendar.current
-    let rowDay = cal.startOfDay(for: row.date)
     return existing.first { tx in
-      guard tx.deletedAt == nil, !tx.isOpeningBalance else { return false }
-      // ImportedRow is outflow-positive; BudgetTransaction ordinary rows are
-      // too (transfer inbound legs are negative — never fuzzy-matched).
+      guard tx.deletedAt == nil, !tx.isOpeningBalance, tx.transferID == nil else { return false }
+      // Signed match (plan 02 §5): inflows only match inflows, outflows
+      // only outflows. Transfer legs are movement, never spend or income,
+      // so they never fuzzy-match.
       guard tx.amountCents == row.amountCents else { return false }
-      let days = abs(cal.dateComponents([.day], from: rowDay, to: cal.startOfDay(for: tx.date)).day ?? Int.max)
-      guard days <= windowDays else { return false }
+      guard let txDay = dayNumbers[tx.id], abs(txDay - rowDay) <= windowDays else { return false }
       let cand = normalizePayee(tx.payee)
-      if cand.isEmpty || target.isEmpty { return days <= 1 }
+      if cand.isEmpty || target.isEmpty { return abs(txDay - rowDay) <= 1 }
       return cand.contains(target) || target.contains(cand) || similarity(cand, target) >= 0.6
     }
   }
@@ -590,6 +764,20 @@ public enum ImportDedupe {
     guard let fid, !fid.isEmpty else { return memo }
     if memo.contains("⟦fid:") { return memo }
     return memo.isEmpty ? "⟦fid:\(fid)⟧" : "\(memo) ⟦fid:\(fid)⟧"
+  }
+
+  /// Strip the embedded `⟦fid:…⟧` tag back out (export, display). Parses
+  /// the tag boundaries — never a literal `replacingOccurrences`, which
+  /// breaks when the note was edited around the tag. Drops one preceding
+  /// space and trims, so `coffee ⟦fid:X⟧` → `coffee`, never `coffee `.
+  public static func memoWithoutFID(_ note: String) -> String {
+    guard let open = note.range(of: "⟦fid:") else { return note }
+    let rest = note[open.upperBound...]
+    guard let close = rest.firstIndex(of: "⟧") else { return note }
+    var head = note[..<open.lowerBound]
+    if head.hasSuffix(" ") { head = head.dropLast() }
+    let stripped = String(head + rest[rest.index(after: close)...])
+    return stripped.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 }
 
@@ -630,7 +818,7 @@ public enum ImportExport {
       let fid = ImportDedupe.fidTag(in: tx) ?? ""
       lines.append([
         df.string(from: tx.date), esc(tx.payee), esc(amount),
-        esc(tx.note.replacingOccurrences(of: " ⟦fid:\(fid)⟧", with: "").replacingOccurrences(of: "⟦fid:\(fid)⟧", with: "")),
+        esc(ImportDedupe.memoWithoutFID(tx.note)),
         esc(tx.checkNumber ?? ""), esc(fid),
       ].joined(separator: ","))
     }
@@ -639,45 +827,11 @@ public enum ImportExport {
   }
 
   static func esc(_ s: String) -> String {
-    if s.contains(",") || s.contains("\"") || s.contains("\n") {
+    // Embedded commas, quotes, AND newlines quote the cell (RFC 4180) —
+    // matches the quote-aware record splitter on the way back in.
+    if s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r") {
       return "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
     return s
-  }
-}
-
-// MARK: - In-memory queue
-
-/// The import queue never touches disk or sync until commit: pick → map →
-/// preview → commit (`BudgetStore.commitImportedTransactions`).
-public struct ImportQueue: Equatable {
-  public var accountID: UUID
-  public var filename: String
-  public var rows: [ImportedRow]
-  public var decisions: [ImportDecision]
-  /// Row ids the user unchecked in preview.
-  public var excludedIDs: Set<UUID> = []
-
-  public init(accountID: UUID, filename: String, rows: [ImportedRow], decisions: [ImportDecision]) {
-    self.accountID = accountID
-    self.filename = filename
-    self.rows = rows
-    self.decisions = decisions
-  }
-
-  public var freshRows: [ImportedRow] {
-    decisions.compactMap {
-      switch $0 {
-      case .fresh(let r), .reimportable(let r): return excludedIDs.contains(r.id) ? nil : r
-      case .duplicate: return nil
-      }
-    }
-  }
-
-  public var duplicateCount: Int {
-    decisions.filter {
-      if case .duplicate = $0 { return true }
-      return false
-    }.count
   }
 }
