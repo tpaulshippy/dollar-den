@@ -627,6 +627,12 @@ public struct Account: Codable, Equatable, Identifiable {
 /// Sync: month-scoped `fund` envelopes, LWW on `updatedAt`, soft delete
 /// rides in-row. Month-local like expectations (categories live in the month
 /// file; cross-month fund carry is plan 10's lane).
+///
+/// Plan 01 targets: `cadence`/`behavior`/`targetDate`/`weeklyAmount` turn the
+/// soft goal into a monthly funding need (`TargetMath.need`). All four are
+/// optional with tolerant decode — pre-01 rows (missing keys, or an unknown
+/// cadence/behavior string from a newer client) read as the legacy monthly
+/// top-up (`refillUpTo`/`monthly`), so old snapshots never fail to load.
 public struct FundState: Codable, Equatable, Identifiable {
   public let id: UUID
   public var isFund: Bool
@@ -635,12 +641,23 @@ public struct FundState: Codable, Equatable, Identifiable {
   public var dueDate: Date?
   public var isFavorite: Bool
   public var tombstone: Bool
+  /// Target cadence (plan 01); `nil` = legacy monthly.
+  public var cadence: TargetCadence?
+  /// Target behavior (plan 01); `nil` = legacy top-up (`refillUpTo`).
+  public var behavior: TargetBehavior?
+  /// True-expense due date (plan 01 §4); `nil` falls back to `dueDate`.
+  public var targetDate: Date?
+  /// Cents per week/period for `weekly`/`custom` cadences (plan 01);
+  /// `nil` falls back to `targetAmount`.
+  public var weeklyAmount: Int?
   /// LWW clock. Bumped on every local mutation.
   public var updatedAt: Date
 
   public init(
     id: UUID, isFund: Bool = false, targetAmount: Int? = nil,
     dueDate: Date? = nil, isFavorite: Bool = false, tombstone: Bool = false,
+    cadence: TargetCadence? = nil, behavior: TargetBehavior? = nil,
+    targetDate: Date? = nil, weeklyAmount: Int? = nil,
     updatedAt: Date = Date()
   ) {
     self.id = id
@@ -649,11 +666,284 @@ public struct FundState: Codable, Equatable, Identifiable {
     self.dueDate = dueDate
     self.isFavorite = isFavorite
     self.tombstone = tombstone
+    self.cadence = cadence
+    self.behavior = behavior
+    self.targetDate = targetDate
+    self.weeklyAmount = weeklyAmount
     self.updatedAt = updatedAt
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, isFund, targetAmount, dueDate, isFavorite, tombstone,
+      cadence, behavior, targetDate, weeklyAmount, updatedAt
+  }
+
+  /// Tolerant decoder: pre-01 snapshots (missing keys) decode as legacy
+  /// monthly top-ups, and unknown cadence/behavior strings (newer client)
+  /// fall back instead of failing the whole month file load.
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(UUID.self, forKey: .id)
+    isFund = try c.decodeIfPresent(Bool.self, forKey: .isFund) ?? false
+    targetAmount = try c.decodeIfPresent(Int.self, forKey: .targetAmount)
+    dueDate = try c.decodeIfPresent(Date.self, forKey: .dueDate)
+    isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+    tombstone = try c.decodeIfPresent(Bool.self, forKey: .tombstone) ?? false
+    cadence = try? c.decodeIfPresent(TargetCadence.self, forKey: .cadence)
+    behavior = try? c.decodeIfPresent(TargetBehavior.self, forKey: .behavior)
+    targetDate = try c.decodeIfPresent(Date.self, forKey: .targetDate)
+    weeklyAmount = try c.decodeIfPresent(Int.self, forKey: .weeklyAmount)
+    updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(id, forKey: .id)
+    try c.encode(isFund, forKey: .isFund)
+    try c.encodeIfPresent(targetAmount, forKey: .targetAmount)
+    try c.encodeIfPresent(dueDate, forKey: .dueDate)
+    try c.encode(isFavorite, forKey: .isFavorite)
+    try c.encode(tombstone, forKey: .tombstone)
+    try c.encodeIfPresent(cadence, forKey: .cadence)
+    try c.encodeIfPresent(behavior, forKey: .behavior)
+    try c.encodeIfPresent(targetDate, forKey: .targetDate)
+    try c.encodeIfPresent(weeklyAmount, forKey: .weeklyAmount)
+    try c.encode(updatedAt, forKey: .updatedAt)
   }
 
   /// Counts for the balancer/worklist: flagged and not deleted.
   public var isAlive: Bool { isFund && !tombstone }
+
+  /// Effective due date: explicit true-expense date wins, legacy `dueDate`
+  /// fills in.
+  public var effectiveDueDate: Date? { targetDate ?? dueDate }
+}
+
+/// Target cadence (plan 01 §1): how often the target amount refills.
+/// String-coded (`custom` as `"custom:<days>"`); unknown strings decode as
+/// `monthly` so a newer client's cadence never breaks an older load.
+public enum TargetCadence: Codable, Equatable {
+  case weekly
+  case monthly
+  case yearly
+  case custom(days: Int)
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.singleValueContainer()
+    let raw = (try? c.decode(String.self)) ?? "monthly"
+    switch raw {
+    case "weekly": self = .weekly
+    case "monthly": self = .monthly
+    case "yearly": self = .yearly
+    default:
+      if raw.hasPrefix("custom:"),
+        let days = Int(raw.dropFirst("custom:".count)), days > 0
+      {
+        self = .custom(days: days)
+      } else {
+        self = .monthly
+      }
+    }
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var c = encoder.singleValueContainer()
+    switch self {
+    case .weekly: try c.encode("weekly")
+    case .monthly: try c.encode("monthly")
+    case .yearly: try c.encode("yearly")
+    case .custom(let days): try c.encode("custom:\(days)")
+    }
+  }
+}
+
+/// Target behavior (plan 01 §1): what the monthly need means.
+/// Unknown strings decode as `refillUpTo` (legacy top-up).
+public enum TargetBehavior: String, Codable {
+  /// Top up toward the cap: `need = max(0, target − carryIn − funded)`.
+  case refillUpTo
+  /// Stack another full amount: `need = max(0, target − funded)` (carry
+  /// ignored — the emergency-fund lane).
+  case setAsideAnother
+  /// True expense by date: `need = ceil((total − saved) / monthsLeft)`.
+  case byDate
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.singleValueContainer()
+    let raw = (try? c.decode(String.self)) ?? ""
+    self = TargetBehavior(rawValue: raw) ?? .refillUpTo
+  }
+}
+
+/// Monthly funding need for one target (plan 01 §1): `needThisMonth` is the
+/// gross monthly goal, `funded` what already counts toward it, `behind` the
+/// remaining new money (`max(0, needThisMonth − funded)`).
+public struct TargetNeed: Codable, Equatable {
+  public var categoryID: UUID
+  public var needThisMonth: Int
+  public var funded: Int
+  /// Remaining new money needed: `max(0, needThisMonth − funded)`.
+  public var behind: Int { max(0, needThisMonth - funded) }
+  public var dueLabel: String
+  /// 3 = due within a week (fund first), 2 = behind, 0 = fully funded.
+  public var priority: Int
+  public var dueWithinWeek: Bool
+  public var dueDate: Date?
+
+  public init(
+    categoryID: UUID, needThisMonth: Int, funded: Int = 0,
+    dueLabel: String = "", priority: Int = 0,
+    dueWithinWeek: Bool = false, dueDate: Date? = nil
+  ) {
+    self.categoryID = categoryID
+    self.needThisMonth = needThisMonth
+    self.funded = funded
+    self.dueLabel = dueLabel
+    self.priority = priority
+    self.dueWithinWeek = dueWithinWeek
+    self.dueDate = dueDate
+  }
+}
+
+/// Pure target-need math (plan 01 §1, §4). No I/O, no dependencies.
+public enum TargetMath {
+  /// Monthly need for one fund row.
+  ///
+  /// - `carryIn`: leftover carried into the month (counts toward
+  ///   `refillUpTo` caps only).
+  /// - `fundedThisMonth`: already assigned this month.
+  /// - `savedSoFar`: total saved toward a `byDate` total (defaults to
+  ///   `carryIn + fundedThisMonth`); the month-start base subtracts this
+  ///   month's funding back out so a fully-funded month reads `behind == 0`.
+  public static func need(
+    for state: FundState, categoryID: UUID,
+    carryIn: Int = 0, fundedThisMonth: Int = 0, savedSoFar: Int? = nil,
+    now: Date = Date(), calendar: Calendar = .current
+  ) -> TargetNeed {
+    let target = max(0, state.targetAmount ?? 0)
+    let behavior = state.behavior ?? .refillUpTo
+    let cadence = state.cadence ?? .monthly
+    let due = state.effectiveDueDate
+    let saved = max(0, savedSoFar ?? (carryIn + fundedThisMonth))
+
+    let gross: Int
+    switch (behavior, cadence) {
+    case (.byDate, _):
+      // Monthly pace toward the dated total: base is month-start savings
+      // (this month's funding excluded), monthsLeft counts the current
+      // month through the due month, floor 1 (past due = all now).
+      let base = max(0, saved - max(0, fundedThisMonth))
+      let monthsLeft = max(1, monthsBetween(now: now, due: due, calendar: calendar))
+      let remaining = max(0, target - base)
+      gross = ceilDiv(remaining, monthsLeft)
+    case (_, .weekly):
+      let perWeek = max(0, state.weeklyAmount ?? target)
+      gross = perWeek * weeksLeftInMonth(now: now, calendar: calendar)
+    case (_, .custom(let days)):
+      // Per-period amount pro-rated across a 30-day month (every-2-weeks ≈
+      // 2 periods, weekly ≈ 4).
+      let perPeriod = max(0, state.weeklyAmount ?? target)
+      let periods = max(1, Int(round(30.0 / Double(max(1, days)))))
+      gross = perPeriod * periods
+    case (_, .yearly):
+      gross = ceilDiv(target, 12)
+    case (_, .monthly):
+      gross = target
+    }
+
+    let funded: Int
+    switch behavior {
+    case .refillUpTo:
+      funded = max(0, carryIn) + max(0, fundedThisMonth)
+    case .setAsideAnother, .byDate:
+      funded = max(0, fundedThisMonth)
+    }
+
+    let withinWeek = isDueWithinWeek(due, now: now, calendar: calendar)
+    let behind = max(0, gross - funded)
+    let priority = withinWeek ? 3 : (behind > 0 ? 2 : 0)
+    return TargetNeed(
+      categoryID: categoryID, needThisMonth: gross, funded: funded,
+      dueLabel: dueLabel(for: due, now: now, calendar: calendar),
+      priority: priority, dueWithinWeek: withinWeek, dueDate: due)
+  }
+
+  /// True-expense autopilot presets (plan 01 §4): one-tap fund rows.
+  /// `$50 up to $300` — monthly top-up toward the cap.
+  public static func upToPreset(id: UUID, cap: Int) -> FundState {
+    FundState(
+      id: id, isFund: true, targetAmount: max(0, cap),
+      cadence: .monthly, behavior: .refillUpTo, updatedAt: Date())
+  }
+
+  /// `$10 every 2 weeks` — a fixed amount on a 14-day period.
+  public static func biweeklyPreset(id: UUID, amount: Int) -> FundState {
+    FundState(
+      id: id, isFund: true, targetAmount: max(0, amount),
+      cadence: .custom(days: 14), behavior: .setAsideAnother,
+      weeklyAmount: max(0, amount), updatedAt: Date())
+  }
+
+  /// `Average of the last 3 months` — stack the rolling average monthly.
+  public static func averagePreset(id: UUID, lastThreeMonthsSpent: [Int]) -> FundState {
+    let avg = lastThreeMonthsSpent.isEmpty
+      ? 0 : Int(round(Double(lastThreeMonthsSpent.reduce(0, +)) / Double(lastThreeMonthsSpent.count)))
+    return FundState(
+      id: id, isFund: true, targetAmount: max(0, avg),
+      cadence: .monthly, behavior: .setAsideAnother, updatedAt: Date())
+  }
+
+  // MARK: - Calendar helpers
+
+  /// Whole 7-day weeks left in the month including the current week slice:
+  /// `ceil(daysLeft / 7)`, floor 1.
+  public static func weeksLeftInMonth(now: Date, calendar: Calendar) -> Int {
+    let day = calendar.component(.day, from: now)
+    let daysInMonth = calendar.range(of: .day, in: .month, for: now)?.count ?? 30
+    let daysLeft = max(1, daysInMonth - day + 1)
+    return max(1, Int(ceil(Double(daysLeft) / 7.0)))
+  }
+
+  /// Months from `now`'s month through `due`'s month inclusive (`nil` due =
+  /// 1 — fund it now); past-due clamps to 1.
+  public static func monthsBetween(now: Date, due: Date?, calendar: Calendar) -> Int {
+    guard let due else { return 1 }
+    let from = calendar.dateComponents([.year, .month], from: now)
+    let to = calendar.dateComponents([.year, .month], from: due)
+    guard let y1 = from.year, let m1 = from.month, let y2 = to.year, let m2 = to.month
+    else { return 1 }
+    return max(1, (y2 - y1) * 12 + (m2 - m1) + 1)
+  }
+
+  static func isDueWithinWeek(_ due: Date?, now: Date, calendar: Calendar) -> Bool {
+    guard let due else { return false }
+    let startOfToday = calendar.startOfDay(for: now)
+    // Start of day+8 = end of the 7th day out; overdue counts (urgent).
+    let horizon = calendar.date(byAdding: .day, value: 8, to: startOfToday)!
+    return due < horizon
+  }
+
+  /// User-facing due chip: `overdue`, `due today`, `due tomorrow`,
+  /// `in Nd`, `due Jun 1`, or `""` when dateless.
+  public static func dueLabel(for due: Date?, now: Date, calendar: Calendar) -> String {
+    guard let due else { return "" }
+    let startOfToday = calendar.startOfDay(for: now)
+    let startOfDue = calendar.startOfDay(for: due)
+    let days = calendar.dateComponents([.day], from: startOfToday, to: startOfDue).day ?? 0
+    if days < 0 { return "overdue" }
+    if days == 0 { return "due today" }
+    if days == 1 { return "due tomorrow" }
+    if days <= 7 { return "in \(days)d" }
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "MMM d"
+    return "due \(f.string(from: due))"
+  }
+
+  static func ceilDiv(_ a: Int, _ b: Int) -> Int {
+    guard b > 0 else { return max(0, a) }
+    return (max(0, a) + b - 1) / b
+  }
 }
 
 /// Fund→account location map (plan 06 Part B): where the envelope's money
@@ -768,6 +1058,178 @@ public enum EnvelopeMath {
     // Income groups excluded (plan 05): over-receiving is good news (shown
     // as negative remaining on the paycheck row), never a cover warning.
     month.groups.filter { !$0.isIncomeGroup }.flatMap(\.categories).filter(\.isOverspent)
+  }
+
+  // MARK: - Waterfall auto-assign (plan 01 §2)
+
+  /// One bucket of the waterfall: higher buckets claim `available` first.
+  /// Priority `> 0` buckets (everything except last-month/average) never
+  /// overdraw `To Assign` — every step caps at the remaining available.
+  public enum WaterfallBucket: String, Codable, Equatable {
+    /// Cash overspend shortfalls (`spent − planned`).
+    case overspent
+    /// Underfunded credit-card payment envelopes (caller-flagged ids).
+    case ccUnderfunded
+    /// Targets due within the week (`TargetNeed.dueWithinWeek`).
+    case dueWeek
+    /// Scheduled bills not yet funded.
+    case bills
+    /// Remaining underfunded targets.
+    case targets
+    /// Last month's assignment (keep the pace).
+    case lastMonth
+    /// Rolling average spend.
+    case average
+  }
+
+  /// One planned-money move: assign `amount` to `categoryID`.
+  public struct WaterfallAllocation: Codable, Equatable {
+    public var categoryID: UUID
+    public var amount: Int
+    public var bucket: WaterfallBucket
+
+    public init(categoryID: UUID, amount: Int, bucket: WaterfallBucket) {
+      self.categoryID = categoryID
+      self.amount = amount
+      self.bucket = bucket
+    }
+  }
+
+  /// One tap auto-assign (plan 01 §2): preview diff before commit, `Apply`
+  /// commits via a single `BudgetStore.applyWaterfall` batch.
+  ///
+  /// Order: `overspent` → `ccUnderfunded` → `dueWeek` → `bills` →
+  /// `targets` → `lastMonth` → `average`. Each step takes at most the
+  /// remaining `available`, so the result never overdraws `To Assign`.
+  /// Unknown category ids (not in `month`) are skipped; non-positive
+  /// amounts are skipped. Deterministic: ties break by category id.
+  public static func waterfall(
+    month: BudgetMonth,
+    needs: [TargetNeed] = [],
+    ccUnderfunded: [UUID: Int] = [:],
+    scheduledBills: [UUID: Int] = [:],
+    lastMonthAssigned: [UUID: Int] = [:],
+    averageSpent: [UUID: Int] = [:],
+    available: Int
+  ) -> [WaterfallAllocation] {
+    let knownIDs = Set(month.groups.flatMap(\.categories).map(\.id))
+    var remaining = max(0, available)
+    var out: [WaterfallAllocation] = []
+    guard remaining > 0 else { return out }
+
+    func take(categoryID: UUID, want: Int, bucket: WaterfallBucket) {
+      guard remaining > 0, knownIDs.contains(categoryID), want > 0 else { return }
+      let amount = min(want, remaining)
+      guard amount > 0 else { return }
+      remaining -= amount
+      // Same category can appear in several buckets (e.g. overspent AND
+      // targeted): merge so Apply sets each category once.
+      if let i = out.firstIndex(where: { $0.categoryID == categoryID }) {
+        out[i].amount += amount
+      } else {
+        out.append(WaterfallAllocation(categoryID: categoryID, amount: amount, bucket: bucket))
+      }
+    }
+
+    // 1. Overspent cash (shortfall order, biggest first).
+    let overspent = overspentCategories(month)
+      .sorted {
+        ($0.spent - $0.planned, $0.id.uuidString) > ($1.spent - $1.planned, $1.id.uuidString)
+      }
+    for cat in overspent {
+      take(categoryID: cat.id, want: cat.spent - cat.planned, bucket: .overspent)
+    }
+    // 2. CC underfunded (caller-flagged envelope ids).
+    for id in ccUnderfunded.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+      take(categoryID: id, want: ccUnderfunded[id] ?? 0, bucket: .ccUnderfunded)
+    }
+    // 3. Due-this-week targets (earliest due first).
+    let byID = Dictionary(uniqueKeysWithValues: needs.map { ($0.categoryID, $0) })
+    let dueWeek = byID.values.filter { $0.dueWithinWeek && $0.behind > 0 }
+      .sorted {
+        let a = $0.dueDate ?? .distantFuture
+        let b = $1.dueDate ?? .distantFuture
+        return (a, $0.categoryID.uuidString) < (b, $1.categoryID.uuidString)
+      }
+    var dueWeekIDs = Set<UUID>()
+    for need in dueWeek {
+      dueWeekIDs.insert(need.categoryID)
+      take(categoryID: need.categoryID, want: need.behind, bucket: .dueWeek)
+    }
+    // 4. Scheduled bills.
+    for id in scheduledBills.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+      take(categoryID: id, want: scheduledBills[id] ?? 0, bucket: .bills)
+    }
+    // 5. Remaining targets (priority then biggest need first).
+    let rest = byID.values.filter { !dueWeekIDs.contains($0.categoryID) && $0.behind > 0 }
+      .sorted {
+        ($0.priority, $0.behind, $0.categoryID.uuidString)
+          > ($1.priority, $1.behind, $1.categoryID.uuidString)
+      }
+    for need in rest {
+      take(categoryID: need.categoryID, want: need.behind, bucket: .targets)
+    }
+    // 6. Last-month assigned (the keep-the-pace lane, priority 0).
+    for id in lastMonthAssigned.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+      take(categoryID: id, want: lastMonthAssigned[id] ?? 0, bucket: .lastMonth)
+    }
+    // 7. Average spend (leftover lane, priority 0).
+    for id in averageSpent.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+      take(categoryID: id, want: averageSpent[id] ?? 0, bucket: .average)
+    }
+    return out
+  }
+
+  /// Cover-all suggestions (plan 01 §5): for every overspent category, pull
+  /// from the lowest-priority funded source first (ties: largest remaining).
+  /// `priority` maps category id → importance (higher = touch last);
+  /// unlisted ids default to 0.
+  public struct CoverMove: Codable, Equatable {
+    public var from: UUID
+    public var to: UUID
+    public var amount: Int
+
+    public init(from: UUID, to: UUID, amount: Int) {
+      self.from = from
+      self.to = to
+      self.amount = amount
+    }
+  }
+
+  public static func coverSuggestions(
+    month: BudgetMonth, priority: [UUID: Int] = [:]
+  ) -> [CoverMove] {
+    var remaining = Dictionary(
+      uniqueKeysWithValues: month.groups.flatMap(\.categories).map { ($0.id, $0.remaining) })
+    // Debtors first, biggest hole first (deterministic by id on ties).
+    let debtors = overspentCategories(month).sorted {
+      let a = $0.spent - $0.planned
+      let b = $1.spent - $1.planned
+      return (a, $0.id.uuidString) > (b, $1.id.uuidString)
+    }
+    var moves: [CoverMove] = []
+    for debtor in debtors {
+      var hole = (remaining[debtor.id] ?? 0) < 0 ? -(remaining[debtor.id] ?? 0) : 0
+      while hole > 0 {
+        // Cheapest source: lowest priority, then largest remaining.
+        let source = remaining
+          .filter { $0.key != debtor.id && $0.value > 0 }
+          .sorted {
+            let pa = priority[$0.key] ?? 0
+            let pb = priority[$1.key] ?? 0
+            if pa != pb { return pa < pb }
+            if $0.value != $1.value { return $0.value > $1.value }
+            return $0.key.uuidString < $1.key.uuidString
+          }.first
+        guard let src = source else { break }
+        let amount = min(hole, src.value)
+        moves.append(CoverMove(from: src.key, to: debtor.id, amount: amount))
+        remaining[src.key] = src.value - amount
+        remaining[debtor.id] = (remaining[debtor.id] ?? 0) + amount
+        hole -= amount
+      }
+    }
+    return moves
   }
 }
 

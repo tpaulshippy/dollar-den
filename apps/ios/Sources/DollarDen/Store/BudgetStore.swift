@@ -2901,19 +2901,25 @@ public final class BudgetStore: ObservableObject {
     }
   }
 
-  /// Flag/unflag a budget item as a fund (plan 06 phase 1). Creates or
-  /// updates the row (`id` = category id); re-flagging revives a tombstoned
-  /// row. Unknown categories and negative targets are a no-op. Flagging
-  /// forces the category's carryover marker on (leftover carries
+  /// Flag/unflag a budget item as a fund (plan 06 phase 1, targets plan 01).
+  /// Creates or updates the row (`id` = category id); re-flagging revives a
+  /// tombstoned row. Unknown categories and negative targets are a no-op.
+  /// Flagging forces the category's carryover marker on (leftover carries
   /// month-to-month); unflagging flips only the flag — target/due/favorite
-  /// stay as history, and the marker stays.
+  /// AND plan-01 target fields stay as history, and the marker stays.
+  /// Updates overwrite the full field set (passing `nil` clears, like
+  /// `targetAmount`/`dueDate`); unflagging preserves history by not touching
+  /// any target field.
   public func setFundState(
     categoryID: UUID, isFund: Bool, targetAmount: Int? = nil,
-    dueDate: Date? = nil, isFavorite: Bool = false
+    dueDate: Date? = nil, isFavorite: Bool = false,
+    cadence: TargetCadence? = nil, behavior: TargetBehavior? = nil,
+    targetDate: Date? = nil, weeklyAmount: Int? = nil
   ) {
     guard !isClosed else { return }
     guard findCategory(id: categoryID) != nil else { return }
     if let targetAmount, targetAmount < 0 { return }
+    if let weeklyAmount, weeklyAmount < 0 { return }
     let clock = Date()
     if let idx = fundStates.firstIndex(where: { $0.id == categoryID }) {
       let cur = fundStates[idx]
@@ -2921,12 +2927,18 @@ public final class BudgetStore: ObservableObject {
         guard
           !cur.isFund || cur.targetAmount != targetAmount
             || cur.dueDate != dueDate || cur.isFavorite != isFavorite || cur.tombstone
+            || cur.cadence != cadence || cur.behavior != behavior
+            || cur.targetDate != targetDate || cur.weeklyAmount != weeklyAmount
         else { return }
         fundStates[idx].isFund = true
         fundStates[idx].targetAmount = targetAmount
         fundStates[idx].dueDate = dueDate
         fundStates[idx].isFavorite = isFavorite
         fundStates[idx].tombstone = false
+        fundStates[idx].cadence = cadence
+        fundStates[idx].behavior = behavior
+        fundStates[idx].targetDate = targetDate
+        fundStates[idx].weeklyAmount = weeklyAmount
       } else {
         // Unmake: flag off only (history preserved by construction).
         guard cur.isFund || cur.tombstone else { return }
@@ -2938,7 +2950,9 @@ public final class BudgetStore: ObservableObject {
       guard isFund else { return }
       fundStates.append(FundState(
         id: categoryID, isFund: true, targetAmount: targetAmount,
-        dueDate: dueDate, isFavorite: isFavorite, updatedAt: clock))
+        dueDate: dueDate, isFavorite: isFavorite,
+        cadence: cadence, behavior: behavior, targetDate: targetDate,
+        weeklyAmount: weeklyAmount, updatedAt: clock))
     }
     if isFund {
       mutateCategory(id: categoryID) { $0.carryover = true }
@@ -3097,6 +3111,89 @@ public final class BudgetStore: ObservableObject {
     loans[idx].updatedAt = max(Date(), loans[idx].updatedAt.addingTimeInterval(0.001))
     outbox.append(.loan(loans[idx]), monthKey: month.monthKey)
     persistSnapshot()
+  }
+
+  // MARK: - Waterfall auto-assign apply (plan 01 §2) + cover-all (plan 01 §5)
+
+  /// Monthly funding needs for every live fund (plan 01 §1). Inputs are
+  /// behavior-aware so every lane converges (assigning `behind` zeroes it):
+  /// `refillUpTo` tops up the envelope (`behind = target − remaining`),
+  /// `setAsideAnother` stacks against this month's plan, and `byDate` paces
+  /// the dated total off month-start savings. The balancer sheet diffs these
+  /// against `available` via `EnvelopeMath.waterfall`, then commits with
+  /// `applyWaterfall` in one batch.
+  public func targetNeeds(
+    now: Date = Date(), calendar: Calendar = .current
+  ) -> [TargetNeed] {
+    liveFunds.map { (category, state) in
+      let remaining = max(0, category.remaining)
+      switch state.behavior ?? .refillUpTo {
+      case .refillUpTo:
+        return TargetMath.need(
+          for: state, categoryID: category.id,
+          carryIn: remaining, fundedThisMonth: 0, now: now, calendar: calendar)
+      case .setAsideAnother:
+        return TargetMath.need(
+          for: state, categoryID: category.id,
+          fundedThisMonth: category.planned, now: now, calendar: calendar)
+      case .byDate:
+        return TargetMath.need(
+          for: state, categoryID: category.id,
+          fundedThisMonth: category.planned, savedSoFar: remaining,
+          now: now, calendar: calendar)
+      }
+    }
+  }
+
+  /// Commit a waterfall preview (plan 01 §2) in ONE batch: every allocation
+  /// adds to its category's `planned`, one structure clock bump, one outbox
+  /// batch (one `.plan` envelope per touched category), one snapshot write.
+  /// Unknown ids and non-positive amounts are skipped. Returns how many
+  /// categories were funded. Never overdraws on its own — pair with
+  /// `EnvelopeMath.waterfall(available:)` preview capping.
+  @discardableResult
+  public func applyWaterfall(_ allocations: [EnvelopeMath.WaterfallAllocation]) -> Int {
+    guard !isClosed else { return 0 }
+    var totals: [UUID: Int] = [:]
+    for alloc in allocations where alloc.amount > 0 {
+      guard findCategory(id: alloc.categoryID) != nil else { continue }
+      totals[alloc.categoryID, default: 0] += alloc.amount
+    }
+    guard !totals.isEmpty else { return 0 }
+    for (id, amount) in totals {
+      mutateCategory(id: id) { $0.planned += amount }
+    }
+    structureVersion = max(Date(), structureVersion.addingTimeInterval(0.001))
+    outbox.append(contentsOf: totals.map { (.plan(categoryID: $0.key, cents: findCategory(id: $0.key)?.planned ?? 0), month.monthKey) })
+    persistSnapshot()
+    return totals.count
+  }
+
+  /// Cover every overspend from the cheapest funded source (plan 01 §5) in
+  /// ONE batch: computes `EnvelopeMath.coverSuggestions` (lowest-priority
+  /// source first, ties to the largest remaining) and moves the money with
+  /// one structure clock bump + one snapshot write. Returns the applied
+  /// moves. Partial when leftovers run out (uncovered holes stay overspent).
+  @discardableResult
+  public func coverAllOverspending(priority: [UUID: Int] = [:]) -> [EnvelopeMath.CoverMove] {
+    guard !isClosed else { return [] }
+    let moves = EnvelopeMath.coverSuggestions(month: month, priority: priority)
+    guard !moves.isEmpty else { return [] }
+    for move in moves {
+      mutateCategory(id: move.from) { $0.planned -= move.amount }
+      mutateCategory(id: move.to) { $0.planned += move.amount }
+    }
+    structureVersion = max(Date(), structureVersion.addingTimeInterval(0.001))
+    var seen = Set<UUID>()
+    var writes: [(change: OutboxChange, monthKey: String)] = []
+    for move in moves {
+      for id in [move.from, move.to] where seen.insert(id).inserted {
+        writes.append((.plan(categoryID: id, cents: findCategory(id: id)?.planned ?? 0), month.monthKey))
+      }
+    }
+    outbox.append(contentsOf: writes)
+    persistSnapshot()
+    return moves
   }
 
   // MARK: - Remote apply (v2 blind sync: no outbox append)
