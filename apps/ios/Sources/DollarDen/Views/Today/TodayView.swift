@@ -280,6 +280,10 @@ public struct TodayView: View {
   /// Full entry escape hatch for the quick-add "More options" link (Track
   /// parity): transfers, splits, and checks live in `TransactionEntrySheet`.
   @State private var showingFullEntry = false
+  /// Mirrors `Onboarding.seenKey` so marking seen re-renders the card away.
+  @AppStorage("den.dollar.onboardingSeen") private var onboardingSeen = false
+  /// Local preview toggle — static rows, no store writes until "Use sample".
+  @State private var showingSamplePreview = false
 
   public init(store: BudgetStore, coordinator: MonthStore? = nil, router: DenRouter) {
     self.store = store
@@ -306,6 +310,20 @@ public struct TodayView: View {
   private var isNewHousehold: Bool {
     store.month.groups.isEmpty && store.month.plannedIncome == 0
       && store.transactions.isEmpty
+  }
+
+  /// The welcome card shows for a brand-new household until the owner
+  /// funds, samples, or skips — and stays (in sample-loaded mode) while
+  /// a seeded sample exists, so Discard is always one tap away.
+  private var showWelcome: Bool {
+    if Onboarding.hasSample { return true }
+    return !onboardingSeen && isNewHousehold
+  }
+
+  private func dismissWelcome() {
+    showingSamplePreview = false
+    Onboarding.markSeen()
+    onboardingSeen = true
   }
 
   private var heroSpend: SafeSpend {
@@ -347,6 +365,15 @@ public struct TodayView: View {
       .background(Color.denBase)
       .navigationTitle("Today")
       .toolbar {
+        // Skip-anywhere: dismiss from the nav bar without scrolling to
+        // the card (mirrors the card-level Skip for VoiceOver reach).
+        if showWelcome {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Skip") { dismissWelcome() }
+              .accessibilityLabel("Skip welcome")
+              .accessibilityHint("Dismiss the welcome card")
+          }
+        }
         ToolbarItem(placement: .secondaryAction) {
           Button {
             withMotion { discreet.toggle() }
@@ -484,7 +511,7 @@ public struct TodayView: View {
     let days = dailySpend(curve: curve)
     let coming = upcoming
     return VStack(spacing: 16) {
-      if isNewHousehold {
+      if showWelcome {
         // Compact empty state centers on screen (P2-12): spacers push the
         // welcome card to the middle instead of hugging the top.
         Spacer(minLength: 60)
@@ -915,23 +942,62 @@ public struct TodayView: View {
     }
   }
 
+  /// First-run trust (lane A): no login wall, straight into tracking.
+  /// One-tap "Fund your first envelope", a reversible sample-household
+  /// preview with discard, and skip from the card or the nav bar.
   private var welcomeCard: some View {
-    VStack(spacing: 10) {
-      Image(systemName: "calendar.circle")
+    VStack(spacing: 12) {
+      Image(systemName: "sunrise")
         .font(.largeTitle)
         .foregroundStyle(.secondary)
         .accessibilityHidden(true)
       Text("\(dayGreeting())! Let's set up your Den.")
         .font(.headline)
+        .accessibilityAddTraits(.isHeader)
       Text("Start with planned income in the Budget tab, log spending in Track, and come back here for a daily glance.")
         .font(.footnote)
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.center)
-      Button("Open Budget") { router.tab = .budget }
-        .buttonStyle(.borderedProminent)
-        .frame(minHeight: 44)
-        .padding(.top, 4)
-        .accessibilityHint("Open the Budget tab")
+      Button("Fund your first envelope") {
+        Onboarding.fundFirstEnvelope(store: store)
+        onboardingSeen = true
+        router.tab = .budget
+      }
+      .font(.subheadline.bold())
+      .foregroundStyle(.white)
+      .padding(.horizontal, 20)
+      .padding(.vertical, 10)
+      .background(RoundedRectangle(cornerRadius: 10).fill(Color.green))
+      .buttonStyle(.plain)
+      .frame(minHeight: 44)
+      .accessibilityHint("Create $3,000 planned income and a $400 Groceries envelope, then open the Budget tab")
+      if Onboarding.hasSample {
+        Button("Discard sample household", role: .destructive) {
+          Onboarding.discardSample(store: store)
+        }
+        .font(.footnote.bold())
+        .accessibilityHint("Remove the seeded sample groups and transactions")
+        Text("The sample is in your budget now — discard anytime, nothing you add yourself is touched.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+      } else {
+        Button(showingSamplePreview ? "Hide sample preview" : "Preview a sample household") {
+          showingSamplePreview.toggle()
+        }
+        .font(.footnote.bold())
+        .foregroundStyle(.blue)
+        .buttonStyle(.plain)
+        .accessibilityHint("Show what a filled household looks like, without changing your budget")
+      }
+      if showingSamplePreview, !Onboarding.hasSample {
+        samplePreviewCard
+      }
+      Button("Skip for now") { dismissWelcome() }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .buttonStyle(.plain)
+        .accessibilityHint("Dismiss the welcome card")
     }
     .frame(maxWidth: .infinity)
     .padding(.vertical, 24)
@@ -939,6 +1005,61 @@ public struct TodayView: View {
     .background(
       RoundedRectangle(cornerRadius: 12)
         .fill(Color.denCard)
+    )
+    // No container-level label: every action carries its own label/hint
+    // and must stay separately reachable for VoiceOver.
+  }
+
+  /// Static sample preview — display only; "Use this sample" seeds the
+  /// store (reversible via Discard).
+  private var samplePreviewCard: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Sample household · $\(Onboarding.samplePreviewIncome / 100) planned")
+        .font(.subheadline.bold())
+        .accessibilityAddTraits(.isHeader)
+      ForEach(Onboarding.samplePreviewRows, id: \.name) { row in
+        HStack {
+          Text(row.name)
+            .font(.footnote)
+          Spacer()
+          Text("\(Money.string(cents: row.spent)) of \(Money.string(cents: row.planned))")
+            .font(.footnote)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+        }
+        .accessibilityLabel("\(row.name), spent \(Money.string(cents: row.spent)) of \(Money.string(cents: row.planned))")
+      }
+      Divider()
+      ForEach(Onboarding.samplePreviewTransactions, id: \.payee) { tx in
+        HStack {
+          Text(tx.payee)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Spacer()
+          Text(Money.string(cents: tx.amount))
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+        }
+      }
+      Button("Use this sample") {
+        Onboarding.loadSample(store: store)
+        onboardingSeen = true
+        showingSamplePreview = false
+      }
+      .font(.footnote.bold())
+      .foregroundStyle(.green)
+      .buttonStyle(.plain)
+      .padding(.top, 4)
+      .accessibilityHint("Seed the sample household into your budget. Discard anytime.")
+      Text("Just a look — nothing lands in your budget until you tap Use this sample.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+    .padding()
+    .background(
+      RoundedRectangle(cornerRadius: 10)
+        .fill(Color.secondary.opacity(0.08))
     )
   }
 }
