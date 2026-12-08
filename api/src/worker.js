@@ -313,7 +313,7 @@ export async function handleRequest(req, env) {
       if (res.status === 200 || res.status === 201) metrics.deviceEnrollments += 1;
       return withCors(res);
     } catch (e) {
-      console.log('Unhandled worker error', e);
+      console.log('Unhandled worker error');
       return withCors(json({ status: 'error', reason: 'internal-error' }, 500));
     }
   }
@@ -325,7 +325,7 @@ export async function handleRequest(req, env) {
     try {
       return withCors(await revokeDevice(req, env, revokeMatch[1]));
     } catch (e) {
-      console.log('Unhandled worker error', e);
+      console.log('Unhandled worker error');
       return withCors(json({ status: 'error', reason: 'internal-error' }, 500));
     }
   }
@@ -343,7 +343,7 @@ export async function handleRequest(req, env) {
     try {
       return withCors(await createInvite(req, env, inviteMatch[1]));
     } catch (e) {
-      console.log('Unhandled worker error', e);
+      console.log('Unhandled worker error');
       return withCors(json({ status: 'error', reason: 'internal-error' }, 500));
     }
   }
@@ -377,7 +377,7 @@ export async function handleRequest(req, env) {
       }
       return withCors(await handleE2EDelete());
     } catch (e) {
-      console.log('Unhandled worker error', e);
+      console.log('Unhandled worker error');
       return withCors(json({ status: 'error', reason: 'internal-error' }, 500));
     }
   }
