@@ -425,6 +425,22 @@ public enum TemplateCompiler {
       return $0.categoryID.uuidString < $1.categoryID.uuidString
     }
 
+    // Apply-only-zeros leaves funded categories untouched: exclude them up
+    // front so they never consume pool in either phase (same as the old
+    // per-pass guard, now consistent across both passes).
+    let isActive: (UUID) -> Bool = { id in
+      switch mode {
+      case .overwrite: return true
+      case .applyOnlyZeros: return (currentPlanned[id] ?? 0) == 0
+      }
+    }
+    let activeNormal = normal.filter { isActive($0.categoryID) }
+    let activeRemainders = remainders.filter { isActive($0.categoryID) }
+    let untouchedIDs = Set(
+      (normal + remainders).map(\.categoryID))
+      .subtracting(activeNormal.map(\.categoryID))
+      .subtracting(activeRemainders.map(\.categoryID))
+
     var out: [TemplateAssignment] = []
     var assignedTotal = 0
 
@@ -454,25 +470,25 @@ public enum TemplateCompiler {
       }
     }
 
-    func propose(
-      categoryID: UUID, templates: [ParsedTemplate], priority: Int, amount: Int
-    ) {
-      let previous = currentPlanned[categoryID] ?? 0
-      switch mode {
-      case .applyOnlyZeros:
-        guard previous == 0 else {
-          out.append(TemplateAssignment(
-            categoryID: categoryID, previousPlanned: previous,
-            proposed: previous, source: nil))
-          return
-        }
-      case .overwrite:
-        break
+    // Two phases, ONE row per category: phase 1 resolves + clamps all
+    // normal lines (priority order, sharing the pool); phase 2 splits the
+    // leftover across remainder lines and folds each take into its
+    // category's single assignment (normalFinal + remainderTake, one
+    // assignedTotal bump). Preview and apply agree by construction.
+    struct NormalResult {
+      var final: Int
+      var source: ParsedTemplate?
+      var clamped: Bool
+    }
+    var normalResults: [UUID: NormalResult] = [:]
+    for job in activeNormal {
+      let total = job.templates.reduce(0) {
+        $0 + resolve($1, categoryID: job.categoryID)
       }
-      var final = max(0, amount)
+      var final = max(0, total)
       var clamped = false
       // Priority > 0 never overdraws the available pool.
-      if priority > 0 {
+      if job.priority > 0 {
         let room = max(0, availableCents - assignedTotal)
         if final > room {
           final = room
@@ -480,23 +496,18 @@ public enum TemplateCompiler {
         }
       }
       assignedTotal += final
-      out.append(TemplateAssignment(
-        categoryID: categoryID, previousPlanned: previous,
-        proposed: final, source: templates.first, wasClamped: clamped))
-    }
-
-    for job in normal {
-      let total = job.templates.reduce(0) {
-        $0 + resolve($1, categoryID: job.categoryID)
-      }
-      propose(
-        categoryID: job.categoryID, templates: job.templates,
-        priority: job.priority, amount: total)
+      normalResults[job.categoryID] = NormalResult(
+        final: final, source: job.templates.first, clamped: clamped)
     }
 
     // Remainder pass: split the leftover in priority order.
     var leftover = max(0, availableCents - assignedTotal)
-    for job in remainders {
+    struct RemainderResult {
+      var take: Int
+      var source: ParsedTemplate?
+    }
+    var remainderResults: [UUID: RemainderResult] = [:]
+    for job in activeRemainders {
       // Merged cap: summed when every line caps, else uncapped.
       var cap: Int? = 0
       for t in job.templates {
@@ -507,25 +518,30 @@ public enum TemplateCompiler {
           cap = nil
         }
       }
-      let previous = currentPlanned[job.categoryID] ?? 0
-      let shouldWrite: Bool = {
-        switch mode {
-        case .applyOnlyZeros: return previous == 0
-        case .overwrite: return true
-        }
-      }()
-      guard shouldWrite else {
-        out.append(TemplateAssignment(
-          categoryID: job.categoryID, previousPlanned: previous,
-          proposed: previous, source: nil))
-        continue
-      }
       let take = min(cap ?? leftover, leftover)
       leftover -= take
       assignedTotal += take
+      remainderResults[job.categoryID] = RemainderResult(
+        take: take, source: job.templates.first)
+    }
+
+    // Emit: exactly one assignment per templated category.
+    for id in untouchedIDs {
+      let previous = currentPlanned[id] ?? 0
       out.append(TemplateAssignment(
-        categoryID: job.categoryID, previousPlanned: previous,
-        proposed: take, source: job.templates.first))
+        categoryID: id, previousPlanned: previous,
+        proposed: previous, source: nil))
+    }
+    let allIDs = Set(normalResults.keys).union(remainderResults.keys)
+    for id in allIDs {
+      let previous = currentPlanned[id] ?? 0
+      let n = normalResults[id]
+      let r = remainderResults[id]
+      out.append(TemplateAssignment(
+        categoryID: id, previousPlanned: previous,
+        proposed: (n?.final ?? 0) + (r?.take ?? 0),
+        source: n?.source ?? r?.source,
+        wasClamped: n?.clamped ?? false))
     }
 
     // Deterministic output order (by category id).

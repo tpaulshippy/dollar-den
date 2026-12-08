@@ -129,8 +129,7 @@ final class TemplateParserTests: XCTestCase {
     XCTAssertEqual(empty.first?.proposed, 5000)
   }
 
-  func testSameCategoryLinesMerge() {
-    // P1-2: one assignment per category (amounts summed) — preview and
+  func testSameCategoryLinesMerge() {    // P1-2: one assignment per category (amounts summed) — preview and
     // apply can never disagree, and clamping counts the category once.
     let id = UUID()
     let out = TemplateCompiler.compile(
@@ -183,6 +182,31 @@ final class TemplateParserTests: XCTestCase {
     // remainder gets the leftover regardless of its own low priority.
     XCTAssertEqual(byID[fixed]?.proposed, 6000)
     XCTAssertEqual(byID[rem]?.proposed, 4000)
+  }
+
+  func testNormalPlusRemainderSameCategoryOneRow() {
+    // The reported case: `#template 100` + `#template remainder` on one
+    // category must emit ONE assignment (normal + remainder take) — the
+    // sheet previews `.first` and applies the same row.
+    let id = UUID(), other = UUID()
+    let out = TemplateCompiler.compile(
+      templatesByCategory: [
+        id: [
+          ParsedTemplate(kind: .fixed(cents: 10000)),
+          ParsedTemplate(kind: .remainder(priority: 0, cap: nil)),
+        ],
+        other: [ParsedTemplate(kind: .fixed(cents: 20000))],
+      ],
+      currentPlanned: [id: 0, other: 0], mode: .overwrite,
+      availableCents: 50000)
+    XCTAssertEqual(out.count, 2)
+    let byID = Dictionary(uniqueKeysWithValues: out.map { ($0.categoryID, $0) })
+    // Normals run first: 10000 + 20000, remainder takes the 20000 leftover.
+    XCTAssertEqual(byID[other]?.proposed, 20000)
+    XCTAssertEqual(byID[id]?.proposed, 30000)
+    // The single row is what applyTemplates sets — last-wins is gone.
+    XCTAssertEqual(
+      out.filter { $0.categoryID == id }.count, 1)
   }
 
   func testApplyOnlyZerosSkipsFunded() {

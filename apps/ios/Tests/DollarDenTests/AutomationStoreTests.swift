@@ -195,7 +195,7 @@ final class AutomationStoreTests: XCTestCase {
       XCTAssertEqual(draft.liveRules.count, 1)
       XCTAssertEqual(draft.liveSchedules.count, 1)
       let cloned = draft.liveSchedules.first!
-      // First in-month occurrence (Dec 15), not the dead November pointer.
+      // First in-month occurrence (Jan 15), not the dead November pointer.
       XCTAssertEqual(RecurSchedule.dayKey(cloned.nextDate), "2027-01-15")
       XCTAssertEqual(cloned.id, source.liveSchedules.first?.id)
     }
