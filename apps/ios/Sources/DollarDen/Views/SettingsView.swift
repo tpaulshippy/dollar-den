@@ -77,7 +77,12 @@ public struct SettingsView: View {
   @ViewBuilder
   private var settingsSections: some View {
     Section("Sync") {
-          LabeledContent("Pending changes", value: "\(outbox.pending.count)")
+      if let engine = sharedEngine {
+        SyncStatusRow(engine: engine, pendingCount: outbox.pending.count)
+      } else {
+        // Preview fallback (no environment engine): pending count only.
+        LabeledContent("Pending changes", value: "\(outbox.pending.count)")
+      }
           Button {
             guard !syncing else { return }
             Task {
@@ -105,37 +110,17 @@ public struct SettingsView: View {
                     store: store)
                   syncMessage = "Synced (\(applied) remote change(s))."
                   syncFailed = false
-                } catch let authError as DeviceAuth.AuthError
-                  where authError == .http(403)
-                {
-                  // Occupied household, this device not enrolled: the host
-                  // must mint a fresh server code (Devices → Host a new
-                  // device → Show server code) and this device must re-join
-                  // with it. Rotating or retrying cannot fix a 403.
-                  syncMessage =
-                    "Sync not enrolled for this household — open Devices and join with a fresh server code from the host."
-                  syncFailed = true
-                } catch let engineError as SyncEngine.SyncEngineError
-                  where engineError == .alreadySyncing
-                {
-                  syncMessage = "Sync already in progress — try again in a moment."
-                  syncFailed = true
                 } catch {
-                  if case SyncClient.SyncError.replayStranded = error {
-                    syncMessage =
-                      "Sync paused: this device's clock is behind the server. Wait a few minutes and tap Sync now again — if it keeps failing, re-enroll the device."
-                    syncFailed = true
-                  } else if case SyncClient.SyncError.http(403) = error {
-                    // PUT-side household-mismatch: same guidance as the
-                    // enroll-side 403 above (e.g. enrollment lapsed or the
-                    // device was rebound elsewhere).
-                    syncMessage =
-                      "Sync not enrolled for this household — open Devices and join with a fresh server code from the host."
-                    syncFailed = true
-                  } else if Self.isMissingIdentity(error) {
+                  if Self.isMissingIdentity(error) {
                     await runLegacy(engine: engine)
                   } else {
-                    syncMessage = "Sync failed: \(error.localizedDescription)"
+                    // The engine already recorded mapped copy for this
+                    // failure (`lastSyncErrorMessage`); read it back so the
+                    // button feedback and the status row never diverge. The
+                    // fallback covers fallback-engine races only.
+                    syncMessage =
+                      engine.lastSyncErrorMessage
+                      ?? SyncEngine.mappedSyncMessage(for: error)
                     syncFailed = true
                   }
                 }
@@ -152,6 +137,26 @@ public struct SettingsView: View {
             Text(syncMessage).font(.footnote)
               .foregroundStyle(syncFailed ? .red : .secondary)
           }
+          // 403 guidance in place: enrollment can only be fixed from
+          // Devices (fresh server code from the host), so the status row's
+          // copy links straight there.
+          if sharedEngine?.needsEnrollment == true {
+            NavigationLink {
+              DeviceEnrollmentView(fileID: householdFileID)
+            } label: {
+              Label("Open Devices to enroll", systemImage: "qr.code")
+            }
+          }
+        }
+        .task {
+          // A fresh engine starts with no in-memory last-success; restore
+          // the persisted time so the status row reports truthfully.
+          if let v2 = Self.v2Identity() {
+            sharedEngine?.loadPersistedSyncState(hash: v2.hash)
+          } else {
+            sharedEngine?.loadPersistedSyncState(hash: nil)
+          }
+          prepareExports()
         }
         // keep-cooking: Devices is ALWAYS visible — QR enrollment is the
         // only "login", so it must never be gated on a legacy session.
@@ -181,6 +186,34 @@ public struct SettingsView: View {
           .tint(.primary)
           .accessibilityHint("Show the device enrollment screen")
         }
+        // On-device CSV safety valve: the ledger + envelope plan as plain
+        // files via the share sheet. Nothing uploads — staging writes temp
+        // files only.
+        Section("Export") {
+          Text(
+            "Safety valve: your ledger and envelope plan as plain CSV files. They stay on this device until you share them."
+          )
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+          if let ledgerURL, let envelopesURL {
+            ShareLink(item: ledgerURL) {
+              Label("Share ledger CSV", systemImage: "square.and.arrow.up")
+            }
+            .accessibilityHint("Shares this month's transactions as a CSV file")
+            ShareLink(item: envelopesURL) {
+              Label("Share envelopes CSV", systemImage: "square.and.arrow.up")
+            }
+            .accessibilityHint("Shares this month's envelope plan as a CSV file")
+          }
+          Button {
+            prepareExports()
+          } label: {
+            Label("Refresh CSV exports", systemImage: "arrow.triangle.2.circlepath.doc.on.clipboard")
+          }
+          if let exportError {
+            Text(exportError).font(.footnote).foregroundStyle(.red)
+          }
+        }
         Section("About") {
           LabeledContent("Budget month", value: monthTitle(store.month.monthKey))
           // App version footer: version + build, readable by VoiceOver via
@@ -208,8 +241,10 @@ public struct SettingsView: View {
                 // refreshes the sync token path (see DollarDenApp). The
                 // budget stays open on the local household.
               } catch {
+                // Fixed copy: sign-out failures keep the session, and the
+                // system detail stays out of the UI.
                 signOutError =
-                  "Sign-out failed (\(error.localizedDescription)). Your session was kept — try again."
+                  "Sign-out failed. Your session was kept — try again."
               }
             }
             if let signOutError {
@@ -308,16 +343,104 @@ public struct SettingsView: View {
   private func runLegacy(engine: SyncEngine) async {
     do {
       let decision = try await engine.syncNow()
-      syncMessage = "Synced (\(String(describing: decision)))."
+      switch decision {
+      case .upToDate:
+        syncMessage = "Up to date."
+      case .needsPush, .needsPull:
+        syncMessage = "Synced."
+      }
       syncFailed = false
-    } catch let engineError as SyncEngine.SyncEngineError
-      where engineError == .alreadySyncing
-    {
-      syncMessage = "Sync already in progress — try again in a moment."
-      syncFailed = true
     } catch {
-      syncMessage = "Sync failed: \(error.localizedDescription)"
+      // Same mapped-copy contract as the v2 path: the engine recorded the
+      // failure first; read it back so nothing leaks system details.
+      syncMessage =
+        engine.lastSyncErrorMessage ?? SyncEngine.mappedSyncMessage(for: error)
       syncFailed = true
     }
+  }
+
+  // MARK: - CSV safety valve (on-device export)
+
+  /// Staged share-sheet files (temp dir, never synced). Prepared on appear
+  /// and refreshable; nil until the first successful stage.
+  @State private var ledgerURL: URL?
+  @State private var envelopesURL: URL?
+  @State private var exportError: String?
+
+  /// Stage both CSVs for the share sheet. Pure serializer output straight to
+  /// temp files — no network, no sync.
+  @MainActor
+  private func prepareExports() {
+    do {
+      var categoryNames: [UUID: String] = [:]
+      for group in store.month.groups {
+        for category in group.categories {
+          categoryNames[category.id] = category.name
+        }
+      }
+      var accountNames: [UUID: String] = [:]
+      for account in store.accounts {
+        accountNames[account.id] = account.nickname
+      }
+      let ledger = CSVExport.ledgerCSV(
+        monthKey: store.month.monthKey,
+        transactions: store.transactions,
+        categoryNames: categoryNames,
+        accountNames: accountNames)
+      let envelopes = CSVExport.envelopesCSV(
+        monthKey: store.month.monthKey, groups: store.month.groups)
+      ledgerURL = try CSVExport.writeTempFile(
+        named: "ledger-\(store.month.monthKey).csv", content: ledger)
+      envelopesURL = try CSVExport.writeTempFile(
+        named: "envelopes-\(store.month.monthKey).csv", content: envelopes)
+      exportError = nil
+    } catch {
+      // Fixed copy: the temp-dir write is the only throwing step, and its
+      // system detail stays out of the UI.
+      exportError = "Could not stage the CSV exports. Try again."
+      ledgerURL = nil
+      envelopesURL = nil
+    }
+  }
+}
+
+// MARK: - Sync status row (global sync dot detail)
+
+/// Truthful sync status row: dot + headline + detail driven entirely by real
+/// engine state (`needsEnrollment` / `lastSyncErrorMessage` / `lastSyncAt`)
+/// and the live outbox pending count. Never-synced, stale (>24h), waiting,
+/// failed and 403-needs-enrollment each render distinct copy (see
+/// `SyncEngine.statusCopy`).
+struct SyncStatusRow: View {
+  @ObservedObject var engine: SyncEngine
+  var pendingCount: Int
+
+  var body: some View {
+    let copy = SyncEngine.statusCopy(
+      needsEnrollment: engine.needsEnrollment,
+      lastErrorMessage: engine.lastSyncErrorMessage,
+      lastSyncAt: engine.lastSyncAt,
+      pendingCount: pendingCount,
+      skippedCount: engine.lastSkippedCount)
+    let state = SyncEngine.dotState(
+      needsEnrollment: engine.needsEnrollment,
+      hasError: engine.lastSyncErrorMessage != nil,
+      pendingCount: pendingCount)
+    HStack(spacing: 10) {
+      Circle()
+        .fill(state == .ok ? Color.green : state == .pending ? Color.orange : Color.red)
+        .frame(width: 10, height: 10)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(copy.headline)
+          .font(.subheadline)
+          .bold()
+        Text(copy.detail)
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+      }
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("Sync status: \(copy.headline). \(copy.detail)")
   }
 }

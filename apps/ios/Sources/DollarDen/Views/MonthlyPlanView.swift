@@ -45,6 +45,9 @@ public struct MonthlyPlanView: View {
   @ObservedObject var store: BudgetStore
   @ObservedObject var outbox: OutboxStore
   @ObservedObject var session: SessionManager
+  /// Shared sync engine (injected by the app root). Optional: previews
+  /// provide none, and the More tab then renders without a sync dot.
+  @Environment(\.syncEngine) private var sharedEngine
   /// Multi-month coordinator (plan 11): when present the header becomes a
   /// month switcher (jump + create-next-month) and selection swaps the
   /// month store via `onSelectMonth`.
@@ -94,7 +97,14 @@ public struct MonthlyPlanView: View {
         store: store, outbox: outbox, session: session,
         coordinator: coordinator, router: router
       )
-      .tabItem { Label("More", systemImage: "ellipsis.circle") }
+      .tabItem {
+        // Settings (and its sync status) lives at the bottom of More on
+        // main's five-tab bar, so the sync dot rides the More icon.
+        Label(
+          title: { Text("More") },
+          icon: { MoreTabIcon(engine: sharedEngine, outbox: outbox) }
+        )
+      }
       .tag(DenTab.more)
     }
     .onChange(of: router.monthKey) { _, _ in
@@ -2554,5 +2564,49 @@ public struct MoveMoneySheet: View {
         }
       }
     }
+  }
+}
+
+// MARK: - More-tab sync dot (lane B tab chrome)
+
+/// Sync-dot for the More tab icon (More hosts the Settings content at its
+/// bottom on main's five-tab bar): a red/amber dot driven by the live
+/// engine + outbox state (attention = not-enrolled/failed, amber = changes
+/// waiting, no dot = clean). A dedicated observed child so the chrome
+/// re-renders on engine publishes without the parent owning the engine.
+/// Nil engine (previews) renders the plain icon.
+private struct MoreTabIcon: View {
+  var engine: SyncEngine?
+  @ObservedObject var outbox: OutboxStore
+
+  var body: some View {
+    Group {
+      if let engine {
+        ObservedMoreTabIcon(engine: engine, outbox: outbox)
+      } else {
+        Image(systemName: "ellipsis.circle")
+      }
+    }
+  }
+}
+
+private struct ObservedMoreTabIcon: View {
+  @ObservedObject var engine: SyncEngine
+  @ObservedObject var outbox: OutboxStore
+
+  var body: some View {
+    Image(systemName: "ellipsis.circle")
+      .overlay(alignment: .topTrailing) {
+        let state = SyncEngine.dotState(
+          needsEnrollment: engine.needsEnrollment,
+          hasError: engine.lastSyncErrorMessage != nil,
+          pendingCount: outbox.pending.count)
+        if state != .ok {
+          Circle()
+            .fill(state == .attention ? Color.red : Color.orange)
+            .frame(width: 9, height: 9)
+            .accessibilityHidden(true)
+        }
+      }
   }
 }
