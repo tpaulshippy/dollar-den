@@ -31,6 +31,12 @@ public struct SettingsView: View {
   /// enrollment would stack a second back button under the host's ("‹ More"
   /// + "‹ Settings"). The sheet keeps one nav bar on the Devices screen.
   @State private var showingEnrollment = false
+  /// Snapshot of the household captured at tap time so the sheet content
+  /// identity stays stable while presented (the live `householdFileID`
+  /// recomputes from UserDefaults/Keychain on every body pass — feeding it
+  /// straight into the sheet lets a first-appear write tear the sheet down
+  /// and read as "shows then immediately goes away").
+  @State private var enrollmentFileID = ""
 
   public init(store: BudgetStore, outbox: OutboxStore, session: SessionManager) {
     self.store = store
@@ -146,7 +152,10 @@ public struct SettingsView: View {
           // primary (not blue) style marks it as navigation, not an action:
           // the tint handles the title and the explicit icon style handles
           // the symbol (List buttons otherwise paint both accent-blue).
-          Button { showingEnrollment = true } label: {
+          Button {
+            enrollmentFileID = householdFileID
+            showingEnrollment = true
+          } label: {
             Label {
               Text("Enroll a device")
             } icon: {
@@ -157,16 +166,6 @@ public struct SettingsView: View {
           }
           .tint(.primary)
           .accessibilityHint("Show the device enrollment screen")
-        }
-        .sheet(isPresented: $showingEnrollment) {
-          NavigationStack {
-            DeviceEnrollmentView(fileID: householdFileID)
-              .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                  Button("Done") { showingEnrollment = false }
-                }
-              }
-          }
         }
         Section("About") {
           LabeledContent("Budget month", value: monthTitle(store.month.monthKey))
@@ -202,6 +201,24 @@ public struct SettingsView: View {
         }
       }
       .navigationTitle("Settings")
+      // Hosted on the NavigationStack — NOT on the Devices Section/List row.
+      // A sheet anchored to list content takes the row's identity: the first
+      // body pass after `showingEnrollment` flips tears the presenter down
+      // and the panel flashes then vanishes (second tap survives because the
+      // row identity has settled). The stack-level host is stable, and the
+      // snapshot `enrollmentFileID` keeps content identity stable too.
+      .sheet(isPresented: $showingEnrollment) {
+        NavigationStack {
+          DeviceEnrollmentView(
+            fileID: enrollmentFileID.isEmpty ? householdFileID : enrollmentFileID
+          )
+          .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+              Button("Done") { showingEnrollment = false }
+            }
+          }
+        }
+      }
     }
   }
 
