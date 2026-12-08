@@ -258,6 +258,14 @@ public struct DollarDenApp: App {
       identityError = nil
       householdID = id
       rebuild(accountID: id.isEmpty ? nil : id, monthKey: MonthKey.current)
+      // Launch claim: the scene is usually already `.active` by the time
+      // boot finishes, so the `scenePhase` observer below would never fire
+      // for intents queued while the app was terminated (the primary Siri
+      // case). Draining here covers launch; the observer covers later
+      // activates. (Fresh boot never defers its rebuild — the engine starts
+      // idle — so `store` is already the rebuilt one here.) Only on success:
+      // a failed boot leaves the queue untouched for the retry.
+      QuickAddInbox.drain(into: store)
       ready = true
     } catch {
       identityError = error.localizedDescription
@@ -304,8 +312,16 @@ public struct DollarDenApp: App {
         // and rebuild the budget store if the month changed.
         guard newPhase == .active else { return }
         let current = MonthKey.current
-        guard current != monthKey else { return }
-        rebuild(accountID: householdID.isEmpty ? nil : householdID, monthKey: current)
+        if current != monthKey {
+          rebuild(accountID: householdID.isEmpty ? nil : householdID, monthKey: current)
+        }
+        // Intent claim: materialize any Siri-dictated requests queued while
+        // we were away. Runs after a synchronous rollover rebuild so rows
+        // land in the current month; on the rare deferred rebuild (a sync
+        // was in flight) they land in the previous store and roll forward
+        // with its persisted snapshot — never lost, never doubled (claimAll
+        // is atomic, and the sheet prefills rather than re-adding).
+        QuickAddInbox.drain(into: store)
       }
       .onChange(of: householdID) { _, newID in
         // QR join switches households — swap in fresh stores for the new
