@@ -1,0 +1,185 @@
+import Foundation
+import XCTest
+
+@testable import DollarDen
+
+/// Plan 03 validation: safe-to-spend math, heatmap helpers, upcoming bills,
+/// widget snapshot parity (widget == hero numbers), quick-add inbox, and the
+/// Today deep-link one-shot.
+@MainActor
+final class TodayHeroTests: XCTestCase {
+  private var calendar: Calendar {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    return calendar
+  }
+
+  private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
+    calendar.date(from: DateComponents(year: year, month: month, day: day))!
+  }
+
+  private func monthWith(categories: [(name: String, planned: Int, spent: Int)]) -> BudgetMonth {
+    var month = BudgetMonth(monthKey: "2026-12")
+    month.groups = [
+      CategoryGroup(
+        name: "Bills",
+        categories: categories.map {
+          BudgetCategory(name: $0.name, planned: $0.planned, spent: $0.spent)
+        })
+    ]
+    return month
+  }
+
+  // MARK: - Safe spend
+
+  func testSafeSpendSplitsRemainingAcrossDaysLeft() {
+    // Dec 2026, 31 days. On Dec 10, 22 days left (incl today).
+    let hero = safeSpend(
+      planned: 3100_00, spent: 900_00, monthKey: "2026-12",
+      now: date(2026, 12, 10), calendar: calendar)
+    XCTAssertEqual(hero.remaining, 2200_00)
+    XCTAssertEqual(hero.daysLeft, 22)
+    XCTAssertEqual(hero.day, 100_00)
+    XCTAssertEqual(hero.week, 700_00)
+  }
+
+  func testSafeSpendOverFloorsAtZero() {
+    let hero = safeSpend(
+      planned: 100_00, spent: 150_00, monthKey: "2026-12",
+      now: date(2026, 12, 10), calendar: calendar)
+    XCTAssertEqual(hero.day, 0)
+    XCTAssertEqual(hero.week, 0)
+    XCTAssertEqual(spendStatus(progress: hero.progress), .over)
+  }
+
+  func testSpendStatusNudgeAt85() {
+    XCTAssertEqual(spendStatus(progress: 0.849), .onTrack)
+    XCTAssertEqual(spendStatus(progress: 0.85), .nudge)
+    XCTAssertEqual(spendStatus(progress: 0.99), .nudge)
+    XCTAssertEqual(spendStatus(progress: 1.0), .over)
+  }
+
+  // MARK: - Heatmap
+
+  func testDailySpendDeltasFromCurve() {
+    let curve = [
+      PacePoint(day: 1, spentCumulative: 100, paceCumulative: 50, daysInMonth: 3),
+      PacePoint(day: 2, spentCumulative: 100, paceCumulative: 100, daysInMonth: 3),
+      PacePoint(day: 3, spentCumulative: 350, paceCumulative: 150, daysInMonth: 3),
+    ]
+    XCTAssertEqual(
+      dailySpend(curve: curve),
+      [DaySpend(day: 1, cents: 100), DaySpend(day: 2, cents: 0), DaySpend(day: 3, cents: 250)])
+  }
+
+  func testHeatBuckets() {
+    XCTAssertEqual(heatBucket(cents: 0, maxCents: 100), 0)
+    XCTAssertEqual(heatBucket(cents: 10, maxCents: 100), 1)
+    XCTAssertEqual(heatBucket(cents: 30, maxCents: 100), 2)
+    XCTAssertEqual(heatBucket(cents: 60, maxCents: 100), 3)
+    XCTAssertEqual(heatBucket(cents: 90, maxCents: 100), 4)
+  }
+
+  // MARK: - Upcoming
+
+  func testUpcomingSurfacesPaycheckAndFundDue() {
+    let incomeID = UUID()
+    let fundID = UUID()
+    let expectations = [
+      IncomeExpectation(
+        incomeCategoryID: incomeID, monthKey: "2026-12", name: "Paycheck",
+        expectedAmount: 2000_00, expectedDate: date(2026, 12, 12))
+    ]
+    let cat = BudgetCategory(id: fundID, name: "Holiday", planned: 500_00, spent: 100_00)
+    let funds = [
+      (category: cat, state: FundState(
+        id: fundID, isFund: true, targetAmount: 500_00, dueDate: date(2026, 12, 20)))
+    ]
+    let items = upcomingItems(
+      expectations: expectations,
+      received: { _ in 0 },
+      funds: funds,
+      now: date(2026, 12, 10), calendar: calendar)
+    XCTAssertEqual(items.count, 2)
+    XCTAssertTrue(items[0].detail.contains("still to come"))
+  }
+
+  func testUpcomingSkipsFullyReceived() {
+    let incomeID = UUID()
+    let expectations = [
+      IncomeExpectation(
+        incomeCategoryID: incomeID, monthKey: "2026-12", name: "Paycheck",
+        expectedAmount: 2000_00, expectedDate: date(2026, 12, 12))
+    ]
+    let items = upcomingItems(
+      expectations: expectations,
+      received: { _ in 2000_00 },
+      funds: [],
+      now: date(2026, 12, 10), calendar: calendar)
+    XCTAssertTrue(items.isEmpty)
+  }
+
+  // MARK: - Widget snapshot parity
+
+  func testWidgetSnapshotMatchesHero() {
+    let month = monthWith(categories: [(name: "Rent", planned: 1000_00, spent: 200_00)])
+    let txs: [BudgetTransaction] = []
+    let snapshot = makeTodayWidgetSnapshot(
+      month: month, transactions: txs, expungedUnassignedCents: 0,
+      now: date(2026, 12, 10), calendar: calendar)
+    let hero = safeSpend(
+      planned: 1000_00, spent: 200_00, monthKey: "2026-12",
+      now: date(2026, 12, 10), calendar: calendar)
+    XCTAssertEqual(snapshot.todayLeft, hero.day)
+    XCTAssertEqual(snapshot.weekLeft, hero.week)
+    XCTAssertEqual(snapshot.daysLeft, hero.daysLeft)
+  }
+
+  func testSnapshotRoundTripsThroughStore() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let snapshot = TodayWidgetSnapshot(
+      monthKey: "2026-12", todayLeft: 100_00, weekLeft: 700_00,
+      spentMonth: 200_00, plannedMonth: 1000_00, daysLeft: 22)
+    TodaySnapshotStore.write(snapshot, to: dir)
+    XCTAssertEqual(TodaySnapshotStore.read(from: dir), snapshot)
+  }
+
+  // MARK: - Quick-add inbox
+
+  func testQuickAddInboxCapsAndClaims() {
+    let defaults = UserDefaults(suiteName: "dd.todayHero.\(UUID().uuidString)")!
+    defer { defaults.removePersistentDomain(forName: "dd.todayHero") }
+    for i in 0..<25 {
+      XCTAssertTrue(QuickAddInbox.save(
+        QuickAddRequest(amountCents: 100 + i, categoryName: "Coffee"),
+        defaults: defaults))
+    }
+    XCTAssertEqual(QuickAddInbox.pending(defaults: defaults).count, 20)
+    let claimed = QuickAddInbox.claimAll(defaults: defaults)
+    XCTAssertEqual(claimed.count, 20)
+    XCTAssertTrue(QuickAddInbox.pending(defaults: defaults).isEmpty)
+  }
+
+  func testQuickAddInboxRefusesBadInput() {
+    let defaults = UserDefaults(suiteName: "dd.todayHero.\(UUID().uuidString)")!
+    defer { defaults.removePersistentDomain(forName: "dd.todayHero") }
+    XCTAssertFalse(QuickAddInbox.save(
+      QuickAddRequest(amountCents: 0, categoryName: "Coffee"), defaults: defaults))
+    XCTAssertFalse(QuickAddInbox.save(
+      QuickAddRequest(amountCents: 100, categoryName: "  "), defaults: defaults))
+  }
+
+  // MARK: - Router quick-add one-shot
+
+  func testQuickAddOneShotConsumesExactlyOnce() {
+    let router = DenRouter()
+    router.requestQuickAdd()
+    XCTAssertEqual(router.tab, .today)
+    XCTAssertTrue(router.quickAddRequested)
+    XCTAssertTrue(router.consumeQuickAdd())
+    XCTAssertFalse(router.quickAddRequested)
+    XCTAssertFalse(router.consumeQuickAdd())
+  }
+}

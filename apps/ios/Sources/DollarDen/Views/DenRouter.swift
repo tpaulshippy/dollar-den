@@ -24,15 +24,21 @@ public final class DenRouter: ObservableObject {
   /// One-shot: jump the Budget tab to this month (consumed by the month
   /// switch path, then cleared).
   @Published public var monthKey: String?
+  /// One-shot: open the amount-first quick-add sheet (Today `+` button,
+  /// home quick action, Siri intent claim). Consumed by Today, then cleared
+  /// so a re-render never re-presents the sheet.
+  @Published public var quickAddRequested: Bool = false
 
   public init(
     tab: DenTab = .today, editTransactionID: UUID? = nil,
-    trackQuery: TransactionQuery? = nil, monthKey: String? = nil
+    trackQuery: TransactionQuery? = nil, monthKey: String? = nil,
+    quickAddRequested: Bool = false
   ) {
     self.tab = tab
     self.editTransactionID = editTransactionID
     self.trackQuery = trackQuery
     self.monthKey = monthKey
+    self.quickAddRequested = quickAddRequested
   }
 
   /// Deep link to a filtered Track list (plan 14 §2: tap a bar → filtered
@@ -62,5 +68,19 @@ public final class DenRouter: ObservableObject {
   public func consumeMonthJump() -> String? {
     defer { monthKey = nil }
     return monthKey
+  }
+
+  /// Deep link to the amount-first quick-add sheet (plan 03: Today `+`,
+  /// home quick action, widget button). Routes to Today; Today consumes it.
+  public func requestQuickAdd() {
+    quickAddRequested = true
+    tab = .today
+  }
+
+  /// Consume the pending quick-add request: returns true once, then clears.
+  /// Covered by `DenRouterTests`.
+  public func consumeQuickAdd() -> Bool {
+    defer { quickAddRequested = false }
+    return quickAddRequested
   }
 }
