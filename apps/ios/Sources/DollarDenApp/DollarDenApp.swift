@@ -58,6 +58,9 @@ public struct DollarDenApp: App {
   @State private var store: BudgetStore
   @State private var engine: SyncEngine
   @State private var coordinator: MonthStore
+  /// Lane-F opt-in app lock (default OFF). Owned here so the gate wraps the
+  /// whole UI and the same instance reaches Settings.
+  @StateObject private var appLock: AppLock.Store
   @Environment(\.scenePhase) private var scenePhase
 
   /// UserDefaults key for the local household identifier. Canonical key lives
@@ -169,6 +172,10 @@ public struct DollarDenApp: App {
       directory: directory, outbox: box, engine: freshEngine)
     freshCoordinator.registerSyncEntities(on: freshEngine)
     _coordinator = State(initialValue: freshCoordinator)
+    // Lane-F app lock: default OFF, UI gate only (Keychain untouched).
+    _appLock = StateObject(
+      wrappedValue: AppLock.Store(
+        authenticator: AppLock.makeDefaultAuthenticator()))
   }
 
   /// Account-scoped container (single source of truth:
@@ -288,6 +295,11 @@ public struct DollarDenApp: App {
       // idle — so `store` is already the rebuilt one here.) Only on success:
       // a failed boot leaves the queue untouched for the retry.
       _ = claimQuickAddInbox(into: store)
+      // Lane F: re-arm (or cancel) the daily nudge to match the persisted
+      // opt-in. Off stays off: a disabled setting cancels any stray request.
+      ReminderSettings.reconcile(
+        scheduler: ReminderSettings.makeDefaultScheduler())
+      appLock.reconcile()
       ready = true
     } catch {
       identityError = error.localizedDescription
@@ -378,19 +390,22 @@ public struct DollarDenApp: App {
             ProgressView("Preparing your Den…")
           }
         } else {
-          MonthlyPlanView(
-            store: store, outbox: outbox, session: session,
-            coordinator: coordinator,
-            onSelectMonth: { key in
-              Task { @MainActor in await selectMonth(key) }
-            },
-            // Screenshot harness (plan 04 §2): the seed launch opens
-            // straight on More (Debts is one tap in); add
-            // `dd-more-push=debts|insights` to open the detail directly
-            // (combine with `dd-scroll=` to pre-scroll a card).
-            initialTab: ProcessInfo.processInfo.arguments.contains(
-              "dd-screenshot-seed") ? .more : .today
-          )
+          AppLockGate(store: appLock) {
+            MonthlyPlanView(
+              store: store, outbox: outbox, session: session,
+              coordinator: coordinator,
+              onSelectMonth: { key in
+                Task { @MainActor in await selectMonth(key) }
+              },
+              // Screenshot harness (plan 04 §2): the seed launch opens
+              // straight on More (Debts is one tap in); add
+              // `dd-more-push=debts|insights` to open the detail directly
+              // (combine with `dd-scroll=` to pre-scroll a card).
+              initialTab: ProcessInfo.processInfo.arguments.contains(
+                "dd-screenshot-seed") ? .more : .today,
+              appLock: appLock
+            )
+          }
         }
       }
       .environment(\.syncEngine, engine)
@@ -398,9 +413,16 @@ public struct DollarDenApp: App {
         await boot()
       }
       .onChange(of: scenePhase) { _, newPhase in
+        // Lane F: backgrounding engages the opt-in lock; foregrounding
+        // syncs the in-memory gate with persisted defaults.
+        if newPhase == .background {
+          appLock.lockOnBackground()
+          return
+        }
         // Month rollover: recompute the key when the scene becomes active
         // and rebuild the budget store if the month changed.
         guard newPhase == .active else { return }
+        appLock.reconcile()
         let current = MonthKey.current
         if current != monthKey {
           rebuild(accountID: householdID.isEmpty ? nil : householdID, monthKey: current)

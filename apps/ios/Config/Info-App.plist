@@ -22,6 +22,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSFaceIDUsageDescription</key>
+	<string>DollarDen uses Face ID (or your device passcode) to unlock the app when you turn on App lock.</string>
 	<key>DollarDenShimURL</key>
 	<string>$(DOLLAR_DEN_SHIM_URL)</string>
 	<key>UILaunchScreen</key>
