@@ -81,6 +81,8 @@ public final class BudgetStore: ObservableObject {
     self.expectations = []
     self.fundStates = []
     self.fundAssignments = []
+    self.rules = []
+    self.schedules = []
     // Views observe the store, not the outbox: forward its publisher so
     // outbox-only changes (sync drain) still drive view updates.
     outboxCancellable = outbox.objectWillChange.sink { [weak self] _ in
@@ -458,16 +460,83 @@ public final class BudgetStore: ObservableObject {
     guard (tx.splits ?? []).isEmpty || (!tx.isOpeningBalance && tx.transferID == nil) else {
       return
     }
+    // The entry's original day: the same-month gate below only fires when a
+    // rule-rewritten date LEAVES this month (plan 02 `setDate`). Manual or
+    // imported rows carrying another month's day stay accepted — the ledger
+    // has always allowed cross-month days, and the entry UI clamps dates
+    // separately.
+    let enteredDate = tx.date
     var next = tx
+    // Rules `pre` run on the raw entered/imported text (plan 02 §2), before
+    // payee resolution — `imported_payee` conditions name the import-time
+    // spelling, not the canonical row.
+    if !liveRules.isEmpty {
+      _ = RuleEngine.run(
+        stage: .pre, tx: &next, rules: liveRules, context: ruleContext())
+    }
     // Canonicalize the payee (plan 03): resolve-or-create the row, link the
     // id, fill the default category when the sheet picked none. New rows
     // enqueue as household-scoped sidecars ("" scope) alongside the
     // month-scoped transaction write — one snapshot + one household write.
+    // Counts below let the same-month gate roll back rows synthesized here
+    // when a rule pushes the transaction out of this month (nothing was
+    // enqueued or persisted yet, so truncating restores the ledger).
+    let payeeCountBefore = payees.count
+    let aliasCountBefore = aliases.count
     let sidecars = preparePayeeLink(for: &next, fillCategory: true, clock: Date())
+    // Rules standard/post run after resolution (canonical payee/category
+    // conditions), then payee learning.
+    var learned: (payeeID: UUID, categoryID: UUID)?
+    if !liveRules.isEmpty {
+      let context = ruleContext()
+      for stage in [RuleStage.standard, .post] {
+        let outcome = RuleEngine.run(
+          stage: stage, tx: &next, rules: liveRules, context: context)
+        if let pid = next.payeeID, let cat = outcome.learnedCategoryID {
+          learned = (pid, cat)
+        }
+      }
+    }
+    // Re-resolve (plan 02 §2 follow-up): standard/post may have rewritten
+    // the payee text (or cleared the link) — re-link when unlinked but
+    // named so the row keeps its canonical payee. Never overrides the
+    // category (a rule-set category wins over payee defaults).
+    var relinkSidecars: [OutboxChange] = []
+    if next.payeeID == nil, !next.payee.isEmpty {
+      relinkSidecars = preparePayeeLink(for: &next, fillCategory: false, clock: Date())
+    }
+    // Same-month gate (plan 02): ONLY a `setDate` action that pushes the row
+    // out of this month refuses the whole write — month files own their
+    // month (cross-month payloads belong to the engine's deferred queue).
+    // A row entered with another month's day (no rule rewrote the date)
+    // stays accepted, preserving the pre-rules ledger contract. Rolls back
+    // payee rows synthesized above; nothing was enqueued or persisted.
+    if Self.monthKey(of: next.date) != month.monthKey, next.date != enteredDate {
+      payees.removeLast(payees.count - payeeCountBefore)
+      aliases.removeLast(aliases.count - aliasCountBefore)
+      bumpPayeeLedgerVersion()
+      return
+    }
     // Parent category forced nil when split (plan 08): AFTER payee fill, so
     // a payee default can never reattach a category to a split parent.
     if next.isSplit { next.categoryID = nil }
     if next.splits?.isEmpty == true { next.splits = nil }
+    // Payee learning (plan 02 §2): a rule-assigned category becomes the
+    // payee's blank default for future auto-fill. Batched into this write.
+    var learnSidecars: [OutboxChange] = []
+    if let learned, !next.isSplit {
+      if let pIdx = payees.firstIndex(where: {
+        $0.id == learned.payeeID && !$0.tombstone
+      }), payees[pIdx].defaultCategoryID == nil,
+        findCategory(id: learned.categoryID) != nil
+      {
+        payees[pIdx].defaultCategoryID = learned.categoryID
+        payees[pIdx].updatedAt = max(
+          Date(), payees[pIdx].updatedAt.addingTimeInterval(0.001))
+        learnSidecars.append(.payee(payees[pIdx]))
+        bumpPayeeLedgerVersion()
+      }
+    }
     // No store-level account backfill (plan 04): `nil` is a deliberate
     // "unassigned" (remote legacy rows keep it, and the sheet's explicit
     // "No account" choice must survive). New-entry defaulting (last-used
@@ -475,11 +544,12 @@ public final class BudgetStore: ObservableObject {
     transactions.append(next)
     bumpSpent(for: next, sign: +1)
     indexUpsert(next)
-    if sidecars.isEmpty {
+    let allSidecars = sidecars + relinkSidecars + learnSidecars
+    if allSidecars.isEmpty {
       save(enqueue: .transaction(next))
     } else {
       outbox.append(
-        contentsOf: sidecars.map { ($0, "") } + [(.transaction(next), month.monthKey)])
+        contentsOf: allSidecars.map { ($0, "") } + [(.transaction(next), month.monthKey)])
       savePayeeLedger()
       persistSnapshot()
     }
@@ -2610,6 +2680,13 @@ public final class BudgetStore: ObservableObject {
   }
 
   /// ClosedRange of days in "2026-12" (`nil` for malformed keys).
+  /// Companion "yyyy-MM" key for a date (the same-month gate compares rule-
+  /// rewritten dates against the owning month).
+  private static func monthKey(of date: Date, calendar: Calendar = .current) -> String {
+    let parts = calendar.dateComponents([.year, .month], from: date)
+    return String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
+  }
+
   private static func monthRange(monthKey: String) -> ClosedRange<Date>? {
     let parts = monthKey.split(separator: "-").compactMap { Int($0) }
     guard parts.count == 2 else { return nil }
@@ -3642,12 +3719,503 @@ public final class BudgetStore: ObservableObject {
         loans.append(row)
       }
       return true
+    case .rule(let row):
+      // Month-scoped LWW upsert (plan 02 §2): ties keep the stored row;
+      // the tombstone rides in-row. Blank-name rows never materialize.
+      guard !row.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { return false }
+      if let idx = rules.firstIndex(where: { $0.id == row.id }) {
+        guard row.updatedAt > rules[idx].updatedAt else { return false }
+        rules[idx] = row
+      } else {
+        rules.append(row)
+      }
+      return true
+    case .recurSchedule(let row):
+      // Same LWW contract; blank-name or negative-amount rows never
+      // materialize. Dangling rule/category/account links stay tolerated
+      // (derived views skip unresolved links; a later row page heals them).
+      guard !row.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        row.amountCents >= 0
+      else { return false }
+      if let idx = schedules.firstIndex(where: { $0.id == row.id }) {
+        guard row.updatedAt > schedules[idx].updatedAt else { return false }
+        schedules[idx] = row
+      } else {
+        schedules.append(row)
+      }
+      return true
     case .month:
       // Month descriptors apply at the coordinator (`MonthStore`), never
       // the month store: a batch routed here ignores them (the engine only
       // delivers `month` to the registered coordinator applier anyway).
       return false
     }
+  }
+
+  // MARK: - Rules, schedules, templates (plan 02)
+
+  /// Rule rows for this month (tombstoned rows included;
+  /// `liveRules` is the engine working set).
+  @Published public private(set) var rules: [BudgetRule] = []
+  /// Recurring-schedule rows for this month (tombstoned rows included).
+  @Published public private(set) var schedules: [RecurSchedule] = []
+
+  /// Live (non-deleted) rules, in engine order.
+  public var liveRules: [BudgetRule] { rules.filter(\.isAlive) }
+
+  /// Live (non-deleted) schedules.
+  public var liveSchedules: [RecurSchedule] { schedules.filter(\.isAlive) }
+
+  /// Read-only rule context over the current snapshot (one build per call;
+  /// callers evaluating a batch build it once and evaluate many rows
+  /// against it — the <50-query batching contract).
+  public func ruleContext() -> RuleContext {
+    let groupNameByCategory: [UUID: String] = Dictionary(
+      month.groups.flatMap { group in
+        group.categories.map { ($0.id, group.name) }
+      },
+      uniquingKeysWith: { first, _ in first })
+    return RuleContext(
+      payeeNames: Dictionary(
+        payees.filter { !$0.tombstone }.map { ($0.id, $0.name) },
+        uniquingKeysWith: { first, _ in first }),
+      accountNames: Dictionary(
+        accounts.filter { !$0.tombstone }.map { ($0.id, $0.nickname) },
+        uniquingKeysWith: { first, _ in first }),
+      categoryNames: Dictionary(
+        month.groups.flatMap(\.categories).map { ($0.id, $0.name) },
+        uniquingKeysWith: { first, _ in first }),
+      categoryGroups: groupNameByCategory)
+  }
+
+  /// Create a rule. Blank names and action-less rules are a no-op (`nil`).
+  /// Same-id re-adds upsert (drafts carry deterministic ids — a double-tap
+  /// never duplicates).
+  @discardableResult
+  public func addRule(_ rule: BudgetRule) -> UUID? {
+    guard !isClosed else { return nil }
+    guard !rule.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      !rule.actions.isEmpty
+    else { return nil }
+    var row = rule
+    row.updatedAt = max(Date(), row.updatedAt)
+    if let idx = rules.firstIndex(where: { $0.id == row.id }) {
+      row.updatedAt = max(row.updatedAt, rules[idx].updatedAt.addingTimeInterval(0.001))
+      row.tombstone = false
+      rules[idx] = row
+    } else {
+      rules.append(row)
+    }
+    outbox.append(.rule(row), monthKey: month.monthKey)
+    persistSnapshot()
+    return row.id
+  }
+
+  /// Replace a rule wholesale. Unknown ids, blank names, and action-less
+  /// rows are a no-op. Bumps `updatedAt` monotonically so the edit wins LWW.
+  public func updateRule(_ rule: BudgetRule) {
+    guard !isClosed else { return }
+    guard let idx = rules.firstIndex(where: { $0.id == rule.id }) else { return }
+    guard !rule.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      !rule.actions.isEmpty
+    else { return }
+    var next = rule
+    next.tombstone = rules[idx].tombstone
+    next.updatedAt = max(Date(), rules[idx].updatedAt.addingTimeInterval(0.001))
+    rules[idx] = next
+    outbox.append(.rule(next), monthKey: month.monthKey)
+    persistSnapshot()
+  }
+
+  /// Soft-delete a rule (tombstone rides in-row). Unknown ids and
+  /// already-deleted rows are a no-op.
+  public func deleteRule(id: UUID) {
+    guard !isClosed else { return }
+    guard let idx = rules.firstIndex(where: { $0.id == id && !$0.tombstone })
+    else { return }
+    rules[idx].tombstone = true
+    rules[idx].updatedAt = max(Date(), rules[idx].updatedAt.addingTimeInterval(0.001))
+    outbox.append(.rule(rules[idx]), monthKey: month.monthKey)
+    persistSnapshot()
+  }
+
+  /// Build a draft rule from a transaction (the "create rule from this
+  /// transaction" swipe): `importedPayee is <raw text>` in `pre` (raw names
+  /// the import-time spelling), carrying the row's category/account as
+  /// `set` actions. The caller presents it for confirmation before `addRule`.
+  public func draftRule(from tx: BudgetTransaction) -> BudgetRule {
+    let raw = (tx.importedName ?? tx.payee).trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    let name = raw.isEmpty ? "Rule for \(tx.payee)" : "Rule for \(raw)"
+    var actions: [RuleAction] = []
+    if let cid = tx.categoryID {
+      actions.append(RuleAction(kind: .setCategory, value: cid.uuidString))
+    } else if let splits = tx.splits, !splits.isEmpty {
+      // Split source: learn each child as a remainder-shaped split action
+      // set is out of scope for a draft — carry the first categorized child.
+      if let first = splits.compactMap(\.categoryID).first {
+        actions.append(RuleAction(kind: .setCategory, value: first.uuidString))
+      }
+    }
+    if let aid = tx.accountID {
+      actions.append(RuleAction(kind: .setAccount, value: aid.uuidString))
+    }
+    if actions.isEmpty {
+      actions.append(RuleAction(kind: .prependNotes, value: "reviewed"))
+    }
+    return BudgetRule(
+      id: BudgetRule.deterministicID(name: name, stage: .pre),
+      name: name, stage: .pre, conditionsOp: .all,
+      conditions: [RuleCondition(field: .importedPayee, op: .is, value: raw)],
+      actions: actions)
+  }
+
+  /// Payee learning (plan 02 §2): a rule-assigned category becomes the
+  /// payee's default for future entry auto-fill. Only fills when the payee
+  /// has no default yet (explicit user picks win), enqueuing the sidecar.
+  func learnRuleCategory(payeeID: UUID, categoryID: UUID) {
+    guard let idx = payees.firstIndex(where: { $0.id == payeeID && !$0.tombstone })
+    else { return }
+    guard payees[idx].defaultCategoryID != categoryID else { return }
+    // Learn only onto a blank default — never clobber an explicit pick.
+    guard payees[idx].defaultCategoryID == nil else { return }
+    payees[idx].defaultCategoryID = categoryID
+    payees[idx].updatedAt = max(Date(), payees[idx].updatedAt.addingTimeInterval(0.001))
+    bumpPayeeLedgerVersion()
+    outbox.append(.payee(payees[idx]), monthKey: "")
+    savePayeeLedger()
+  }
+
+  // MARK: Schedules
+
+  /// Create a schedule. Blank names are a no-op (`nil`). Same-id re-adds
+  /// upsert (deterministic ids + rollover clones never duplicate).
+  @discardableResult
+  public func addSchedule(_ schedule: RecurSchedule) -> UUID? {
+    guard !isClosed else { return nil }
+    guard !schedule.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      schedule.amountCents >= 0
+    else { return nil }
+    var row = schedule
+    row.interval = max(1, row.interval)
+    row.updatedAt = max(Date(), row.updatedAt)
+    if let idx = schedules.firstIndex(where: { $0.id == row.id }) {
+      row.updatedAt = max(row.updatedAt, schedules[idx].updatedAt.addingTimeInterval(0.001))
+      row.tombstone = false
+      schedules[idx] = row
+    } else {
+      schedules.append(row)
+    }
+    outbox.append(.recurSchedule(row), monthKey: month.monthKey)
+    persistSnapshot()
+    return row.id
+  }
+
+  /// Replace a schedule wholesale. Unknown ids and blank names are a no-op.
+  /// Bumps `updatedAt` monotonically so the edit wins LWW.
+  public func updateSchedule(_ schedule: RecurSchedule) {
+    guard !isClosed else { return }
+    guard let idx = schedules.firstIndex(where: { $0.id == schedule.id }) else {
+      return
+    }
+    guard !schedule.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      schedule.amountCents >= 0
+    else { return }
+    var next = schedule
+    next.interval = max(1, next.interval)
+    next.tombstone = schedules[idx].tombstone
+    next.updatedAt = max(Date(), schedules[idx].updatedAt.addingTimeInterval(0.001))
+    schedules[idx] = next
+    outbox.append(.recurSchedule(next), monthKey: month.monthKey)
+    persistSnapshot()
+  }
+
+  /// Soft-delete a schedule (tombstone rides in-row). Unknown ids and
+  /// already-deleted rows are a no-op.
+  public func deleteSchedule(id: UUID) {
+    guard !isClosed else { return }
+    guard let idx = schedules.firstIndex(where: { $0.id == id && !$0.tombstone })
+    else { return }
+    schedules[idx].tombstone = true
+    schedules[idx].updatedAt = max(
+      Date(), schedules[idx].updatedAt.addingTimeInterval(0.001))
+    outbox.append(.recurSchedule(schedules[idx]), monthKey: month.monthKey)
+    persistSnapshot()
+  }
+
+  /// Rail rows: live schedules with a day-precision status.
+  public func scheduleStatuses(
+    now: Date = Date(), calendar: Calendar = .current
+  ) -> [(schedule: RecurSchedule, status: ScheduleStatus)] {
+    liveSchedules.map { ($0, $0.status(now: now, calendar: calendar)) }
+      .sorted {
+        if $0.schedule.nextDate != $1.schedule.nextDate {
+          return $0.schedule.nextDate < $1.schedule.nextDate
+        }
+        return $0.schedule.id.uuidString < $1.schedule.id.uuidString
+      }
+  }
+
+  /// Materialize due schedules (called on `MonthStore.open`; plan 02 §3).
+  ///
+  /// For every live schedule: stale pointers (before this month) fast-forward
+  /// to the first in-month occurrence WITHOUT posting — missed occurrences
+  /// are skipped, never backfilled, and rail-only rows recover to
+  /// upcoming/due instead of showing missed forever. Then every live
+  /// auto-post schedule posts one transaction per occurrence that (a) falls
+  /// inside THIS month file and (b) is due as of `now`.
+  /// Posting ids are deterministic (`schedule-post:<id>:<yyyy-MM-dd>`) and
+  /// existing rows are skipped, so replays, offline/online races, and
+  /// reopen storms never duplicate. Scheduled posts run the rule pipeline
+  /// once — `pre` on the raw schedule name, payee link, the schedule's own
+  /// category, then standard/post with the linked rule first (explicit link
+  /// wins) — with payee learning. Closed months and months without a
+  /// parseable range post nothing. Returns posted count.
+  @discardableResult
+  public func materializeSchedules(
+    now: Date = Date(), calendar: Calendar = .current
+  ) -> Int {
+    guard !isClosed else { return 0 }
+    guard let monthStart = RecurSchedule.monthStart(
+      month.monthKey, calendar: calendar),
+      let range = Self.monthRange(monthKey: month.monthKey)
+    else { return 0 }
+    let today = calendar.startOfDay(for: now)
+    let context = ruleContext()
+    var posted = 0
+    var writes: [(change: OutboxChange, monthKey: String)] = []
+    var payeeSidecars: [OutboxChange] = []
+    // O(1) post-dedupe (P2): one snapshot of ids, kept current as this
+    // pass appends — never a linear scan per occurrence.
+    var knownIDs = Set(transactions.map(\.id))
+    for i in schedules.indices {
+      var s = schedules[i]
+      guard s.isAlive, !s.isExhausted() else { continue }
+      var dirty = false
+      // Stale pointers (before this month) fast-forward to the first
+      // in-month occurrence without posting or counting — rail-only rows
+      // advance here too, so the rail recovers after a missed month.
+      if calendar.startOfDay(for: s.nextDate) < monthStart {
+        s.fastForward(to: monthStart, calendar: calendar)
+        dirty = true
+      }
+      guard s.postsTransaction, !s.isExhausted() else {
+        if dirty {
+          s.updatedAt = max(Date(), s.updatedAt.addingTimeInterval(0.001))
+          schedules[i] = s
+          writes.append((.recurSchedule(s), month.monthKey))
+        }
+        continue
+      }
+      // Bound the catch-up loop: a schedule unattended for years posts at
+      // most one year of daily occurrences per open (genuinely-missing
+      // backlog beyond the cap waits for the next open).
+      var guardCount = 0
+      while guardCount < 370, !s.isExhausted(),
+        range.contains(calendar.startOfDay(for: s.nextDate)),
+        calendar.startOfDay(for: s.nextDate) <= today
+      {
+        guardCount += 1
+        let day = calendar.startOfDay(for: s.nextDate)
+        let postID = s.postID(for: day)
+        // Dedupe BEFORE burning count (P0-1): a replayed occurrence whose
+        // post already exists advances the pointer without consuming
+        // `occurrenceCount` — replays must never inflate the count.
+        if knownIDs.contains(postID) {
+          s.lastFiredDate = day
+          s.advance(calendar: calendar)
+          dirty = true
+          continue
+        }
+        var tx = BudgetTransaction(
+          id: postID, date: day, payee: s.name, categoryID: nil,
+          amountCents: s.amountCents, note: "",
+          importedName: s.name,
+          accountID: s.accountID, updatedAt: Date())
+        // Single pipeline (P1-3, same shape as `addTransaction`): pre once
+        // on the raw schedule name (import semantics) …
+        _ = RuleEngine.run(stage: .pre, tx: &tx, rules: liveRules, context: context)
+        // … canonicalize the payee (same as manual entry) …
+        payeeSidecars.append(
+          contentsOf: preparePayeeLink(for: &tx, fillCategory: true, clock: Date()))
+        // … the schedule's own category wins over payee defaults …
+        if let cid = s.categoryID, findCategory(id: cid) != nil {
+          tx.categoryID = cid
+        }
+        // … then standard/post once per stage, linked rule first
+        // (explicit link wins; running it inside the general pass would
+        // double-apply non-idempotent actions like append-notes).
+        let linked: BudgetRule? =
+          s.ruleID.flatMap { rid in liveRules.first(where: { $0.id == rid }) }
+        let rest = linked.map { l in liveRules.filter { $0.id != l.id } }
+          ?? liveRules
+        var outcome = RuleEngine.ActionOutcome()
+        for stage in [RuleStage.standard, .post] {
+          if let l = linked {
+            let first = RuleEngine.run(
+              stage: stage, tx: &tx, rules: [l], context: context)
+            outcome.appliedRuleIDs.append(contentsOf: first.appliedRuleIDs)
+            if let c = first.learnedCategoryID { outcome.learnedCategoryID = c }
+          }
+          let next = RuleEngine.run(
+            stage: stage, tx: &tx, rules: rest, context: context)
+          outcome.appliedRuleIDs.append(contentsOf: next.appliedRuleIDs)
+          if let c = next.learnedCategoryID { outcome.learnedCategoryID = c }
+        }
+        // Re-resolve (same as `addTransaction`): standard/post may have
+        // rewritten the payee text — re-link when unlinked but named,
+        // without overriding the schedule/rule category.
+        if tx.payeeID == nil, !tx.payee.isEmpty {
+          payeeSidecars.append(
+            contentsOf: preparePayeeLink(for: &tx, fillCategory: false, clock: Date()))
+        }
+        // Same-month gate (same as `addTransaction`): a `setDate` action
+        // that pushes the post out of this month skips the post — the
+        // occurrence is still consumed (pointer advances, no count burn)
+        // so a stuck rule can't retry the same day forever.
+        if Self.monthKey(of: tx.date, calendar: calendar) != month.monthKey {
+          s.advance(calendar: calendar)
+          dirty = true
+          continue
+        }
+        s.lastFiredDate = day
+        s.occurrenceCount += 1
+        s.advance(calendar: calendar)
+        dirty = true
+        if let pid = tx.payeeID, let learned = outcome.learnedCategoryID {
+          if let pIdx = payees.firstIndex(where: { $0.id == pid && !$0.tombstone }),
+            payees[pIdx].defaultCategoryID == nil
+          {
+            payees[pIdx].defaultCategoryID = learned
+            payees[pIdx].updatedAt = max(
+              Date(), payees[pIdx].updatedAt.addingTimeInterval(0.001))
+            payeeSidecars.append(.payee(payees[pIdx]))
+            bumpPayeeLedgerVersion()
+          }
+        }
+        if tx.splits?.isEmpty == true { tx.splits = nil }
+        bumpSpent(for: tx, sign: +1)
+        transactions.append(tx)
+        indexUpsert(tx)
+        knownIDs.insert(postID)
+        writes.append((.transaction(tx), month.monthKey))
+        posted += 1
+      }
+      if dirty {
+        s.updatedAt = max(Date(), s.updatedAt.addingTimeInterval(0.001))
+        schedules[i] = s
+        writes.append((.recurSchedule(s), month.monthKey))
+      }
+    }
+    guard !writes.isEmpty || !payeeSidecars.isEmpty else { return 0 }
+    // Chunked envelopes (plan 09 bulk contract): 200-row batches per outbox
+    // write, ONE ledger + snapshot persist at the end. The 370-occurrence
+    // cap above stays.
+    for chunk in (payeeSidecars.map { ($0, "") } + writes).chunked(into: 200) {
+      outbox.append(contentsOf: chunk)
+    }
+    if !payeeSidecars.isEmpty { savePayeeLedger() }
+    persistSnapshot()
+    return posted
+  }
+
+  // MARK: Templates
+
+  /// Compile every category's `#template` note into a preview-able proposal
+  /// list (no writes — the sheet previews this diff before `applyTemplates`).
+  public func templateAssignments(
+    mode: TemplateApplyMode,
+    lookups: TemplateLookups? = nil
+  ) -> [TemplateAssignment] {
+    var byCategory: [UUID: [ParsedTemplate]] = [:]
+    for cat in month.groups.flatMap(\.categories) {
+      let parsed = TemplateParser.parse(note: cat.goalDef)
+      if !parsed.isEmpty { byCategory[cat.id] = parsed }
+    }
+    guard !byCategory.isEmpty else { return [] }
+    let current: [UUID: Int] = Dictionary(
+      month.groups.flatMap(\.categories).map { ($0.id, $0.planned) },
+      uniquingKeysWith: { first, _ in first })
+    let resolved = lookups ?? TemplateLookups(
+      scheduledTotal: { [weak self] name in
+        guard let self else { return nil }
+        let query = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return nil }
+        let lowered = query.lowercased()
+        let monthKey = self.month.monthKey
+        // Frequency-aware (P2): the schedule contributes amount × its
+        // occurrences in THIS month, not one amount regardless of cadence.
+        func monthlyTotal(_ s: RecurSchedule) -> Int {
+          let count = s.occurrencesInMonth(monthKey)
+            ?? s.monthlyEstimate()
+          return s.amountCents * count
+        }
+        // Exact (case-insensitive) match wins outright.
+        if let exact = self.liveSchedules.first(where: {
+          $0.name.lowercased() == lowered
+        }) {
+          return monthlyTotal(exact)
+        }
+        // Fuzzy is one-directional only (the schedule name contains the
+        // query) and must be unambiguous — never sum multiples silently.
+        let hits = self.liveSchedules.filter {
+          $0.name.lowercased().contains(lowered)
+        }
+        guard hits.count == 1, let only = hits.first else { return nil }
+        return monthlyTotal(only)
+      },
+      totalIncome: { [weak self] in
+        guard let self else { return 0 }
+        return self.liveExpectations.isEmpty
+          ? self.month.plannedIncome : self.effectivePlannedIncome
+      })
+    // Funds available for templates (P0-2): income minus NON-templated
+    // planned only. Templated categories' old planned must not be subtracted
+    // — their proposals replace those amounts, and the compiler's running
+    // `assignedTotal` already clamps priority > 0 / remainder lines against
+    // this pool (the never-overdraw contract). Subtracting everything (the
+    // old formula) double-counted and starved overwrite mode.
+    let templatedIDs = Set(byCategory.keys)
+    let income =
+      liveExpectations.isEmpty ? month.plannedIncome : effectivePlannedIncome
+    let nonTemplatedTotal = month.groups.flatMap(\.categories).reduce(0) {
+      $0 + (templatedIDs.contains($1.id) ? 0 : $1.planned)
+    }
+    let available = max(0, income - nonTemplatedTotal)
+    return TemplateCompiler.compile(
+      templatesByCategory: byCategory, currentPlanned: current,
+      mode: mode, availableCents: available, lookups: resolved)
+  }
+
+  /// Commit compiled proposals: sets each changed category's planned amount.
+  /// Planned edits ride the structure clock (like `setPlanned`), so one
+  /// whole-month `.structure` envelope carries the batch. Returns how many
+  /// categories changed.
+  @discardableResult
+  public func applyTemplates(_ assignments: [TemplateAssignment]) -> Int {
+    guard !isClosed else { return 0 }
+    var changed = 0
+    for a in assignments where a.delta != 0 {
+      mutateCategory(id: a.categoryID) { $0.planned = a.proposed }
+      changed += 1
+    }
+    guard changed > 0 else { return 0 }
+    structureVersion = max(Date(), structureVersion.addingTimeInterval(0.001))
+    touchStructure()
+    return changed
+  }
+
+  /// Edit a category's template note. `nil`/blank clears. Unknown ids are a
+  /// no-op. Rides the structure envelope (the note lives on the category
+  /// row) with syntax validation left to the editor UI.
+  public func setGoalDef(categoryID: UUID, note: String?) {
+    guard !isClosed else { return }
+    guard locateCategory(id: categoryID) != nil else { return }
+    let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let next: String? = (trimmed?.isEmpty == false) ? trimmed : nil
+    mutateCategory(id: categoryID) { $0.goalDef = next }
+    touchStructure()
   }
 
   // MARK: - Coordinator (plan 10)
@@ -3679,6 +4247,8 @@ public final class BudgetStore: ObservableObject {
     fundStates = []
     fundAssignments = []
     loans = []
+    rules = []
+    schedules = []
     structureVersion = Date()
     deletedGroupIDs = [:]
     deletedCategoryIDs = [:]
@@ -3691,9 +4261,7 @@ public final class BudgetStore: ObservableObject {
   func coordinatorAppendExpectations(_ rows: [IncomeExpectation]) {
     expectations.append(contentsOf: rows)
     reconcileDerivedIncome()
-  }
-
-  /// Append fund flag rows without envelopes (rollover cloning): the caller
+  }  /// Append fund flag rows without envelopes (rollover cloning): the caller
   /// enqueues the matching `fund` writes. Assignments never clone
   /// (locations are month-local). No persist — see above.
   func coordinatorAppendFundStates(_ rows: [FundState]) {
@@ -3705,6 +4273,20 @@ public final class BudgetStore: ObservableObject {
   /// enqueues the matching `loan` writes. No persist — see above.
   func coordinatorAppendLoans(_ rows: [Loan]) {
     loans.append(contentsOf: rows)
+  }
+
+  /// Append rule + schedule rows without envelopes (rollover cloning —
+  /// automation carries forward; the caller enqueues the matching writes).
+  /// No persist — see above.
+  func coordinatorAppendRules(_ rows: [BudgetRule]) {
+    rules.append(contentsOf: rows)
+  }
+
+  /// Append schedule rows without envelopes (rollover cloning): same stable
+  /// ids (posting keys include the schedule id + day, and materialize only
+  /// fires in-month occurrences — no dupes). No persist — see above.
+  func coordinatorAppendSchedules(_ rows: [RecurSchedule]) {
+    schedules.append(contentsOf: rows)
   }
 
   /// Current structure payload for the coordinator (rollover draft
@@ -3773,7 +4355,8 @@ public final class BudgetStore: ObservableObject {
         month: month, transactions: transactions, tombstones: tombstones,
         expungedUnassignedCents: expungedUnassignedCents,
         expectations: expectations, fundStates: fundStates,
-        fundAssignments: fundAssignments, loans: loans, closed: isClosed,
+        fundAssignments: fundAssignments, loans: loans, rules: rules, schedules: schedules,
+        closed: isClosed,
         structureVersion: structureVersion,
         deletedGroupIDs: deletedGroupIDs.map { TombstoneMark(id: $0.key, at: $0.value) }
           .sorted(by: { $0.id.uuidString < $1.id.uuidString }),
@@ -3798,6 +4381,10 @@ public final class BudgetStore: ObservableObject {
     /// Added in plan 04 §2 (debt engine); missing in older files → []
     /// (no debts yet).
     var loans: [Loan]
+    /// Added in plan 02 (templates/rules); missing in older files → [].
+    var rules: [BudgetRule]
+    /// Added in plan 02 (templates/rules); missing in older files → [].
+    var schedules: [RecurSchedule]
     /// Added in plan 10; missing in older files → false (open).
     var closed: Bool
     /// Added in plan 11; missing in older files → distantPast (any structure
@@ -3812,6 +4399,7 @@ public final class BudgetStore: ObservableObject {
       expectations: [IncomeExpectation] = [],
       fundStates: [FundState] = [], fundAssignments: [FundAssignment] = [],
       loans: [Loan] = [],
+      rules: [BudgetRule] = [], schedules: [RecurSchedule] = [],
       closed: Bool = false, structureVersion: Date = .distantPast,
       deletedGroupIDs: [TombstoneMark] = [], deletedCategoryIDs: [TombstoneMark] = []
     ) {
@@ -3823,6 +4411,8 @@ public final class BudgetStore: ObservableObject {
       self.fundStates = fundStates
       self.fundAssignments = fundAssignments
       self.loans = loans
+      self.rules = rules
+      self.schedules = schedules
       self.closed = closed
       self.structureVersion = structureVersion
       self.deletedGroupIDs = deletedGroupIDs
@@ -3831,8 +4421,8 @@ public final class BudgetStore: ObservableObject {
 
     private enum CodingKeys: String, CodingKey {
       case month, transactions, tombstones, expungedUnassignedCents, expectations,
-        fundStates, fundAssignments, loans, closed, structureVersion, deletedGroupIDs,
-        deletedCategoryIDs
+        fundStates, fundAssignments, loans, rules, schedules, closed, structureVersion,
+        deletedGroupIDs, deletedCategoryIDs
     }
 
     init(from decoder: Decoder) throws {
@@ -3849,6 +4439,8 @@ public final class BudgetStore: ObservableObject {
       fundAssignments =
         try c.decodeIfPresent([FundAssignment].self, forKey: .fundAssignments) ?? []
       loans = try c.decodeIfPresent([Loan].self, forKey: .loans) ?? []
+      rules = try c.decodeIfPresent([BudgetRule].self, forKey: .rules) ?? []
+      schedules = try c.decodeIfPresent([RecurSchedule].self, forKey: .schedules) ?? []
       closed = try c.decodeIfPresent(Bool.self, forKey: .closed) ?? false
       structureVersion =
         try c.decodeIfPresent(Date.self, forKey: .structureVersion) ?? .distantPast
@@ -3877,6 +4469,8 @@ public final class BudgetStore: ObservableObject {
       fundStates = snapshot.fundStates
       fundAssignments = snapshot.fundAssignments
       loans = snapshot.loans
+      rules = snapshot.rules
+      schedules = snapshot.schedules
       isClosed = snapshot.closed
       structureVersion = snapshot.structureVersion
       deletedGroupIDs = Dictionary(
@@ -3933,6 +4527,10 @@ public enum SyncEntity {
   public static let fundAssignment = "fund-assignment"
   /// Debt rows (plan 04 §2). Month-scoped like transactions.
   public static let loan = "loan"
+  /// Rule rows (plan 02 §2). Month-scoped like transactions.
+  public static let rule = "rule"
+  /// Recurring-schedule rows (plan 02 §3). Month-scoped like transactions.
+  public static let recurSchedule = "recur-schedule"
   /// Month descriptors (plan 10). Household-scoped (monthKey nil): the
   /// registry route only (unregistered peers preserve without applying).
   public static let month = "month"
@@ -3943,7 +4541,8 @@ public enum SyncEntity {
   /// appliers.
   public static func isMonthScoped(_ entity: String) -> Bool {
     entity == transaction || entity == budget || entity == incomeExpectation
-      || entity == fund || entity == fundAssignment || entity == loan
+      || entity == fund || entity == fundAssignment || entity == loan || entity == rule
+      || entity == recurSchedule
   }
   /// Legacy marker: v1 payloads predate entities, so the engine derives the
   /// entity from the change instead (see `entity(for:)`).
@@ -3969,6 +4568,10 @@ public enum SyncEntity {
       return fundAssignment
     case .loan:
       return loan
+    case .rule:
+      return rule
+    case .recurSchedule:
+      return recurSchedule
     case .month:
       return month
     }
@@ -4143,6 +4746,14 @@ public enum OutboxChange: Codable, Equatable {
   /// edits on this same envelope; the tombstone rides in-row, LWW on the
   /// row's `updatedAt`. Month-scoped (monthKey = owning month).
   case loan(Loan)
+  /// Rule row upsert (plan 02 §2): create/update/delete are field edits on
+  /// this same envelope; the tombstone rides in-row, LWW on the row's
+  /// `updatedAt`. Month-scoped (monthKey = owning month).
+  case rule(BudgetRule)
+  /// Recurring-schedule row upsert (plan 02 §3): field edits on this same
+  /// envelope; the tombstone rides in-row, LWW on `updatedAt`.
+  /// Month-scoped (monthKey = owning month).
+  case recurSchedule(RecurSchedule)
   /// Month descriptor upsert (plan 10): draft/open/closed transitions,
   /// LWW on the row's `updatedAt` with closed-wins-on-tie (closes are
   /// never lost). Household-scoped (monthKey nil): descriptors are

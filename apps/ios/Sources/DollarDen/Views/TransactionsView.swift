@@ -16,6 +16,7 @@ public struct TransactionsView: View {
   @State private var recents = RecentSearches()
   @State private var editingTransaction: BudgetTransaction?
   @State private var detailTransaction: BudgetTransaction?
+  @State private var ruleDraft: BudgetRule?
   @State private var pendingOnly: Bool
   @State private var selectMode = false
   @State private var selection = BulkSelection()
@@ -344,6 +345,11 @@ public struct TransactionsView: View {
             DispatchQueue.main.async { router.tab = .accounts }
           })
       }
+      .sheet(item: $ruleDraft) { draft in
+        NavigationStack {
+          RuleEditorSheet(store: store, initial: draft, isNew: true, isModal: true)
+        }
+      }
       .onAppear(perform: consumeEditRequest)
       .onChange(of: router.editTransactionID) { _, _ in consumeEditRequest() }
       .sheet(item: $detailTransaction) { tx in
@@ -423,6 +429,12 @@ public struct TransactionsView: View {
             Label("Edit", systemImage: "pencil")
           }
           .tint(.blue)
+          // Plan 02: prefill a rule from this row (pre/match on the raw
+          // import text, set actions from its category/account).
+          Button { ruleDraft = store.draftRule(from: tx) } label: {
+            Label("Create rule", systemImage: "wand.and.stars")
+          }
+          .tint(.purple)
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
           Button {

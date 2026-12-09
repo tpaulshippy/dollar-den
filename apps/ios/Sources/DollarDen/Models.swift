@@ -59,9 +59,13 @@ public struct BudgetCategory: Codable, Equatable, Identifiable {
   /// "Hidden" section instead of the main flow. Hiding warns but allows a
   /// nonzero balance; hidden rows still count in totals and stay editable.
   public var isHidden: Bool
+  /// Template/goal note (plan 02 §1): `#template` DSL lines compiled by
+  /// `TemplateCompiler` (see `TemplateParser.swift`). Rides the whole-month
+  /// structure envelope (it lives on the category row); `nil`/empty = none.
+  public var goalDef: String?
   public init(
     id: UUID = UUID(), name: String, planned: Int = 0, spent: Int = 0,
-    carryover: Bool = false, isHidden: Bool = false
+    carryover: Bool = false, isHidden: Bool = false, goalDef: String? = nil
   ) {
     self.id = id
     self.name = name
@@ -69,19 +73,21 @@ public struct BudgetCategory: Codable, Equatable, Identifiable {
     self.spent = spent
     self.carryover = carryover
     self.isHidden = isHidden
+    self.goalDef = goalDef
   }
 
   public var remaining: Int { planned - spent }
   public var isOverspent: Bool { spent > planned }
 
   private enum CodingKeys: String, CodingKey {
-    case id, name, planned, spent, carryover, isHidden
+    case id, name, planned, spent, carryover, isHidden, goalDef
   }
 
   /// Tolerant decoder (plan 06): pre-carryover snapshots (missing key)
   /// decode as ordinary non-rollover categories — legacy default
   /// `isFund = false` needs no migration.
   /// (plan 11): pre-hidden snapshots (missing key) decode as visible.
+  /// (plan 02): pre-template snapshots (missing key) carry no template.
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     id = try c.decode(UUID.self, forKey: .id)
@@ -90,6 +96,7 @@ public struct BudgetCategory: Codable, Equatable, Identifiable {
     spent = try c.decodeIfPresent(Int.self, forKey: .spent) ?? 0
     carryover = try c.decodeIfPresent(Bool.self, forKey: .carryover) ?? false
     isHidden = try c.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
+    goalDef = try c.decodeIfPresent(String.self, forKey: .goalDef)
   }
 }
 

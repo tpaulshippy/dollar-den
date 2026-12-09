@@ -289,6 +289,20 @@ public final class MonthStore: ObservableObject {
     }
     if let hit = cache[monthKey] {
       touch(monthKey)
+      // Cache hits still run the idempotent open pipeline (plan 02 §3):
+      // deferred rows that arrived after the first open replay, and due
+      // schedule occurrences materialize — replays never duplicate
+      // (deterministic post ids + LWW appliers tolerate re-application).
+      hit.registerSyncEntities(on: engine)
+      registerHouseholdSyncEntities(on: engine)
+      let applied = (try? await engine.replayDeferred(monthKey: monthKey, store: hit)) ?? 0
+      if applied > 0 {
+        noteActivity(monthKey: monthKey, applied: applied)
+      }
+      let posted = hit.materializeSchedules()
+      if posted > 0 {
+        noteActivity(monthKey: monthKey, applied: posted)
+      }
       return hit
     }
     let store = BudgetStore(monthKey: monthKey, directory: directoryURL, outbox: outbox)
@@ -307,6 +321,13 @@ public final class MonthStore: ObservableObject {
     let applied = (try? await engine.replayDeferred(monthKey: monthKey, store: store)) ?? 0
     if applied > 0 {
       noteActivity(monthKey: monthKey, applied: applied)
+    }
+    // Recurring schedules materialize on open (plan 02 §3): due in-month
+    // occurrences post once (deterministic ids — replays never dupe).
+    // Closed months stay immutable (the call no-ops when closed).
+    let posted = store.materializeSchedules()
+    if posted > 0 {
+      noteActivity(monthKey: monthKey, applied: posted)
     }
     if descriptor(for: monthKey) == nil {
       var d = MonthDescriptor(monthKey: monthKey)
@@ -493,7 +514,8 @@ public final class MonthStore: ObservableObject {
             id: cat.id, name: cat.name,
             // Negative carries (debt) bite the draft plan, floored at zero.
             planned: max(0, cat.planned + (carriedByID[cat.id] ?? 0)), spent: 0,
-            carryover: cat.carryover, isHidden: cat.isHidden)
+            carryover: cat.carryover, isHidden: cat.isHidden,
+            goalDef: cat.goalDef)
         })
     }
     let draft = BudgetStore(monthKey: nextKey, directory: directoryURL, outbox: outbox)
@@ -564,6 +586,33 @@ public final class MonthStore: ObservableObject {
       loanWrites.append((.loan(clone), nextKey))
     }
     draft.coordinatorAppendLoans(clonedLoans)
+    // Automation carries forward (plan 02): rules + schedules clone with
+    // stable ids (posting keys include schedule id + day and only fire
+    // in-month occurrences — no dupes). Tombstoned rows stay behind.
+    // Stale schedule pointers fast-forward to the new month (P0): a clone
+    // inheriting last month's nextDate would never fire or advance again.
+    var ruleWrites: [(change: OutboxChange, monthKey: String)] = []
+    // Fresh clocks (same as funds/loans/schedules below): the clone is a
+    // new row-page write, so it carries a new `updatedAt` and wins LWW over
+    // the source month's older page.
+    let clonedRules = source.rules.filter(\.isAlive).map { row -> BudgetRule in
+      var clone = row
+      clone.updatedAt = Date()
+      return clone
+    }
+    draft.coordinatorAppendRules(clonedRules)
+    for row in clonedRules { ruleWrites.append((.rule(row), nextKey)) }
+    var scheduleWrites: [(change: OutboxChange, monthKey: String)] = []
+    let clonedSchedules = source.schedules.filter(\.isAlive).map { row -> RecurSchedule in
+      var clone = row
+      if let start = RecurSchedule.monthStart(nextKey) {
+        clone.fastForward(to: start)
+      }
+      clone.updatedAt = Date()
+      return clone
+    }
+    draft.coordinatorAppendSchedules(clonedSchedules)
+    for row in clonedSchedules { scheduleWrites.append((.recurSchedule(row), nextKey)) }
     // Announce the draft's structure alongside the descriptor (P1-3): without
     // this, a peer opening the draft month has no `.structure` page and sees
     // an empty plan until a later edit enqueues one. Row envelopes (above)
@@ -575,7 +624,7 @@ public final class MonthStore: ObservableObject {
     descriptors.append(d)
     monthVersions[nextKey] = SyncEngine.v2ISO.string(from: d.updatedAt)
     persistLedger()
-    outbox.append(contentsOf: [(.month(d), "")] + [(.structure(draftStructure), nextKey)] + expectationWrites + fundWrites + loanWrites)
+    outbox.append(contentsOf: [(.month(d), "")] + [(.structure(draftStructure), nextKey)] + expectationWrites + fundWrites + loanWrites + ruleWrites + scheduleWrites)
     // Single snapshot persist for the whole draft (structure + rows above
     // mutate in-memory only).
     draft.saveSnapshotForCoordinator()

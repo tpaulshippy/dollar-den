@@ -192,6 +192,10 @@ public struct SettingsView: View {
         // Settings intentionally carries no account list/add/detail here so
         // the two surfaces never diverge. (Settings therefore presents no
         // add-account sheet — no detent coordination needed.)
+        // Automation (plan 02): rules + per-category budget templates.
+        // Schedules live on the Accounts tab rail (upcoming/due/missed).
+        RulesSection(store: store)
+        TemplatesSection(store: store)
         // Legacy JWT sign-out only: hidden when there is no session (the
         // normal keep-cooking state — the budget never needs a login). Kept
         // for installs still signed in via the old username/password gate.

@@ -160,6 +160,7 @@ public struct TransactionEntrySheet: View {
   @State private var categoryID: UUID?
   @State private var useSplits = false
   @State private var splitRows: [SplitDraft] = []
+  @State private var splitFullScreen = false
   @State private var accountID: UUID?
   @State private var toAccountID: UUID?
   @State private var date = Date()
@@ -469,58 +470,50 @@ public struct TransactionEntrySheet: View {
     )
   }
 
-  /// Split editor (plan 12 §2): per-row budget-item picker with remaining
-  /// guidance + amount, running sum vs the total with the guard inline.
+  /// Split editor (plan 12 §2, plan 02 polish): per-row budget-item picker
+  /// with remaining guidance + amount, even/proportional distribution, a
+  /// full-screen surface (never a clipped frame), and the running sum vs
+  /// the total with the guard inline.
   private var splitEditor: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      ForEach($splitRows) { $row in
-        VStack(alignment: .leading, spacing: 4) {
-          Picker("Item", selection: $row.categoryID) {
-            Text("Choose item").tag(nil as UUID?)
-            ForEach(expenseCategories, id: \.category.id) { entry in
-              singleItemLabel(entry)
-                .tag(entry.category.id as UUID?)
+    SplitEditorContent(
+      rows: $splitRows, total: amountCents,
+      categories: expenseCategories,
+      onExpand: { splitFullScreen = true })
+      #if os(iOS)
+      .fullScreenCover(isPresented: $splitFullScreen) {
+        NavigationStack {
+          ScrollView {
+            SplitEditorContent(
+              rows: $splitRows, total: amountCents,
+              categories: expenseCategories)
+              .padding()
+          }
+          .navigationTitle("Split transaction")
+          .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+              Button("Done") { splitFullScreen = false }
             }
           }
-          HStack {
-            TextField("Amount", text: $row.amountText)
-              .decimalKeyboard()
-            Button {
-              splitRows.removeAll(where: { $0.id == row.id })
-            } label: {
-              Image(systemName: "minus.circle")
-                .foregroundStyle(.red)
+        }
+      }
+      #else
+      .sheet(isPresented: $splitFullScreen) {
+        NavigationStack {
+          ScrollView {
+            SplitEditorContent(
+              rows: $splitRows, total: amountCents,
+              categories: expenseCategories)
+              .padding()
+          }
+          .navigationTitle("Split transaction")
+          .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+              Button("Done") { splitFullScreen = false }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Remove split row")
           }
         }
-        .padding(.vertical, 4)
-        Divider()
       }
-      Button {
-        if splitRows.count < 20 {
-          splitRows.append(SplitDraft())
-        }
-      } label: {
-        Label("Add split row", systemImage: "plus.circle")
-          .font(.footnote)
-          .foregroundStyle(.green)
-      }
-      .buttonStyle(.plain)
-      .disabled(splitRows.count >= 20)
-      if let total = amountCents {
-        let running = splitRowsTotal(splitRows)
-        Text(
-          running == total
-            ? "Splits total \(Money.string(cents: running)) ✓"
-            : "Splits total \(Money.string(cents: running)) — needs \(Money.string(cents: total))."
-        )
-        .font(.footnote)
-        .monospacedDigit()
-        .foregroundStyle(running == total ? .green : .orange)
-      }
-    }
+      #endif
   }
 
   // MARK: Seed + save
