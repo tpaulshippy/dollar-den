@@ -433,7 +433,11 @@ public struct TodayView: View {
     let coming = upcoming
     return VStack(spacing: 16) {
       if isNewHousehold {
+        // Compact empty state centers on screen (P2-12): spacers push the
+        // welcome card to the middle instead of hugging the top.
+        Spacer(minLength: 60)
         welcomeCard
+        Spacer(minLength: 60)
       } else {
         greetingHeader
         safeSpendHero(hero)
@@ -861,9 +865,10 @@ public struct TodayView: View {
 
   private var welcomeCard: some View {
     VStack(spacing: 10) {
-      Image(systemName: "sunrise")
+      Image(systemName: "calendar.circle")
         .font(.largeTitle)
         .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
       Text("\(dayGreeting())! Let's set up your Den.")
         .font(.headline)
       Text("Start with planned income in the Budget tab, log spending in Track, and come back here for a daily glance.")
@@ -871,10 +876,10 @@ public struct TodayView: View {
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.center)
       Button("Open Budget") { router.tab = .budget }
-        .font(.footnote.bold())
-        .foregroundStyle(.green)
-        .buttonStyle(.plain)
+        .buttonStyle(.borderedProminent)
+        .frame(minHeight: 44)
         .padding(.top, 4)
+        .accessibilityHint("Open the Budget tab")
     }
     .frame(maxWidth: .infinity)
     .padding(.vertical, 24)

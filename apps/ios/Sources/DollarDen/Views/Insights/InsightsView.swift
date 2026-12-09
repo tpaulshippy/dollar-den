@@ -33,6 +33,9 @@ public struct InsightsView: View {
   @ObservedObject var store: BudgetStore
   var coordinator: MonthStore?
   @ObservedObject var router: DenRouter
+  /// Pushed-destination mode (More tab): the host NavigationStack owns the
+  /// chrome, so this skips its own. Defaults to standalone tab use.
+  var embedded = false
 
   @State private var trend: [TrendPoint]
   @State private var sparks: [AccountSpark]
@@ -52,11 +55,13 @@ public struct InsightsView: View {
   public init(
     store: BudgetStore, coordinator: MonthStore? = nil, router: DenRouter,
     preloadedTrend: [TrendPoint]? = nil, preloadedSparks: [AccountSpark]? = nil,
-    preloadedDashboard: ReflectDashboard? = nil, library: ReportLibrary? = nil
+    preloadedDashboard: ReflectDashboard? = nil, library: ReportLibrary? = nil,
+    embedded: Bool = false
   ) {
     self.store = store
     self.coordinator = coordinator
     self.router = router
+    self.embedded = embedded
     self._trend = State(initialValue: preloadedTrend ?? [])
     self._sparks = State(initialValue: preloadedSparks ?? [])
     self._dashboard = State(initialValue: preloadedDashboard)
@@ -102,8 +107,20 @@ public struct InsightsView: View {
   }
 
   public var body: some View {
-    NavigationStack {
-      ScrollView {
+    if embedded {
+      // Pushed from More: the host stack owns navigation chrome (a nested
+      // NavigationStack would break the back button + title).
+      insightsChrome
+    } else {
+      NavigationStack {
+        insightsChrome
+      }
+    }
+  }
+
+  /// Insights scroll + title + load without the NavigationStack.
+  private var insightsChrome: some View {
+    ScrollView {
         contentStack
       }
       // Bottom content margin (settings-insights-polish): the lowest card
@@ -114,7 +131,6 @@ public struct InsightsView: View {
       .task(id: trendReloadKey) {
         await load()
       }
-    }
   }
 
   /// Insights column without navigation/scroll chrome, for the screenshot

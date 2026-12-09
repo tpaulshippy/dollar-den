@@ -368,9 +368,11 @@ public struct DollarDenApp: App {
               Task { @MainActor in await selectMonth(key) }
             },
             // Screenshot harness (plan 04 §2): the seed launch opens
-            // straight on Debts; `dd-scroll=` pre-scrolls to one card.
+            // straight on More (Debts is one tap in); add
+            // `dd-more-push=debts|insights` to open the detail directly
+            // (combine with `dd-scroll=` to pre-scroll a card).
             initialTab: ProcessInfo.processInfo.arguments.contains(
-              "dd-screenshot-seed") ? .debts : .today
+              "dd-screenshot-seed") ? .more : .today
           )
         }
       }
