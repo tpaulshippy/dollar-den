@@ -32,23 +32,26 @@ final class TrustErrorMappingTests: XCTestCase {
     XCTAssertEqual(message, "Sync already in progress — try again in a moment.")
   }
 
+  // `message(for:)` delegates to `SyncEngine.mappedSyncMessage` (single
+  // source since the rebase onto main), so these assert the engine's copy.
+
   func testMissingIdentityMapsToDevicesGuidance() {
     let message = FriendlyError.message(for: SyncClient.SyncError.missingIdentity)
     XCTAssertTrue(message.contains("Devices"))
-    XCTAssertTrue(message.contains("safe"))
+    XCTAssertFalse(message.contains("missingIdentity"))
   }
 
   func testOfflineMapsToConnectionCopy() {
     let message = FriendlyError.message(for: URLError(.notConnectedToInternet))
     XCTAssertTrue(message.contains("connection"))
-    XCTAssertTrue(message.contains("safe on this device"))
     XCTAssertFalse(message.contains("NSURLError"))
   }
 
   func testGenericErrorNeverLeaksDetail() {
     struct Weird: Error {}
     let message = FriendlyError.message(for: Weird())
-    XCTAssertTrue(message.contains("safe on this device"))
+    XCTAssertTrue(message.contains("Check your connection"))
+    XCTAssertFalse(message.contains("Weird"))
   }
 
   // MARK: - Sanitize (legacy stored strings)

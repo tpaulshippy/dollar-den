@@ -48,6 +48,7 @@
 		C88B2D6E9D1B82D07E884022 /* MonthStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F13B555A7343F59B1044440 /* MonthStore.swift */; };
 		CF6A553078730EC12E96643B /* TransactionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF0E60D8D5D9ED0A63274391 /* TransactionsView.swift */; };
 		D3947A316B9D9983352936B4 /* TransactionDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 962C0379F3C882C0361E4A4F /* TransactionDetailView.swift */; };
+		D958DCDCDB1E840A62FA5104 /* TrustStates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06EB9F44C731927182278993 /* TrustStates.swift */; };
 		D9C91BE4EE6E93E5D635D0AE /* HouseholdIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E8D92D8591DB977C66A60BA /* HouseholdIdentity.swift */; };
 		E140ABE84B3281B85B6588D6 /* ReportsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 541DBAC2596D7FAD2FD00E42 /* ReportsView.swift */; };
 		E87231C6F0FD4EBD96DC7E7B /* MoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 308515E4E9E974FA3708F267 /* MoreView.swift */; };
@@ -65,6 +66,7 @@
 		0138C99A000C904E8D87852A /* DenRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DenRouter.swift; sourceTree = "<group>"; };
 		04567069782A14C36E42E583 /* HouseholdPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HouseholdPaths.swift; sourceTree = "<group>"; };
 		05A540C7A422AC26E1AD3C25 /* MonthSwitcherView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonthSwitcherView.swift; sourceTree = "<group>"; };
+		06EB9F44C731927182278993 /* TrustStates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrustStates.swift; sourceTree = "<group>"; };
 		0F69A6F71B05554938DB3D98 /* AddAccountFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAccountFlow.swift; sourceTree = "<group>"; };
 		15A0210BE547681A9C6193E5 /* BudgetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BudgetStore.swift; sourceTree = "<group>"; };
 		17C00FF2085708B133A18B11 /* DenWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DenWidgets.swift; sourceTree = "<group>"; };
@@ -142,6 +144,14 @@
 				B92148A30F468FBBDB19BD3C /* DollarDenApp.swift */,
 			);
 			path = DollarDenApp;
+			sourceTree = "<group>";
+		};
+		3C91052A6CC550919B504BD0 /* Trust */ = {
+			isa = PBXGroup;
+			children = (
+				06EB9F44C731927182278993 /* TrustStates.swift */,
+			);
+			path = Trust;
 			sourceTree = "<group>";
 		};
 		61D5A4197ABF79B80333A611 = {
@@ -278,6 +288,7 @@
 				8B5BC898F0BE14DAAB9ABF52 /* Insights */,
 				961DA433B8B3901E5E4721C6 /* Today */,
 				D2A9E3BE5112E9B6CC7EBA98 /* Transactions */,
+				3C91052A6CC550919B504BD0 /* Trust */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -465,6 +476,7 @@
 				D3947A316B9D9983352936B4 /* TransactionDetailView.swift in Sources */,
 				FC4B923075E77F2FE5100180 /* TransactionQuery.swift in Sources */,
 				CF6A553078730EC12E96643B /* TransactionsView.swift in Sources */,
+				D958DCDCDB1E840A62FA5104 /* TrustStates.swift in Sources */,
 				3D6C1B127DBBA735CD56FC4A /* WaterfallSheets.swift in Sources */,
 				395DB2A650B0F815291690CC /* YearInReviewCard.swift in Sources */,
 			);

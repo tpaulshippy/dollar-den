@@ -55,12 +55,16 @@ public struct EmptyState: View {
           if let actionTitle, let onAction {
             Button(action: onAction) {
               Label(actionTitle, systemImage: "plus.circle")
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .accessibilityHint("\(actionTitle). \(message)")
           }
           if let secondaryActionTitle, let onSecondaryAction {
             Button(action: onSecondaryAction) {
               Label(secondaryActionTitle, systemImage: "folder.badge.plus")
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .accessibilityHint("\(secondaryActionTitle). \(message)")
           }
@@ -78,8 +82,10 @@ public struct EmptyState: View {
       RoundedRectangle(cornerRadius: 12)
         .fill(Color.secondary.opacity(0.12))
     )
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(title). \(message)")
+    // Contain, never combine: action buttons must stay separately
+    // activatable for VoiceOver (main's inline empty states used 44pt
+    // separate button targets; the kit preserves that standard).
+    .accessibilityElement(children: .contain)
   }
 }
 
@@ -121,6 +127,7 @@ public struct ErrorState: View {
             .font(.footnote.bold())
             .buttonStyle(.plain)
             .foregroundStyle(.blue)
+            .frame(minHeight: 44)
             .accessibilityHint("\(retryTitle). \(message)")
         }
       }
@@ -130,6 +137,8 @@ public struct ErrorState: View {
           Image(systemName: "xmark")
             .font(.footnote)
             .foregroundStyle(.secondary)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Dismiss error")
@@ -140,8 +149,8 @@ public struct ErrorState: View {
       RoundedRectangle(cornerRadius: 12)
         .fill(Color.orange.opacity(0.12))
     )
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("Something didn't load. \(message)")
+    // Contain, never combine: Retry/Dismiss stay separately activatable.
+    .accessibilityElement(children: .contain)
   }
 }
 
@@ -177,65 +186,27 @@ public enum FriendlyError {
     "Device joined",
     "Sign-out didn't work",
     "Couldn't load ",
+    // `SyncEngine.mappedSyncMessage` output (single source for typed sync
+    // failures — see `message(for:)`), so `sanitize` passes it through
+    // verbatim instead of collapsing its specifics into a generic.
+    "Device clock looks wrong",
+    "This device isn't set up for sync yet",
+    "Sync failed (HTTP",
+    "Sync failed. Check your connection",
+    "The server sent",
+    "Wipe partly completed",
   ]
 
   /// Typed error → calm, actionable sentence. No technical detail.
+  ///
+  /// Delegates to `SyncEngine.mappedSyncMessage` — the engine's fixed-copy
+  /// mapper (main PR17) that also drives the sync status row — so button
+  /// feedback, status row, and every presentation surface share ONE source
+  /// of sync copy and can never diverge. (Lane D originally mapped here;
+  /// rebased onto main, the engine readback in Settings won and this funnel
+  /// delegates to it.)
   public static func message(for error: Error) -> String {
-    if let syncError = error as? SyncClient.SyncError {
-      switch syncError {
-      case .http(403):
-        return
-          "Sync not enrolled for this household — open Devices and join with a fresh server code from the host."
-      case .replayStranded, .clockDrift:
-        return
-          "Sync paused: this device's clock is behind the server. Wait a few minutes and tap Sync now again — if it keeps failing, re-enroll the device."
-      case .missingIdentity, .missingToken:
-        return
-          "Sync isn't set up on this device yet — open Devices to link it. Your budget is safe here either way."
-      case .http(let code) where code == 401:
-        return
-          "Sync paused: the server asked this device to sign in again. Re-enroll it from Devices, then try again."
-      case .partialWipe:
-        return
-          "The wipe didn't finish everywhere — try again and the rest will follow."
-      default:
-        break
-      }
-    }
-    if let authError = error as? DeviceAuth.AuthError {
-      switch authError {
-      case .http(403):
-        return
-          "Sync not enrolled for this household — open Devices and join with a fresh server code from the host."
-      case .missingIdentity:
-        return
-          "Sync isn't set up on this device yet — open Devices to link it. Your budget is safe here either way."
-      default:
-        break
-      }
-    }
-    if let engineError = error as? SyncEngine.SyncEngineError,
-      engineError == .alreadySyncing
-    {
-      return "Sync already in progress — try again in a moment."
-    }
-    // Offline lens: URL-level failures are virtually always connectivity.
-    let description = String(describing: error)
-    let nsError = error as NSError
-    if nsError.domain == NSURLErrorDomain
-      || description.contains("NSURLError")
-      || description.contains("offline")
-      || description.contains("not connected")
-      || description.contains("timed out")
-    {
-      return "Could not reach the server — check your connection and try again. Your budget is safe on this device."
-    }
-    if description.contains("missingIdentity") {
-      return
-        "Sync isn't set up on this device yet — open Devices to link it. Your budget is safe here either way."
-    }
-    return
-      "Sync failed — check your connection and try again. Your budget is safe on this device."
+    SyncEngine.mappedSyncMessage(for: error)
   }
 
   /// Stored/legacy string → user-safe sentence. Passes through copy that is

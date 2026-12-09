@@ -213,7 +213,7 @@ public struct SettingsView: View {
         // `fileID` is the local household (stable per-household identifier,
         // NOT the rotating monthKey — enrollment wraps the household's file
         // key, and monthKey changes every month which would orphan it).
-        Section {
+        Section("Devices") {
           // Sheet, not a NavigationLink push (see `showingEnrollment`):
           // a Button row carries no chevron, so it never misimplies a push
           // the way the old link did next to the "Sync now" action row.
@@ -235,10 +235,9 @@ public struct SettingsView: View {
           }
           .tint(.primary)
           .accessibilityHint("Show the device enrollment screen")
-        } header: {
-          Text("Devices")
-        } footer: {
           Text("No password needed — the code is the login. Only share it with a device you own.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
         }
         // On-device CSV safety valve: the ledger + envelope plan as plain
         // files via the share sheet. Nothing uploads — staging writes temp
@@ -269,10 +268,6 @@ public struct SettingsView: View {
               .font(.footnote)
               .foregroundStyle(.red)
           }
-        } header: {
-          Text("Devices")
-        } footer: {
-          Text("No password needed — the code is the login. Only share it with a device you own.")
         }
         Section("About") {
           LabeledContent("Budget month", value: monthTitle(store.month.monthKey))
