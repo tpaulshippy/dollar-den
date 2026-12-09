@@ -6,6 +6,7 @@ import XCTest
 /// Lane F app lock: default-off opt-in, passcode fallback, lock-now,
 /// no-biometrics grace, Keychain semantics unchanged. A fake authenticator
 /// stands in for `LAContext` — these tests never prompt for biometrics.
+@MainActor
 final class AppLockTests: XCTestCase {
   private final class FakeAuthenticator: AppLock.Authenticator {
     var biometryKind: AppLock.BiometryKind
@@ -13,6 +14,10 @@ final class AppLockTests: XCTestCase {
     var result: Bool
     var attempts = 0
     var lastReason: String?
+    /// When set, `authenticate` suspends until `releaseHold()` — lets a
+    /// test interleave a re-lock while an unlock is in flight.
+    var holdResult: Bool?
+    private var holdContinuation: CheckedContinuation<Bool, Never>?
 
     init(
       biometryKind: AppLock.BiometryKind = .faceID, canAuth: Bool = true,
@@ -28,7 +33,19 @@ final class AppLockTests: XCTestCase {
     func authenticate(reason: String) async -> Bool {
       attempts += 1
       lastReason = reason
+      if holdResult != nil {
+        return await withCheckedContinuation { continuation in
+          holdContinuation = continuation
+        }
+      }
       return result
+    }
+
+    func releaseHold() {
+      guard let holdResult, let holdContinuation else { return }
+      self.holdResult = nil
+      self.holdContinuation = nil
+      holdContinuation.resume(returning: holdResult)
     }
   }
 
@@ -120,10 +137,6 @@ final class AppLockTests: XCTestCase {
     XCTAssertTrue(ok)
     XCTAssertFalse(store.isLocked)
     XCTAssertFalse(store.lastUnlockFailed)
-    XCTAssertEqual(auth.attempts, 1)
-    XCTAssertEqual(auth.lastReason, "Unlock DollarDen")
-    XCTAssertEqual(auth.attempts, 1)
-    XCTAssertEqual(auth.lastReason, "Unlock DollarDen")
     XCTAssertEqual(auth.attempts, 1)
     XCTAssertEqual(auth.lastReason, "Unlock DollarDen")
   }
@@ -219,21 +232,115 @@ final class AppLockTests: XCTestCase {
     XCTAssertEqual(
       AppLock.Store(authenticator: FakeAuthenticator(biometryKind: .none)).toggleTitle,
       "Require device passcode")
+    XCTAssertEqual(
+      AppLock.Store(authenticator: FakeAuthenticator(biometryKind: .opticID)).toggleTitle,
+      "Require Optic ID")
+    XCTAssertEqual(
+      AppLock.Store(authenticator: FakeAuthenticator(biometryKind: .unknown)).toggleTitle,
+      "Require device passcode")
   }
 
   // MARK: - Keychain semantics unchanged
 
   func testToggleTouchesOnlyItsOwnKeys() {
+    // Seed sentinels: pre-existing keys/values must survive untouched, and
+    // the only key the lock may add/change is its own. (Keychain is a
+    // separate store entirely; the no-Security-import boundary in
+    // AppLock.swift is what keeps the lock UI-only — grep-enforced, not
+    // provable from here.)
+    suite.set("keep-me", forKey: "sentinel.string")
+    suite.set(42, forKey: "sentinel.int")
+    suite.set(["a": 1], forKey: "sentinel.dict")
+    // Snapshot AFTER seeding (the host process contributes volatile keys
+    // to named suites on macOS — diffing is the only sound formulation).
     let before = Set(suite.dictionaryRepresentation().keys)
     let store = AppLock.Store(authenticator: FakeAuthenticator())
     XCTAssertTrue(store.enable())
     store.lockNow()
     store.disable()
-    let after = Set(suite.dictionaryRepresentation().keys)
-    let changed = after.subtracting(before)
+    XCTAssertEqual(suite.string(forKey: "sentinel.string"), "keep-me")
+    XCTAssertEqual(suite.integer(forKey: "sentinel.int"), 42)
     XCTAssertEqual(
-      changed, [AppLock.enabledKey],
-      "the lock persists exactly one key; E2E/Keychain entries are never "
-        + "touched (the module imports no Security — compiler-enforced)")
+      (suite.dictionary(forKey: "sentinel.dict") as? [String: Int]), ["a": 1],
+      "pre-existing keys survive enable/lock/disable untouched")
+    let added = Set(suite.dictionaryRepresentation().keys).subtracting(before)
+    XCTAssertTrue(
+      added.isSubset(of: [AppLock.enabledKey]),
+      "the lock persists exactly one key of its own (added: \(added))")
+    XCTAssertTrue(
+      before.isSubset(of: Set(suite.dictionaryRepresentation().keys)),
+      "nothing pre-existing was removed")
+    XCTAssertFalse(AppLock.isEnabled, "final state after disable is off")
+  }
+
+  // MARK: - Foreground refresh must not re-lock (review P1-1)
+
+  func testRefreshAfterUnlockDoesNotRelock() async {
+    let auth = FakeAuthenticator(result: true)
+    let store = AppLock.Store(authenticator: auth)
+    XCTAssertTrue(store.enable())
+    store.lockNow()
+    let ok = await store.unlock(reason: "Unlock DollarDen")
+    XCTAssertTrue(ok)
+    XCTAssertFalse(store.isLocked)
+    // Foreground return (Control Center dismissed, LA prompt cycle done)
+    // calls refresh(), NOT reconcile(): the unlocked app stays open.
+    store.refresh()
+    XCTAssertFalse(store.isLocked, "refresh must never re-lock after unlock")
+  }
+
+  func testRefreshPreservesLockWhenEnabled() {
+    let store = AppLock.Store(authenticator: FakeAuthenticator())
+    XCTAssertTrue(store.enable())
+    store.lockNow()
+    store.refresh()
+    XCTAssertTrue(store.isLocked, "refresh syncs state; it does not unlock")
+    XCTAssertTrue(store.isEnabled)
+  }
+
+  // MARK: - Passcode removed after enabling fails open (review P1-2)
+
+  func testPasscodeRemovedAfterEnableFailsOpenOnReconcile() {
+    let auth = FakeAuthenticator(canAuth: true)
+    let store = AppLock.Store(authenticator: auth)
+    XCTAssertTrue(store.enable())
+    auth.canAuth = false  // passcode removed in iOS Settings
+    store.reconcile()
+    XCTAssertFalse(store.isEnabled, "no credential left: lock turns itself off")
+    XCTAssertFalse(AppLock.isEnabled, "fail-open persists — never a brick")
+    XCTAssertFalse(store.isLocked)
+  }
+
+  func testPasscodeRemovedFailsOpenOnUnlock() async {
+    let auth = FakeAuthenticator(canAuth: true, result: false)
+    let store = AppLock.Store(authenticator: auth)
+    XCTAssertTrue(store.enable())
+    store.lockNow()
+    auth.canAuth = false
+    let ok = await store.unlock(reason: "Unlock DollarDen")
+    XCTAssertFalse(ok, "the attempt itself still fails")
+    XCTAssertFalse(store.isLocked, "but the gate opens instead of looping forever")
+    XCTAssertFalse(store.isEnabled)
+    XCTAssertFalse(AppLock.isEnabled)
+    XCTAssertFalse(store.lastUnlockFailed)
+  }
+
+  // MARK: - Unlock completing after a re-lock is discarded (generation guard)
+
+  func testUnlockCompletingAfterRelockDoesNotUnlock() async {
+    let auth = FakeAuthenticator(result: true)
+    auth.holdResult = true
+    let store = AppLock.Store(authenticator: auth)
+    XCTAssertTrue(store.enable())
+    store.lockNow()
+    let pending = Task { await store.unlock(reason: "Unlock DollarDen") }
+    // Wait until the prompt is actually in flight, then background-lock.
+    while auth.attempts == 0 { await Task.yield() }
+    store.lockOnBackground()
+    auth.releaseHold()
+    _ = await pending.value
+    XCTAssertTrue(
+      store.isLocked,
+      "a stale unlock result must not open a gate re-locked underneath it")
   }
 }

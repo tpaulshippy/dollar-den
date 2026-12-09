@@ -16,6 +16,9 @@ final class ReminderSettingsTests: XCTestCase {
     }
     var scheduled: [Request] = []
     var cancelled: [String] = []
+    /// `ReminderSettings.isEnabled` observed inside each `cancel()` — the
+    /// disable path must cancel BEFORE persisting `false`.
+    var enabledAtCancel: [Bool] = []
 
     func scheduleDaily(
       id: String, time: ReminderSettings.DayTime, title: String, body: String
@@ -26,6 +29,7 @@ final class ReminderSettingsTests: XCTestCase {
 
     func cancel(id: String) {
       cancelled.append(id)
+      enabledAtCancel.append(ReminderSettings.isEnabled)
       scheduled.removeAll(where: { $0.id == id })
     }
   }
@@ -51,7 +55,8 @@ final class ReminderSettingsTests: XCTestCase {
   }
 
   private func date(
-    _ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ s: Int = 0
+    _ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ s: Int = 0,
+    calendar: Calendar = Calendar(identifier: .gregorian)
   ) -> Date {
     var components = DateComponents()
     components.year = y
@@ -60,7 +65,15 @@ final class ReminderSettingsTests: XCTestCase {
     components.hour = h
     components.minute = min
     components.second = s
-    return Calendar(identifier: .gregorian).date(from: components)!
+    return calendar.date(from: components)!
+  }
+
+  /// America/Denver Gregorian calendar (DST transitions pinned below).
+  private var denver: Calendar {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "America/Denver")!
+    calendar.locale = Locale(identifier: "en_US_POSIX")
+    return calendar
   }
 
   // MARK: - Defaults
@@ -122,7 +135,8 @@ final class ReminderSettingsTests: XCTestCase {
   func testPreviewTodayAndTomorrow() {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-    let now = date(2026, 12, 8, 9, 0)
+    calendar.locale = Locale(identifier: "en_US_POSIX")
+    let now = date(2026, 12, 8, 9, 0, calendar: calendar)
     XCTAssertEqual(
       ReminderSettings.preview(
         now: now, at: ReminderSettings.DayTime(hour: 20, minute: 0),
@@ -138,21 +152,26 @@ final class ReminderSettingsTests: XCTestCase {
         now: now, at: ReminderSettings.DayTime(hour: 0, minute: 5),
         calendar: calendar),
       "Tomorrow at 12:05 AM")
+    XCTAssertEqual(
+      ReminderSettings.preview(
+        now: now, at: ReminderSettings.DayTime(hour: 12, minute: 5),
+        calendar: calendar),
+      "Today at 12:05 PM")
   }
 
   // MARK: - Enable / disable / off stays off
 
-  func testEnableSchedulesOneDailyNudge() {
+  func testEnableSchedulesOneDailyNudge() throws {
     ReminderSettings.setTime(
       ReminderSettings.DayTime(hour: 19, minute: 30), scheduler: fake)
     ReminderSettings.setEnabled(true, scheduler: fake)
     XCTAssertTrue(ReminderSettings.isEnabled)
     XCTAssertEqual(fake.scheduled.count, 1)
-    let request = try? XCTUnwrap(fake.scheduled.first)
-    XCTAssertEqual(request?.id, ReminderSettings.requestID)
-    XCTAssertEqual(request?.time, ReminderSettings.DayTime(hour: 19, minute: 30))
-    XCTAssertEqual(request?.title, ReminderSettings.title)
-    XCTAssertFalse(request?.body.isEmpty == true)
+    let request = try XCTUnwrap(fake.scheduled.first)
+    XCTAssertEqual(request.id, "den.dollar.reminder.daily-log")
+    XCTAssertEqual(request.time, ReminderSettings.DayTime(hour: 19, minute: 30))
+    XCTAssertEqual(request.title, "Log today's expenses")
+    XCTAssertFalse(request.body.isEmpty)
   }
 
   func testDisableCancelsBeforePersisting() {
@@ -160,6 +179,9 @@ final class ReminderSettingsTests: XCTestCase {
     XCTAssertEqual(fake.scheduled.count, 1)
     ReminderSettings.setEnabled(false, scheduler: fake)
     XCTAssertFalse(ReminderSettings.isEnabled)
+    XCTAssertEqual(
+      fake.enabledAtCancel.last, true,
+      "cancel runs while still enabled — persist happens after")
     XCTAssertTrue(fake.scheduled.isEmpty, "disable must cancel the request")
     XCTAssertTrue(fake.cancelled.contains(ReminderSettings.requestID))
   }
@@ -228,5 +250,71 @@ final class ReminderSettingsTests: XCTestCase {
       ReminderSettings.time,
       ReminderSettings.DayTime(hour: 20, minute: 0))
     XCTAssertTrue(fake.scheduled.isEmpty)
+  }
+
+  // MARK: - Picked-time edges
+
+  func testDayTimeClampsToClockRange() {
+    XCTAssertEqual(
+      ReminderSettings.DayTime(hour: 25, minute: -5),
+      ReminderSettings.DayTime(hour: 23, minute: 0))
+    XCTAssertEqual(
+      ReminderSettings.DayTime(hour: -1, minute: 99),
+      ReminderSettings.DayTime(hour: 0, minute: 59))
+  }
+
+  func testHourOnlyCorruptionFallsBackToDefault() {
+    suite.set(8, forKey: ReminderSettings.hourKey)
+    XCTAssertEqual(
+      ReminderSettings.time,
+      ReminderSettings.DayTime(hour: 20, minute: 0),
+      "hour without minute is corrupt — whole pick falls back, not 8:00")
+  }
+
+  // MARK: - Calendar edges (DST / year boundary), tz-pinned
+
+  func testNextFireMidnightEqualityRollsToTomorrow() {
+    let now = date(2026, 3, 7, 0, 0, calendar: denver)
+    let fire = ReminderSettings.nextFire(
+      after: now, at: ReminderSettings.DayTime(hour: 0, minute: 0),
+      calendar: denver)
+    XCTAssertEqual(fire, date(2026, 3, 8, 0, 0, calendar: denver))
+  }
+
+  func testNextFireAcrossYearBoundary() {
+    let now = date(2026, 12, 31, 21, 0, calendar: denver)
+    let fire = ReminderSettings.nextFire(
+      after: now, at: ReminderSettings.DayTime(hour: 8, minute: 0),
+      calendar: denver)
+    XCTAssertEqual(fire, date(2027, 1, 1, 8, 0, calendar: denver))
+  }
+
+  func testNextFireSpringForwardNonexistentTime() {
+    // 2026-03-08 02:30 does not exist in America/Denver (02:00→03:00).
+    // Foundation resolves date(from:) forward past the gap; the contract
+    // pinned here is strictly-after-now at the shifted wall time.
+    let now = date(2026, 3, 8, 1, 0, calendar: denver)
+    let fire = ReminderSettings.nextFire(
+      after: now, at: ReminderSettings.DayTime(hour: 2, minute: 30),
+      calendar: denver)
+    XCTAssertGreaterThan(fire, now)
+    let parts = denver.dateComponents([.hour, .minute], from: fire)
+    XCTAssertEqual(parts.hour, 3, "nonexistent 2:30 resolves to 3:30 MDT")
+    XCTAssertEqual(parts.minute, 30)
+  }
+
+  func testNextFireFallBackAmbiguousTime() {
+    // 2026-11-01 01:30 occurs twice in America/Denver; the fire instant
+    // must be the (first) 01:30 that day and strictly after now.
+    let now = date(2026, 11, 1, 0, 30, calendar: denver)
+    let fire = ReminderSettings.nextFire(
+      after: now, at: ReminderSettings.DayTime(hour: 1, minute: 30),
+      calendar: denver)
+    XCTAssertGreaterThan(fire, now)
+    let parts = denver.dateComponents([.hour, .minute], from: fire)
+    XCTAssertEqual(parts.hour, 1)
+    XCTAssertEqual(parts.minute, 30)
+    XCTAssertTrue(
+      denver.isDate(fire, inSameDayAs: now), "same local day, not the next")
   }
 }

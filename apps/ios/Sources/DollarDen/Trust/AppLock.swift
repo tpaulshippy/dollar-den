@@ -18,7 +18,11 @@ import Foundation
 ///   `.deviceOwnerAuthentication`, not `.deviceOwnerAuthenticationWithBiometrics`).
 ///   Only a device with NO passcode at all reports `canAuthenticate == false`,
 ///   and enabling there simply never locks (fail-open setup, never a
-///   brick-the-app dead end).
+///   brick-the-app dead end). The same fail-open applies if the passcode is
+///   REMOVED after enabling: `refresh()`/`unlock()` see
+///   `canAuthenticate == false`, persist the lock off, and unlock — with no
+///   credential left to protect there is nothing to gate, and stranding the
+///   user behind an unsatisfiable prompt would be a permanent brick.
 /// - Keychain semantics unchanged: this lock gates the UI only. It never
 ///   reads, writes, rotates, or re-wraps `E2EKeyManager` / `HouseholdIdentity`
 ///   secrets. (Pinned by `AppLockTests.testToggleTouchesOnlyItsOwnKeys`.)
@@ -64,19 +68,28 @@ public enum AppLock {
     /// Live authenticator: `.deviceOwnerAuthentication` (biometrics with
     /// device-passcode fallback). One `LAContext` per attempt — contexts
     /// are single-use after a failure/lockout.
-    public struct LiveAuthenticator: Authenticator {
+    public final class LiveAuthenticator: Authenticator {
       public init() {}
 
+      // Probed once: `biometryType` can transiently read `.none` during
+      // biometry lockout, and the UI reads this on every body pass — a
+      // Face ID device must not relabel itself passcode-only mid-lockout.
+      private var cachedKind: BiometryKind?
+
       public var biometryKind: BiometryKind {
+        if let cachedKind { return cachedKind }
         let context = LAContext()
         _ = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+        let kind: BiometryKind
         switch context.biometryType {
-        case .touchID: return .touchID
-        case .faceID: return .faceID
-        case .opticID: return .opticID
-        case .none: return .none
-        @unknown default: return .unknown
+        case .touchID: kind = .touchID
+        case .faceID: kind = .faceID
+        case .opticID: kind = .opticID
+        case .none: kind = .none
+        @unknown default: kind = .unknown
         }
+        cachedKind = kind
+        return kind
       }
 
       public func canAuthenticate() -> Bool {
@@ -118,12 +131,19 @@ public enum AppLock {
   /// `isLocked` starts `false` and only becomes `true` via `lockNow()` /
   /// `lockOnBackground()` while enabled — enabling never locks immediately
   /// (the user just proved presence by toggling).
+  @MainActor
   public final class Store: ObservableObject {
     @Published public private(set) var isEnabled: Bool = AppLock.isEnabled
     @Published public private(set) var isLocked: Bool = false
     @Published public private(set) var lastUnlockFailed: Bool = false
 
     private let authenticator: Authenticator
+
+    /// Bumped on every lock/disable transition. An `unlock()` in flight
+    /// captures the generation at start and only applies its result if the
+    /// generation is unchanged — an auth completing AFTER the user
+    /// backgrounded (which locked again) must not silently unlock.
+    private var lockGeneration = 0
 
     public init(authenticator: Authenticator) {
       self.authenticator = authenticator
@@ -141,9 +161,27 @@ public enum AppLock {
       }
     }
 
+    /// Sync in-memory state with persisted defaults WITHOUT locking.
+    /// Foreground returns use this (never `reconcile()`): a transient
+    /// `.inactive → .active` interruption (Control Center, notification
+    /// banner, the unlock prompt itself) must not re-lock an app the user
+    /// just unlocked. Also fails open — persisted lock switched off,
+    /// gate opened — when the device can no longer authenticate at all
+    /// (passcode removed after enabling; see the type docs).
     public func refresh() {
       isEnabled = AppLock.isEnabled
-      if !isEnabled { isLocked = false }
+      if !isEnabled {
+        isLocked = false
+        lockGeneration += 1
+        return
+      }
+      if !authenticator.canAuthenticate() {
+        AppLock.setEnabled(false)
+        isEnabled = false
+        isLocked = false
+        lastUnlockFailed = false
+        lockGeneration += 1
+      }
     }
 
     /// Opt in. Persists `true`; does NOT lock (the user is present).
@@ -155,6 +193,7 @@ public enum AppLock {
       AppLock.setEnabled(true)
       isEnabled = true
       isLocked = false
+      lastUnlockFailed = false
       return true
     }
 
@@ -165,6 +204,7 @@ public enum AppLock {
       isEnabled = false
       isLocked = false
       lastUnlockFailed = false
+      lockGeneration += 1
     }
 
     /// Immediate "Lock now" for the Settings button. Only locks when
@@ -173,6 +213,7 @@ public enum AppLock {
       guard isEnabled else { return }
       isLocked = true
       lastUnlockFailed = false
+      lockGeneration += 1
     }
 
     /// Background transition: lock only when the user opted in.
@@ -185,24 +226,44 @@ public enum AppLock {
     @discardableResult
     public func unlock(reason: String) async -> Bool {
       guard isEnabled else { return true }
+      let generation = lockGeneration
       let ok = await authenticator.authenticate(reason: reason)
+      // A lock/disable landed while the prompt was up (e.g. the user
+      // backgrounded mid-auth): the stale result must not open the gate.
+      guard generation == lockGeneration else { return ok }
       if ok {
         isLocked = false
         lastUnlockFailed = false
+      } else if !authenticator.canAuthenticate() {
+        // Passcode removed after enabling: no credential exists to
+        // satisfy, so fail open instead of looping "try again" forever.
+        AppLock.setEnabled(false)
+        isEnabled = false
+        isLocked = false
+        lastUnlockFailed = false
+        lockGeneration += 1
       } else {
         lastUnlockFailed = true
       }
       return ok
     }
 
-    /// Sync in-memory state with persisted defaults (launch / foreground).
-    /// A disabled lock never reports locked, whatever the flag held. An
-    /// enabled lock always reports locked here: a fresh process has no
-    /// proof of presence yet, so the gate starts shut (cold-start lock)
-    /// and only a successful `unlock` opens it.
+    /// BOOT-ONLY reconcile: sync with persisted defaults, then shut the
+    /// gate if enabled. A disabled lock never reports locked, whatever
+    /// the flag held. An enabled lock always reports locked here: a fresh
+    /// process has no proof of presence yet, so the gate starts shut
+    /// (cold-start lock) and only a successful `unlock` opens it.
+    ///
+    /// Foreground returns must call `refresh()` instead — calling this on
+    /// every `.active` re-locks after transient interruptions (and races
+    /// with `unlock()`'s own `.inactive → .active` cycle). Background
+    /// re-lock is handled by `lockOnBackground()`.
     public func reconcile() {
       refresh()
-      if isEnabled { isLocked = true }
+      if isEnabled {
+        isLocked = true
+        lockGeneration += 1
+      }
     }
   }
 }

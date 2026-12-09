@@ -66,7 +66,9 @@ public enum ReminderSettings {
   /// Picked fire time; falls back to 8:00 PM when never set or corrupt.
   public static var time: DayTime {
     get {
-      guard defaults.object(forKey: hourKey) != nil else {
+      guard defaults.object(forKey: hourKey) != nil,
+        defaults.object(forKey: minuteKey) != nil
+      else {
         return DayTime(hour: defaultHour, minute: defaultMinute)
       }
       let hour = defaults.integer(forKey: hourKey)
@@ -97,27 +99,35 @@ public enum ReminderSettings {
   }
 
   /// Short preview for Settings ("Today at 8:00 PM" / "Tomorrow at 8:00 PM").
-  /// Pure string math, locale-pinned to a stable 12-hour form so tests and
-  /// screenshots agree regardless of device locale.
+  /// Pure: day labels are computed relative to the injected `now` (never
+  /// the wall clock), and formatting follows the calendar's locale so the
+  /// preview agrees with the system time picker on device. Tests pin a
+  /// fixed-locale calendar for deterministic strings.
   public static func preview(
     now: Date = Date(), at time: DayTime? = nil,
     calendar: Calendar = .current
   ) -> String {
     let picked = time ?? self.time
     let fire = nextFire(after: now, at: picked, calendar: calendar)
+    let tomorrowStart =
+      calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now
     let dayLabel =
-      calendar.isDateInToday(fire) ? "Today" : calendar.isDateInTomorrow(fire) ? "Tomorrow" : nil
-    var clock = calendar.dateComponents([.hour, .minute], from: fire)
-    let hour24 = clock.hour ?? picked.hour
-    let minute = clock.minute ?? picked.minute
-    let suffix = hour24 < 12 ? "AM" : "PM"
-    var hour12 = hour24 % 12
-    if hour12 == 0 { hour12 = 12 }
-    let clockText = String(format: "%d:%02d %@", hour12, minute, suffix)
+      calendar.isDate(fire, inSameDayAs: now)
+      ? "Today"
+      : calendar.isDate(fire, inSameDayAs: tomorrowStart) ? "Tomorrow" : nil
+    let clockFormatter = DateFormatter()
+    clockFormatter.calendar = calendar
+    // DateFormatter does NOT inherit the calendar's timeZone — pin it, or
+    // the preview renders in the system zone whatever calendar was asked.
+    clockFormatter.timeZone = calendar.timeZone
+    clockFormatter.locale = calendar.locale
+    clockFormatter.dateFormat = "h:mm a"
+    let clockText = clockFormatter.string(from: fire)
     if let dayLabel { return "\(dayLabel) at \(clockText)" }
     let formatter = DateFormatter()
     formatter.calendar = calendar
-    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = calendar.timeZone
+    formatter.locale = calendar.locale
     formatter.dateFormat = "EEE MMM d"
     return "\(formatter.string(from: fire)) at \(clockText)"
   }
@@ -223,6 +233,10 @@ extension ReminderSettings {
       date.hour = time.hour
       date.minute = time.minute
       let trigger = UNCalendarNotificationTrigger(dateMatching: date, repeats: true)
+      // No completion handler: `add` can only fail when authorization was
+      // revoked out-of-band, which the Settings section detects on appear
+      // (authorization-status check) and surfaces as guidance. A silent
+      // no-op here is the correct degraded state until then.
       center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
     }
 
