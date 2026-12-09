@@ -71,11 +71,12 @@ const err = (reason, status = 400, extra) =>
 // writes require a device signature AND a household binding: enrollment
 // records device_households.household_hash and PUT rejects a signed
 // device whose binding != the :hash path param (403). DELETE is gone (410).
-// Invites are
-// single-use server codes minted by a bound device
+// Invites are single-use server codes minted by a bound device
 // (POST /sync/:hash/invites); the first device claims a household openly
-// and later joins/switches consume an invite. There are no other routes:
-// Actual-compat /account/* and /email/* were deleted.
+// and later joins/switches consume an invite. A bound device can also
+// list the household's enrolled devices (signed GET /sync/:hash/devices).
+// There are no other routes: Actual-compat /account/* and /email/* were
+// deleted.
 
 // Declared-length pre-check for v2 write handlers: reject an oversized
 // Content-Length with 413 BEFORE authenticateDevice reads the body. An

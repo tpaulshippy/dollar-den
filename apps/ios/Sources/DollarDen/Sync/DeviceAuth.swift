@@ -25,6 +25,14 @@ public enum DeviceAuth {
     case missingIdentity
     case http(Int)
     case keychain(OSStatus)
+    /// Revoke reached the server (200) but rotating to fresh local
+    /// credentials failed. The device IS removed; the new identity heals
+    /// on the next `ensureCredentials()` (next sync).
+    case rotationFailed
+    /// Revoke's outcome is unknown: the request failed in transport and
+    /// the follow-up probe was also inconclusive. The server may have
+    /// committed the revocation.
+    case revokeUncertain
 
     public var errorDescription: String? {
       switch self {
@@ -51,6 +59,10 @@ public enum DeviceAuth {
         }
       case .keychain(let status):
         return "Keychain error (code \(status))"
+      case .rotationFailed:
+        return "Removed on the server, but saving the new identity failed — it will heal on the next sync."
+      case .revokeUncertain:
+        return "Couldn't confirm the removal — the server may have removed this device. Tap Sync now to check."
       }
     }
   }
@@ -228,12 +240,15 @@ public enum DeviceAuth {
 
   struct EnrolledDevicePayload: Decodable {
     var deviceId: String
-    var displayName: String
-    var boundAt: Int
+    // Optional on the wire: one null row must not fail the whole list
+    // decode (schema says NOT NULL today, but decode stays forgiving).
+    var displayName: String?
+    var boundAt: Int?
   }
 
   /// One enrolled device as listed by `GET /sync/:hash/devices`:
-  /// active (non-revoked) devices bound to the household, oldest first.
+  /// active (non-revoked) devices bound to the household, ordered by
+  /// `bound_at` (device_id tie-break for same-second binds).
   /// `boundAt` is the server's unix-seconds bind time (nil when missing).
   public struct EnrolledDevice: Sendable, Equatable, Identifiable {
     public var id: String { deviceId }
@@ -311,57 +326,52 @@ public enum DeviceAuth {
   ) async throws -> ServerInvite {
     let creds = try ensureCredentials()
     let url = baseURL.appendingPathComponent("sync/\(householdHash)/invites")
-    let body = Data()
-    let ts = String(Int(Date().timeIntervalSince1970 * 1000))
-    let pathAndQuery = SyncClient.signedPath(for: url)
-    let canonical = canonicalString(
-      method: "POST", pathAndQuery: pathAndQuery, ts: ts, body: body)
-    let sig = Data(try creds.privateKey.signature(for: Data(canonical.utf8)))
-      .base64EncodedString()
-    var request = URLRequest(url: url)
-    request.httpMethod = "POST"
-    request.httpBody = body
-    request.setValue(creds.deviceId.uuidString, forHTTPHeaderField: "x-device-id")
-    request.setValue(ts, forHTTPHeaderField: "x-device-ts")
-    request.setValue(sig, forHTTPHeaderField: "x-device-sig")
-    let (data, response) = try await session.data(for: request)
-    guard let http = response as? HTTPURLResponse else {
-      throw AuthError.http(-1)
-    }
+    let (data, http) = try await signedRequest(
+      method: "POST", url: url, credentials: creds, session: session)
     guard http.statusCode == 201 else { throw AuthError.http(http.statusCode) }
     let decoded = try JSONDecoder().decode(InviteResponse.self, from: data)
     return ServerInvite(code: decoded.data.code, expiresAt: decoded.data.expiresAt)
   }
 
   /// Sign a device-authenticated request with an (usually empty) body.
-  /// Shared by the list + revoke calls below; `mintInviteCode` keeps its
-  /// own inline signer (unchanged behavior).
+  /// Shared by the mint + list + revoke calls. The server requires a
+  /// strictly-increasing timestamp, so a 401 may just mean this attempt
+  /// signed within the same millisecond as the previous request — retry
+  /// ONCE with a fresh timestamp before surfacing the 401 (a 401 means
+  /// the request was not authenticated, so nothing was committed).
   private static func signedRequest(
     method: String, url: URL, credentials: Credentials, session: URLSession = .shared
   ) async throws -> (Data, HTTPURLResponse) {
-    let body = Data()
-    let ts = String(Int(Date().timeIntervalSince1970 * 1000))
-    let pathAndQuery = SyncClient.signedPath(for: url)
-    let canonical = canonicalString(
-      method: method, pathAndQuery: pathAndQuery, ts: ts, body: body)
-    let sig = Data(try credentials.privateKey.signature(for: Data(canonical.utf8)))
-      .base64EncodedString()
-    var request = URLRequest(url: url)
-    request.httpMethod = method
-    request.httpBody = body
-    request.setValue(credentials.deviceId.uuidString, forHTTPHeaderField: "x-device-id")
-    request.setValue(ts, forHTTPHeaderField: "x-device-ts")
-    request.setValue(sig, forHTTPHeaderField: "x-device-sig")
-    let (data, response) = try await session.data(for: request)
-    guard let http = response as? HTTPURLResponse else {
-      throw AuthError.http(-1)
+    var attempt = 0
+    while true {
+      attempt += 1
+      let body = Data()
+      let ts = String(Int(Date().timeIntervalSince1970 * 1000))
+      let pathAndQuery = SyncClient.signedPath(for: url)
+      let canonical = canonicalString(
+        method: method, pathAndQuery: pathAndQuery, ts: ts, body: body)
+      let sig = Data(try credentials.privateKey.signature(for: Data(canonical.utf8)))
+        .base64EncodedString()
+      var request = URLRequest(url: url)
+      request.httpMethod = method
+      request.httpBody = body
+      request.setValue(credentials.deviceId.uuidString, forHTTPHeaderField: "x-device-id")
+      request.setValue(ts, forHTTPHeaderField: "x-device-ts")
+      request.setValue(sig, forHTTPHeaderField: "x-device-sig")
+      let (data, response) = try await session.data(for: request)
+      guard let http = response as? HTTPURLResponse else {
+        throw AuthError.http(-1)
+      }
+      if http.statusCode != 401 || attempt >= 2 {
+        return (data, http)
+      }
     }
-    return (data, http)
   }
 
   /// GET `{baseURL}/sync/:hash/devices` (device-signed): the active
-  /// (non-revoked) devices bound to `householdHash`, oldest first. The
-  /// caller must already be enrolled and bound (else 401/403).
+  /// (non-revoked) devices bound to `householdHash`, ordered by `bound_at`
+  /// (device_id tie-break). The caller must already be enrolled and
+  /// bound (else 401/403).
   public static func listDevices(
     baseURL: URL, householdHash: String, session: URLSession = .shared
   ) async throws -> [EnrolledDevice] {
@@ -373,8 +383,9 @@ public enum DeviceAuth {
     let decoded = try JSONDecoder().decode(DevicesResponse.self, from: data)
     return decoded.data.devices.map {
       EnrolledDevice(
-        deviceId: $0.deviceId, displayName: $0.displayName,
-        boundAt: $0.boundAt > 0 ? Date(timeIntervalSince1970: Double($0.boundAt)) : nil)
+        deviceId: $0.deviceId, displayName: $0.displayName ?? "",
+        boundAt: ($0.boundAt ?? 0) > 0
+          ? Date(timeIntervalSince1970: Double($0.boundAt ?? 0)) : nil)
     }
   }
 
@@ -384,15 +395,66 @@ public enum DeviceAuth {
   /// device list shows every enrolled device, but only this device's row
   /// offers removal. On success the local credentials rotate to a fresh
   /// deviceId + keypair: a revoked device re-enrolling gets 410, so
-  /// rejoining means a NEW deviceId plus a fresh server code from the host.
+  /// rejoining means a NEW deviceId plus a fresh server code from the
+  /// host — unless this was the household's only device, in which case
+  /// the next Sync re-claims the empty household openly with the fresh
+  /// deviceId.
+  ///
+  /// Outcome phases (a lost response must never strand the device
+  /// half-revoked — retrying with revoked credentials can only 401):
+  /// - a non-200 HTTP response is definite: nothing committed, rethrown;
+  /// - a transport failure is ambiguous (the server may have committed
+  ///   and the 200 died on the wire): probe with a signed device-list
+  ///   GET — 200 means still enrolled (rethrow the original error),
+  ///   401 means the revocation committed (rotate locally, succeed),
+  ///   anything else throws `.revokeUncertain`;
+  /// - after a committed revocation, a failed rotation throws
+  ///   `.rotationFailed` (the device IS removed; the identity heals on
+  ///   the next sync) — never a false "could not remove".
   public static func revokeThisDevice(
-    baseURL: URL, session: URLSession = .shared
+    baseURL: URL, householdHash: String, session: URLSession = .shared
   ) async throws {
     let creds = try ensureCredentials()
     let url = baseURL.appendingPathComponent("devices/\(creds.deviceId.uuidString)/revoke")
-    let (_, http) = try await signedRequest(
-      method: "POST", url: url, credentials: creds, session: session)
-    guard http.statusCode == 200 else { throw AuthError.http(http.statusCode) }
-    _ = try rotateCredentials()
+    var committed = false
+    do {
+      let (_, http) = try await signedRequest(
+        method: "POST", url: url, credentials: creds, session: session)
+      guard http.statusCode == 200 else { throw AuthError.http(http.statusCode) }
+      committed = true
+    } catch let authError as AuthError where authError != .http(-1) {
+      // The server answered and did not commit (or signing failed
+      // locally before anything was sent): definite, surface as-is.
+      throw authError
+    } catch {
+      // Transport failure: the revocation may have committed. Probe with
+      // a signed device-list GET under the same credentials: 200 means
+      // still enrolled (surface the original error), 401 means revoked.
+      let probeURL = baseURL.appendingPathComponent(
+        "sync/\(householdHash)/devices")
+      var probeStatus: Int?
+      do {
+        let (_, probe) = try await signedRequest(
+          method: "GET", url: probeURL, credentials: creds, session: session)
+        probeStatus = probe.statusCode
+      } catch {
+        probeStatus = nil
+      }
+      switch probeStatus {
+      case .some(401):
+        committed = true
+      case .some(200):
+        throw error
+      default:
+        throw AuthError.revokeUncertain
+      }
+    }
+    if committed {
+      do {
+        _ = try rotateCredentials()
+      } catch {
+        throw AuthError.rotationFailed
+      }
+    }
   }
 }

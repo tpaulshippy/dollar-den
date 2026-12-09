@@ -1,8 +1,9 @@
 // Enrolled-device list (GET /sync/:hash/devices).
-// Covers: 401 without a signature, 403 for a signer bound to another
-// household (or legacy unbound), empty list for a fresh household, list
-// contents after invite joins (deviceId/displayName/boundAt, ordered),
-// revoked devices excluded, and 405/400 shape guards.
+// Covers: 401 without a signature (incl. unknown/revoked signers), 403 for
+// a signer bound to another household (or legacy unbound), list contents
+// after invite joins (deviceId/displayName/boundAt, deterministic
+// bound_at/device_id order), revoked devices excluded, and 405/400 shape
+// guards.
 // Signing mirrors household-binding.test.js: node:crypto Ed25519 over
 // deviceCanonicalString().
 
@@ -112,13 +113,32 @@ describe('enrolled-device list', () => {
     const unsigned = await handleRequest(new Request(url(`/sync/${HASH_A}/devices`)), env);
     assert.equal(unsigned.status, 401);
 
-    // Malformed hash is a shape error before auth.
+    // Validation order is method (405) -> hash (400) -> auth (401), so the
+    // shape guards fire before auth even with no signature at all.
+    const unsignedBadHash = await handleRequest(new Request(url('/sync/nope/devices')), env);
+    assert.equal(unsignedBadHash.status, 400);
+    assert.equal((await unsignedBadHash.json()).reason, 'invalid-household-hash');
+
+    const unsignedPost = await handleRequest(
+      new Request(url('/sync/nope/devices'), { method: 'POST' }),
+      env,
+    );
+    assert.equal(unsignedPost.status, 405);
+    assert.equal((await unsignedPost.json()).reason, 'method-not-allowed');
+
+    // Malformed hash / wrong method with a valid signature.
     const bad = await signedRequest(env, 'GET', '/sync/nope/devices', host);
     assert.equal(bad.status, 400);
 
-    // Wrong method.
     const post = await signedRequest(env, 'POST', `/sync/${HASH_A}/devices`, host);
     assert.equal(post.status, 405);
+
+    // A third device that was never enrolled cannot list, even though its
+    // request is correctly signed with its own keypair.
+    const stranger = makeDevice('stranger');
+    const unknown = await listDevices(env, stranger, HASH_A);
+    assert.equal(unknown.status, 401);
+    assert.equal(unknown.body.reason, 'unauthorized');
   });
 
   it('403 for a signer bound elsewhere; legacy unbound cannot list', async () => {
@@ -144,7 +164,8 @@ describe('enrolled-device list', () => {
     assert.equal(denied.body.reason, 'household-mismatch');
   });
 
-  it('lists bound devices in bind order; revoked devices excluded', async () => {
+  it('lists bound devices in deterministic (bound_at, device_id) order; ' +
+    'revoked devices excluded', async () => {
     const env = makeEnv();
     const host = makeDevice('host');
     assert.equal((await enroll(env, host)).status, 201);
@@ -182,5 +203,15 @@ describe('enrolled-device list', () => {
     // The revoked device itself can no longer list (401: revoked).
     const gone = await listDevices(env, joiner, HASH_A);
     assert.equal(gone.status, 401);
+    assert.equal(gone.body.reason, 'unauthorized');
+
+    // A device enrolled with an empty display name lists as '' (not null).
+    const { body: invite2 } = await mintInvite(env, host, HASH_A);
+    const unnamed = makeDevice('');
+    assert.equal((await enroll(env, unnamed, { inviteCode: invite2.data.code })).status, 201);
+    const withUnnamed = await listDevices(env, host, HASH_A);
+    assert.equal(withUnnamed.status, 200);
+    const entry = withUnnamed.body.data.devices.find(d => d.deviceId === unnamed.deviceId);
+    assert.equal(entry.displayName, '');
   });
 });

@@ -15,10 +15,51 @@ final class DeviceInviteTests: XCTestCase {
   // MARK: - Server-invite expiry
 
   func testParseExpiryAcceptsFractionalAndWholeSeconds() {
-    XCTAssertNotNil(DeviceInviteSupport.parseExpiry("2026-12-08T12:34:56.789Z"))
-    XCTAssertNotNil(DeviceInviteSupport.parseExpiry("2026-12-08T12:34:56Z"))
+    XCTAssertEqual(
+      DeviceInviteSupport.parseExpiry("2026-12-08T12:34:56.789Z"),
+      Date(timeIntervalSince1970: 1_796_733_296.789))
+    XCTAssertEqual(
+      DeviceInviteSupport.parseExpiry("2026-12-08T12:34:56Z"),
+      Date(timeIntervalSince1970: 1_796_733_296))
     XCTAssertNil(DeviceInviteSupport.parseExpiry("not-a-date"))
     XCTAssertNil(DeviceInviteSupport.parseExpiry(""))
+  }
+
+  func testCountdownBoundaries() {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    XCTAssertEqual(
+      DeviceInviteSupport.countdownString(until: now.addingTimeInterval(3600), now: now),
+      "1h 0m left")
+    XCTAssertEqual(
+      DeviceInviteSupport.countdownString(until: now.addingTimeInterval(3599), now: now),
+      "59m 59s left")
+    XCTAssertEqual(
+      DeviceInviteSupport.countdownString(until: now.addingTimeInterval(60), now: now),
+      "1m 00s left")
+    XCTAssertEqual(
+      DeviceInviteSupport.countdownString(until: now.addingTimeInterval(1), now: now),
+      "0m 01s left")
+  }
+
+  func testIsExpiredFailsClosed() {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    // Unparseable/absent expiry must never render as still-valid.
+    XCTAssertTrue(DeviceInviteSupport.isExpired(nil, now: now))
+    XCTAssertFalse(DeviceInviteSupport.isExpired(now.addingTimeInterval(10), now: now))
+    XCTAssertTrue(DeviceInviteSupport.isExpired(now, now: now))
+    XCTAssertTrue(DeviceInviteSupport.isExpired(now.addingTimeInterval(-1), now: now))
+  }
+
+  func testVoiceOverExpiryIsMinuteGrained() {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    let spoken = DeviceInviteSupport.voiceOverExpiry(
+      for: now.addingTimeInterval(3661), now: now)
+    XCTAssertTrue(spoken.hasSuffix("1 hour 1 minute left"), spoken)
+    XCTAssertFalse(spoken.contains("s left"), spoken)
+    XCTAssertEqual(DeviceInviteSupport.voiceOverExpiry(for: nil, now: now), "Expired")
+    XCTAssertEqual(
+      DeviceInviteSupport.voiceOverExpiry(for: now.addingTimeInterval(-5), now: now),
+      "Expired")
   }
 
   func testCountdownCollapsesHoursThenTicksSeconds() {
@@ -99,8 +140,12 @@ final class DeviceInviteTests: XCTestCase {
     let steps = DeviceInviteSupport.convergeSteps
     XCTAssertEqual(steps.count, 4)
     XCTAssertEqual(Set(steps.map(\.id)).count, steps.count)
-    XCTAssertTrue(steps.contains { $0.id == "host-code" })
-    XCTAssertTrue(steps.contains { $0.id == "compare" })
+    // All four ids are persisted-checkmark keys: renaming any breaks
+    // existing completions, so pin the full set.
+    XCTAssertEqual(
+      Set(steps.map(\.id)), ["host-code", "joiner-joins", "both-sync", "compare"])
+    // Copy must only reference gestures/labels that exist in the UI.
+    XCTAssertFalse(steps.contains { $0.detail.contains("pull to refresh") })
   }
 
   func testChecklistPersistsPerHouseholdAndResets() {
@@ -125,6 +170,16 @@ final class DeviceInviteTests: XCTestCase {
   }
 
   // MARK: - Enrolled-device labels
+
+  func testEnrolledDevicePayloadToleratesNullFields() {
+    // One null row must not fail the whole list decode.
+    let json = #"{"deviceId":"abc","displayName":null,"boundAt":null}"#
+    let payload = try? JSONDecoder().decode(
+      DeviceAuth.EnrolledDevicePayload.self, from: Data(json.utf8))
+    XCTAssertEqual(payload?.deviceId, "abc")
+    XCTAssertNil(payload?.displayName)
+    XCTAssertNil(payload?.boundAt)
+  }
 
   func testEnrolledDeviceLabelPrefersDisplayName() {
     let named = DeviceAuth.EnrolledDevice(

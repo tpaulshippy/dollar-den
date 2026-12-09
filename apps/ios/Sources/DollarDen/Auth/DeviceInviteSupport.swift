@@ -42,10 +42,39 @@ public enum DeviceInviteSupport {
 
   /// Absolute expiry line under the code: `Expires Dec 8 at 2:34 PM`.
   public static func expiryString(for expiry: Date) -> String {
+    "Expires \(expiryFormatter.string(from: expiry))"
+  }
+
+  private static let expiryFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.dateStyle = .medium
     formatter.timeStyle = .short
-    return "Expires \(formatter.string(from: expiry))"
+    return formatter
+  }()
+
+  /// Expiry state for display: an unparseable/absent expiry fails CLOSED
+  /// (treated as expired) — the code is a single-use credential, so
+  /// "unknown" must never render as still-valid.
+  public static func isExpired(_ expiry: Date?, now: Date = Date()) -> Bool {
+    guard let expiry else { return true }
+    return secondsRemaining(until: expiry, now: now) <= 0
+  }
+
+  /// Minute-grained expiry copy for VoiceOver: the visual countdown ticks
+  /// every second under an hour, which must never be spoken per-tick.
+  /// `Expires Dec 8, 2026 at 2:34 PM, 23 hours 12 minutes left`.
+  public static func voiceOverExpiry(for expiry: Date?, now: Date = Date()) -> String {
+    guard let expiry, !isExpired(expiry, now: now) else { return "Expired" }
+    let remaining = secondsRemaining(until: expiry, now: now)
+    let hours = remaining / 3600
+    let minutes = (remaining % 3600) / 60
+    let left =
+      hours > 0
+      ? "\(hours) \(hours == 1 ? "hour" : "hours") \(minutes) \(minutes == 1 ? "minute" : "minutes") left"
+      : minutes > 0
+        ? "\(minutes) \(minutes == 1 ? "minute" : "minutes") left"
+        : "less than a minute left"
+    return "\(expiryString(for: expiry)), \(left)"
   }
 
   // MARK: - Two-tap erase-and-switch gate
@@ -88,7 +117,7 @@ public enum DeviceInviteSupport {
     ConvergeStep(
       id: "host-code",
       title: "Host shows both codes",
-      detail: "On this device: Show invite code, then Mint fresh code. A server code works once — mint one per joining device."),
+      detail: "On this device: Show server code, then Mint fresh code for each joining device. A server code works once."),
     ConvergeStep(
       id: "joiner-joins",
       title: "Joiner pastes both codes and joins",
@@ -96,7 +125,7 @@ public enum DeviceInviteSupport {
     ConvergeStep(
       id: "both-sync",
       title: "Both devices Sync now",
-      detail: "Settings → Sync now on each device, then pull to refresh. The joiner should see the host's budget, not an empty one."),
+      detail: "Settings → Sync now on each device. The joiner should see the host's budget, not an empty one — if it still looks empty, tap Sync now again there."),
     ConvergeStep(
       id: "compare",
       title: "Compare totals out loud",
