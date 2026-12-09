@@ -105,6 +105,9 @@ public struct AddCategorySheet: View {
   @State private var groupID: UUID?
   @State private var name = ""
   @State private var plannedText = ""
+  /// Optional identity (salvaged from #10): emoji is never required.
+  @State private var emojiText = ""
+  @State private var colorHex: String?
 
   public init(store: BudgetStore, initialGroupID: UUID? = nil) {
     self.store = store
@@ -140,9 +143,14 @@ public struct AddCategorySheet: View {
             Picker("Group", selection: $groupID) {
               Text("Choose a group").tag(nil as UUID?)
               ForEach(targetGroups) { group in
-                Text(group.name).tag(group.id as UUID?)
+                Text(group.name)
+                  .lineLimit(nil)
+                  .tag(group.id as UUID?)
               }
             }
+            #if os(iOS)
+              .pickerStyle(.navigationLink)
+            #endif
           }
         }
         Section("Category") {
@@ -150,6 +158,11 @@ public struct AddCategorySheet: View {
             .accessibilityLabel("Category name")
           MoneyField(
             label: "Planned amount", text: $plannedText, allowZero: true)
+        }
+        Section("Identity (optional)") {
+          TextField("Emoji (optional)", text: $emojiText)
+            .accessibilityLabel("Category emoji, optional")
+          IdentityColorPicker(selection: $colorHex)
         }
       }
       .navigationTitle("Add category")
@@ -168,7 +181,8 @@ public struct AddCategorySheet: View {
           Button("Add") {
             guard let groupID, !trimmed.isEmpty else { return }
             if store.addCategory(
-              groupID: groupID, name: trimmed, planned: plannedCents ?? 0) != nil
+              groupID: groupID, name: trimmed, planned: plannedCents ?? 0,
+              emoji: emojiText, colorHex: colorHex) != nil
             {
               BudgetHaptics.light()
               dismiss()
@@ -263,6 +277,10 @@ public struct BudgetItemDetailSheet: View {
   @State private var renaming = false
   @State private var confirmingDelete = false
   @State private var showFundDetails = false
+  /// Identity editor state (salvaged from #10): seeded from the category on
+  /// appear, saved explicitly via "Save identity".
+  @State private var identityEmoji = ""
+  @State private var identityColor: String?
 
   public init(
     store: BudgetStore, categoryID: UUID,
@@ -480,6 +498,28 @@ public struct BudgetItemDetailSheet: View {
         .accessibilityLabel(
           "Spent total, \(Money.string(cents: category.spent))")
       }
+      Section("Identity") {
+        if store.isClosed {
+          Label("This month is locked — reopen it to change identity.", systemImage: "lock.fill")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        } else {
+          TextField("Emoji (optional)", text: $identityEmoji)
+            .accessibilityLabel("Category emoji, optional")
+          IdentityColorPicker(selection: $identityColor)
+          Button("Save identity") {
+            store.setCategoryIdentity(
+              id: category.id, emoji: identityEmoji, colorHex: identityColor)
+          }
+          .buttonStyle(.plain)
+          .foregroundStyle(.green)
+          .accessibilityHint("Save the emoji and color for \(category.name)")
+        }
+      }
+      .onAppear {
+        identityEmoji = category.emoji ?? ""
+        identityColor = category.colorHex
+      }
       Section("Manage") {
         if store.isClosed {
           Label("This month is locked — reopen it to rename, hide, or delete.", systemImage: "lock.fill")
@@ -508,6 +548,60 @@ public struct BudgetItemDetailSheet: View {
         }
       }
     }
+  }
+}
+
+// MARK: Identity color picker
+
+/// Small curated palette (salvaged from #10, plan 03): one-tap color dots
+/// plus a "Default" reset. Never required — categories read fine in green.
+public struct IdentityColorPicker: View {
+  @Binding public var selection: String?
+
+  public init(selection: Binding<String?>) {
+    self._selection = selection
+  }
+
+  public var body: some View {
+    HStack(spacing: 12) {
+      Button {
+        selection = nil
+      } label: {
+        ZStack {
+          Circle()
+            .strokeBorder(Color.secondary, lineWidth: 1)
+            .frame(width: 28, height: 28)
+          if selection == nil {
+            Image(systemName: "checkmark")
+              .font(.caption.bold())
+              .foregroundStyle(.secondary)
+          }
+        }
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Default color")
+      ForEach(CategoryIdentity.palette, id: \.self) { hex in
+        Button {
+          selection = hex
+        } label: {
+          ZStack {
+            Circle()
+              .fill(CategoryIdentity.color(hex: hex))
+              .frame(width: 28, height: 28)
+            if selection?.uppercased() == hex {
+              Image(systemName: "checkmark")
+                .font(.caption.bold())
+                .foregroundStyle(CategoryIdentity.isLight(hex: hex) ? .black : .white)
+            }
+          }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Color \(hex)")
+      }
+    }
+    .padding(.vertical, 4)
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("Category color")
   }
 }
 

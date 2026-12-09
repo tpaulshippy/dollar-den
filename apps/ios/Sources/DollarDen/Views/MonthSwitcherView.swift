@@ -215,6 +215,8 @@ public struct MonthSwitcherView: View {
 public struct RolloverPreviewCard: View {
   public var preview: RolloverPreview
   public var onConfirm: () -> Void
+  /// Masked when the eye toggle is on (same key as Budget's discreet mode).
+  @AppStorage("dd.discreetAmounts") private var discreet = false
 
   public init(preview: RolloverPreview, onConfirm: @escaping () -> Void = {}) {
     self.preview = preview
@@ -234,7 +236,7 @@ public struct RolloverPreviewCard: View {
           HStack {
             Text(row.name)
             Spacer()
-            Text(Money.string(cents: row.amount))
+            Text(discreetAmount(Money.string(cents: row.amount), redacted: discreet))
               .monospacedDigit()
           }
           .font(.subheadline)
@@ -244,14 +246,14 @@ public struct RolloverPreviewCard: View {
       HStack {
         Text("Held income moving in")
         Spacer()
-        Text(Money.string(cents: preview.heldIncomeTotal))
+        Text(discreetAmount(Money.string(cents: preview.heldIncomeTotal), redacted: discreet))
           .monospacedDigit()
       }
       .font(.subheadline)
       HStack {
         Text("New planned income")
         Spacer()
-        Text(Money.string(cents: preview.newPlannedIncome))
+        Text(discreetAmount(Money.string(cents: preview.newPlannedIncome), redacted: discreet))
           .monospacedDigit()
       }
       .font(.subheadline.bold())

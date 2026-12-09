@@ -36,15 +36,20 @@ public enum LensMemory {
 public struct LeftToAssignHero: View {
   public var left: Int
   public var hasPlan: Bool
+  /// Visual-only masking (salvaged from #10): the eye toggle hides the
+  /// hero amount on screen; VoiceOver always hears real amounts.
+  public var discreet: Bool
   public var onAddIncome: () -> Void
   public var onFixOverspend: () -> Void
 
   public init(
-    left: Int, hasPlan: Bool, onAddIncome: @escaping () -> Void = {},
+    left: Int, hasPlan: Bool, discreet: Bool = false,
+    onAddIncome: @escaping () -> Void = {},
     onFixOverspend: @escaping () -> Void = {}
   ) {
     self.left = left
     self.hasPlan = hasPlan
+    self.discreet = discreet
     self.onAddIncome = onAddIncome
     self.onFixOverspend = onFixOverspend
   }
@@ -73,19 +78,19 @@ public struct LeftToAssignHero: View {
           .font(.subheadline)
           .foregroundStyle(.secondary)
           .accessibilityAddTraits(.isHeader)
-        Text(Money.string(cents: left))
+        Text(discreetAmount(Money.string(cents: left), redacted: discreet))
           .font(.largeTitle.bold())
           .monospacedDigit()
           .foregroundStyle(heroColor)
           .accessibilityLabel("Ready to place, \(Money.string(cents: left))")
-        Text(heroMessage)
+        Text(message(discreet: discreet))
           .font(.footnote)
           .foregroundStyle(.secondary)
           .multilineTextAlignment(.center)
       }
       .accessibilityElement(children: .combine)
       .accessibilityLabel(
-        "Ready to place, \(Money.string(cents: left)). \(heroMessage)")
+        "Ready to place, \(Money.string(cents: left)). \(message(discreet: false))")
       if state == .empty || state == .over {
         Button(state == .empty ? "Add income" : "Fix overspending") {
           if state == .empty { onAddIncome() } else { onFixOverspend() }
@@ -119,16 +124,20 @@ public struct LeftToAssignHero: View {
     }
   }
 
-  private var heroMessage: String {
+  private var heroMessage: String { message(discreet: discreet) }
+
+  /// VoiceOver always hears real amounts (masking is visual only); the
+  /// visible string masks when discreet is on.
+  private func message(discreet: Bool) -> String {
     switch state {
     case .empty:
       return "Set your planned income, then put every dollar somewhere."
     case .assigned:
       return "Every dollar's spoken for 🎉"
     case .unassigned:
-      return "\(Money.string(cents: left)) still looking for a home"
+      return "\(discreetAmount(Money.string(cents: left), redacted: discreet)) still looking for a home"
     case .over:
-      return "Over by \(Money.string(cents: -left)) — trim a plan or cover the gap"
+      return "Over by \(discreetAmount(Money.string(cents: -left), redacted: discreet)) — trim a plan or cover the gap"
     }
   }
 }
@@ -530,12 +539,13 @@ public struct PlanHeaderCard: View {
   public var left: Int
   public var hasPlan: Bool
   public var underfunded: Int
+  public var discreet: Bool
   public var onAddIncome: () -> Void
   public var onFixOverspend: () -> Void
   public var onAutoAssign: () -> Void
 
   public init(
-    left: Int, hasPlan: Bool, underfunded: Int,
+    left: Int, hasPlan: Bool, underfunded: Int, discreet: Bool = false,
     onAddIncome: @escaping () -> Void = {},
     onFixOverspend: @escaping () -> Void = {},
     onAutoAssign: @escaping () -> Void = {}
@@ -543,6 +553,7 @@ public struct PlanHeaderCard: View {
     self.left = left
     self.hasPlan = hasPlan
     self.underfunded = underfunded
+    self.discreet = discreet
     self.onAddIncome = onAddIncome
     self.onFixOverspend = onFixOverspend
     self.onAutoAssign = onAutoAssign
@@ -551,7 +562,7 @@ public struct PlanHeaderCard: View {
   public var body: some View {
     VStack(spacing: 10) {
       LeftToAssignHero(
-        left: left, hasPlan: hasPlan,
+        left: left, hasPlan: hasPlan, discreet: discreet,
         onAddIncome: onAddIncome, onFixOverspend: onFixOverspend
       )
       if hasPlan {

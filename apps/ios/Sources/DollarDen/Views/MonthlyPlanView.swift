@@ -438,6 +438,7 @@ public struct BudgetHomeView: View {
         left: EnvelopeMath.leftToAssign(store.month),
         hasPlan: hasPlan,
         underfunded: underfundedTotal(month: store.month),
+        discreet: discreet,
         onAddIncome: { showingAddIncome = true },
         onFixOverspend: scrollToOverspent,
         onAutoAssign: { showBalancerPreview = true }
@@ -1426,6 +1427,16 @@ public struct BudgetHomeView: View {
         } label: {
           VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
+              if let emoji = category.displayEmoji {
+                Text(emoji)
+                  .font(.subheadline)
+                  .accessibilityHidden(true)
+              } else if category.colorHex != nil {
+                Circle()
+                  .fill(category.accentColor)
+                  .frame(width: 8, height: 8)
+                  .accessibilityHidden(true)
+              }
               Text(category.name)
                 .font(.subheadline)
                 .foregroundStyle(.primary)
