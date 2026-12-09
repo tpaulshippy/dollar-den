@@ -113,6 +113,31 @@ public struct TransactionsView: View {
               .foregroundStyle(.secondary)
               .multilineTextAlignment(.center)
               .padding(.horizontal)
+              if !pendingOnly {
+                Button {
+                  showingAdd = true
+                } label: {
+                  Label("Add transaction", systemImage: "plus")
+                    .frame(minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .padding(.top, 4)
+                .accessibilityLabel("Add transaction")
+                .accessibilityHint("Log spending, income, or a transfer")
+              }
+              // Trash stays reachable with an empty register (trashed-all
+              // state): the list footer covers the non-empty register.
+              // Full 44pt row height so the footnote-sized link is tappable.
+              if !store.trashedTransactions.isEmpty {
+                NavigationLink(destination: TrashView(store: store)) {
+                  Label(trashFooterLabel, systemImage: "trash")
+                    .font(.footnote)
+                    .frame(minHeight: 44, alignment: .center)
+                    .contentShape(Rectangle())
+                }
+                .padding(.top, 2)
+                .accessibilityHint("View and restore deleted transactions")
+              }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
           } else {
@@ -167,8 +192,31 @@ public struct TransactionsView: View {
                         }
                       }
                     }
+                    // Trash lives here (P1 #8), not as a pill crowding the
+                    // large title: a full-height row, monochrome, with a
+                    // live count badge. Always present so deleted rows stay
+                    // restorable without hunting.
+                    Section {
+                      NavigationLink(destination: TrashView(store: store)) {
+                        HStack {
+                          Label("Trash", systemImage: "trash")
+                          Spacer()
+                          Text("\(store.trashedTransactions.count)")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        }
+                      }
+                      .accessibilityLabel(trashFooterLabel)
+                      .accessibilityHint("View and restore deleted transactions")
+                    } footer: {
+                      Text("Deleted transactions rest in the trash until you empty it.")
+                    }
                   }
                   .listStyle(.plain)
+                  // FAB floats over the list (56pt circle + 16pt padding):
+                  // hold the scroll content clear so the Trash footer never
+                  // slides underneath it.
+                  .contentMargins(.bottom, 88, for: .scrollContent)
                 }
               }
               if let lastUndo {
@@ -214,7 +262,7 @@ public struct TransactionsView: View {
             }
           }
         }
-        if !selectMode, !store.aliveTransactions.isEmpty {
+        if !selectMode, lastUndo == nil, !store.aliveTransactions.isEmpty {
           Button {
             showingAdd = true
           } label: {
@@ -228,6 +276,9 @@ public struct TransactionsView: View {
           .buttonStyle(.plain)
           .padding(.trailing, 20)
           .padding(.bottom, 16)
+          // FAB yields while the undo banner is up (banner sits below the
+          // List in normal flow, outside scroll content, so the 88pt
+          // content margin can't protect it).
           .accessibilityLabel("Add transaction")
           .accessibilityHint("Log spending, income, or a transfer")
         }
@@ -236,7 +287,7 @@ public struct TransactionsView: View {
       // field remains editable on the "No matches" screen too.
       // Committed text is recorded to per-device recents (plan 09 §6);
       // the query itself runs debounced (200ms) so keystrokes stay cheap.
-      .searchable(text: $searchText, prompt: "Payee, note, check, or amount")
+      .searchable(text: $searchText, prompt: "Payee, note, or amount")
       .onSubmit(of: .search) { recents.record(searchText) }
       .task(id: searchText) {
         try? await Task.sleep(for: .milliseconds(200))
@@ -260,32 +311,38 @@ public struct TransactionsView: View {
             Button { showingAdd = true } label: {
               Label("Add transaction", systemImage: "plus")
             }
-          }
-        }
-        ToolbarItem(placement: .secondaryAction) {
-          if !selectMode {
-            NavigationLink(destination: TrashView(store: store)) {
-              let trashed = store.trashedTransactions.count
-              Label(
-                trashed == 0 ? "Trash" : "Trash (\(trashed))",
-                systemImage: "trash")
-            }
+            .accessibilityLabel("Add transaction")
+            .accessibilityHint("Log spending, income, or a transfer")
           }
         }
         ToolbarItem(placement: .automatic) {
-          if !store.aliveTransactions.isEmpty {
-            Button(selectMode ? "Cancel" : "Select") {
-              selectMode.toggle()
+          // Select stays a plain text button (it never crowded the title —
+          // the Trash pill did). Trash itself moved to the list footer.
+          if !selectMode, !store.aliveTransactions.isEmpty {
+            Button("Select") {
+              selectMode = true
               selection.removeAll()
             }
           }
         }
       }
       .sheet(isPresented: $showingAdd) {
-        TransactionEntrySheet(store: store)
+        TransactionEntrySheet(
+          store: store,
+          onGoAccounts: {
+            // Dismiss first, then flip the tab on the next runloop so the
+            // sheet is gone before Accounts appears.
+            showingAdd = false
+            DispatchQueue.main.async { router.tab = .accounts }
+          })
       }
       .sheet(item: $editingTransaction) { tx in
-        TransactionEntrySheet(store: store, existing: tx)
+        TransactionEntrySheet(
+          store: store, existing: tx,
+          onGoAccounts: {
+            editingTransaction = nil
+            DispatchQueue.main.async { router.tab = .accounts }
+          })
       }
       .onAppear(perform: consumeEditRequest)
       .onChange(of: router.editTransactionID) { _, _ in consumeEditRequest() }
@@ -507,6 +564,12 @@ public struct TransactionsView: View {
     .accessibilityLabel("Transaction filter")
   }
 
+  /// Footer Trash label with a live count for VoiceOver.
+  private var trashFooterLabel: String {
+    let n = store.trashedTransactions.count
+    return n == 0 ? "Trash, empty" : "Trash, \(n) transaction\(n == 1 ? "" : "s")"
+  }
+
   /// Cleared vs uncleared totals over alive transactions (plan 02 §2).
   private var totalsStrip: some View {
     HStack {
@@ -642,10 +705,23 @@ func resolvedCategoryID(picked: UUID?, payeeDefault: UUID?, first: UUID?) -> UUI
 /// sheet on appear), legacy/unspecified rows keep "No account". A row linked
 /// to a since-closed account keeps that account visible as a disabled option
 /// (cubic PR #11) so the form can still show the current value while closed
-/// accounts stay unavailable for new assignments.
-struct AccountPickerSection: View {
+/// accounts stay unavailable for new assignments. When no accounts exist at
+/// all, a prominent CTA offers to jump to the Accounts tab via
+/// `onAddAccount` (wired by `TransactionsView` to dismiss the sheet + flip
+/// the router tab); without the closure it degrades to guidance copy.
+public struct AccountPickerSection: View {
   @ObservedObject var store: BudgetStore
   @Binding var accountID: UUID?
+  public var onAddAccount: (() -> Void)?
+
+  public init(
+    store: BudgetStore, accountID: Binding<UUID?>,
+    onAddAccount: (() -> Void)? = nil
+  ) {
+    self.store = store
+    self._accountID = accountID
+    self.onAddAccount = onAddAccount
+  }
 
   /// The bound account when it is closed (nil for open/unset/tombstoned).
   private var heldClosedAccount: Account? {
@@ -655,12 +731,26 @@ struct AccountPickerSection: View {
     return row
   }
 
-  var body: some View {
+  public var body: some View {
     Section("Account") {
       if store.openAccounts.isEmpty && heldClosedAccount == nil {
-        Text("No accounts yet — add one in Settings → Accounts.")
+        Text("No accounts yet — add one to get started.")
           .font(.footnote)
           .foregroundStyle(.secondary)
+        if let go = onAddAccount {
+          Button {
+            go()
+          } label: {
+            HStack(spacing: 6) {
+              Image(systemName: "plus.circle")
+              Text("Add account")
+            }
+            .frame(minHeight: 44)
+          }
+          .buttonStyle(.borderedProminent)
+          .accessibilityLabel("Add account")
+          .accessibilityHint("Goes to the Accounts tab to create your first account")
+        }
       } else {
         Picker("Account", selection: $accountID) {
           Text("No account").tag(nil as UUID?)
@@ -767,6 +857,8 @@ struct TrashView: View {
                       .font(.footnote.bold())
                       .buttonStyle(.plain)
                       .foregroundStyle(.blue)
+                      .frame(minHeight: 44)
+                      .contentShape(Rectangle())
                   }
                 }
                 .accessibilityLabel("\(tx.payee), \(Money.string(cents: tx.amountCents)) in trash")

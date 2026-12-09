@@ -279,14 +279,14 @@ public struct SyncClient {
     }
   }
 
-  /// GET `{baseURL}/v2/sync/:hash?since=ISO&afterSeq=N&limit=K` →
+  /// GET `{baseURL}/sync/:hash?since=ISO&afterSeq=N&limit=K` →
   /// `(envelopes,lastSeq,hasMore)` from the worker `ok()` wrapper.
   /// `afterSeq` present → rowid filter, else `since` (updatedAt) filter;
   /// rows return in rowid ASC. `ts` stays UNIX millis on signed writes.
   public func e2eList(
     hash: String, since: String? = nil, afterSeq: Int64? = nil, limit: Int? = nil
   ) async throws -> E2EListResult {
-    var url = baseURL.appendingPathComponent("v2/sync/\(hash)")
+    var url = baseURL.appendingPathComponent("sync/\(hash)")
     var items: [URLQueryItem] = []
     if let since, !since.isEmpty {
       items.append(URLQueryItem(name: "since", value: since))
@@ -312,7 +312,7 @@ public struct SyncClient {
     return try Self.decodeListResponse(from: data)
   }
 
-  /// PUT `{baseURL}/v2/sync/:hash` with JSON-array body (<=500 envelopes).
+  /// PUT `{baseURL}/sync/:hash` with JSON-array body (<=500 envelopes).
   /// Returns the server-acknowledged `stored` ids from the `ok()` wrapper.
   /// A 401 retries with a strictly greater `ts`: the server's replay guard
   /// consumes every presented ts, so same-ms chunked batches and
@@ -326,7 +326,7 @@ public struct SyncClient {
     hash: String, envelopes: [E2EEnvelope], device: DeviceAuth.Credentials? = nil
   ) async throws -> [String] {
     let creds = try resolveDevice(device)
-    let url = baseURL.appendingPathComponent("v2/sync/\(hash)")
+    let url = baseURL.appendingPathComponent("sync/\(hash)")
     let body = try JSONEncoder().encode(envelopes)
     var ts = Self.deviceTs()
     for _ in 0..<Self.e2ePushMaxAttempts {
@@ -373,7 +373,7 @@ public struct SyncClient {
     return try Self.decodePushResponse(from: data)
   }
 
-  /// Tombstone every envelope in `{baseURL}/v2/sync/:hash` — the replacement
+  /// Tombstone every envelope in `{baseURL}/sync/:hash` — the replacement
   /// for the removed one-call `DELETE` wipe (which always 410s).
   /// Two phases: first list-only pagination (no writes while paging, so the
   /// relay's rowid-bump on effective writes cannot shift the listing under

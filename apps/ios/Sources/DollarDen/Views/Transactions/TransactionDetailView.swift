@@ -223,6 +223,8 @@ public struct TransactionDetailView: View {
             .font(.footnote.bold())
             .buttonStyle(.plain)
             .foregroundStyle(.blue)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .accessibilityLabel("Transfer counterpart in \(partnerAccount)")
       } else {

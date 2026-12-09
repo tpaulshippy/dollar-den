@@ -934,7 +934,7 @@ final class DeviceAuthRotationTests: XCTestCase {
     wait(for: [exp], timeout: 5)
     XCTAssertNil(caught)
     XCTAssertEqual(invite?.code, code)
-    XCTAssertTrue(seenPath.hasSuffix("/v2/sync/\(testHash)/invites"), "mint hits the bucket invites route, got \(seenPath)")
+    XCTAssertTrue(seenPath.hasSuffix("/sync/\(testHash)/invites"), "mint hits the bucket invites route, got \(seenPath)")
 
     let denied = mockSession { _ in (403, Data()) }
     let exp2 = expectation(description: "mint403")

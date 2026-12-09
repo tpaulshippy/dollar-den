@@ -11,7 +11,7 @@
 // != the :hash path param (403 household-mismatch). DELETE is gone (410),
 // so it needs no binding check.
 //
-// Enrollment rules (POST /v2/devices {deviceId, publicKey, displayName?,
+// Enrollment rules (POST /devices {deviceId, publicKey, displayName?,
 // householdHash, inviteCode?}):
 //   new device, household empty (no active bound device) -> bind openly, 201
 //     (first claim; there is no one to mint an invite yet).
@@ -179,7 +179,7 @@ async function bindDevice(db, deviceId, householdHash) {
     .run();
 }
 
-// POST /v2/devices (household-bound): {deviceId UUIDv4, publicKey b64-32B,
+// POST /devices (household-bound): {deviceId UUIDv4, publicKey b64-32B,
 // displayName? <=64, householdHash 64-hex, inviteCode? 32-hex} ->
 // 201 bound / 200 idempotent-or-switched / 409 different-key / 410 revoked /
 // 403 invite-required|invite-invalid / 400 invalid.
@@ -299,7 +299,7 @@ export async function enrollDevice(req, env) {
   return json({ status: 'ok', data: { deviceId } }, isNew ? 201 : 200);
 }
 
-// POST /v2/sync/:hash/invites (signed): mint a single-use 24h invite code
+// POST /sync/:hash/invites (signed): mint a single-use 24h invite code
 // for :hash. The signer must be an active device bound to :hash (401 bad
 // sig/revoked, 403 household-mismatch otherwise) -> 201 {code, expiresAt}
 // (expiresAt is canonical millis ISO, like envelope updatedAt). Per-IP
@@ -340,7 +340,7 @@ export async function createInvite(req, env, hash) {
   return err('internal-error', 500);
 }
 
-// POST /v2/devices/:id/revoke (signed): 404 unknown -> 401 bad sig ->
+// POST /devices/:id/revoke (signed): 404 unknown -> 401 bad sig ->
 // 403 signer != target -> 200. The target lookup runs before auth so
 // unknown ids 404 without a signature oracle. Revocation keeps the
 // household binding row (history/audit); a revoked device re-enrolling gets

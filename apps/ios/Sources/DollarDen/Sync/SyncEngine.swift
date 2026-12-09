@@ -173,7 +173,7 @@ public final class SyncEngine: ObservableObject {
     return decide(serverMerkle: response.merkle)
   }
 
-  // MARK: - Blind v2 (E2E envelopes over /v2/sync/:hash)
+  // MARK: - Blind v2 (E2E envelopes over /sync/:hash)
 
   /// Batch applier for one entity: ordered (monthKey, change) items for the
   /// current month. Throws to abort the pull page WITHOUT advancing
@@ -244,12 +244,17 @@ public final class SyncEngine: ObservableObject {
   /// Canonical envelope `updatedAt`: exactly `YYYY-MM-DDTHH:mm:ss.sssZ`
   /// (UTC, fractional). String comparison == chronological, which is what
   /// the relay's LWW and the client's version-map rely on.
-  nonisolated static let v2ISO: ISO8601DateFormatter = {
+  ///
+  /// Fresh instance per access: `ISO8601DateFormatter` is neither `Sendable`
+  /// nor thread-safe, so a shared stored instance cannot be `nonisolated`
+  /// (Swift 6 mode) — and sharing one across threads would race. Callers
+  /// format/parse one date per call, so the per-access cost is negligible.
+  nonisolated static var v2ISO: ISO8601DateFormatter {
     let f = ISO8601DateFormatter()
     f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     f.timeZone = TimeZone(secondsFromGMT: 0)
     return f
-  }()
+  }
 
   /// UserDefaults keys for the v2 ISO cursor + tie-safe rowid cursor +
   /// applied-envelope versions, namespaced per household hash.

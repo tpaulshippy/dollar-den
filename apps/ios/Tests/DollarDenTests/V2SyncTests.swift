@@ -108,28 +108,28 @@ final class V2SyncTests: XCTestCase {
       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
     // Canonical = METHOD\npath+query\nts\nhex(SHA256(body)), hex lowercase.
     let canonical = DeviceAuth.canonicalString(
-      method: "PUT", pathAndQuery: "/v2/sync/abc?since=x", ts: "123",
+      method: "PUT", pathAndQuery: "/sync/abc?since=x", ts: "123",
       body: Data("hello".utf8))
     XCTAssertEqual(
       canonical,
-      "PUT\n/v2/sync/abc?since=x\n123\n2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+      "PUT\n/sync/abc?since=x\n123\n2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
     XCTAssertFalse(canonical.contains("\r"))
   }
 
   func testSignedPathStripsOneApiPrefix() {
     let base = URL(string: "https://dollarden.app/api")!
-    let routed = base.appendingPathComponent("v2/sync/abc")
+    let routed = base.appendingPathComponent("sync/abc")
     XCTAssertEqual(
-      SyncClient.signedPath(for: routed), "/v2/sync/abc")
+      SyncClient.signedPath(for: routed), "/sync/abc")
     // Query survives the strip.
     var comps = URLComponents(url: routed, resolvingAgainstBaseURL: false)!
     comps.queryItems = [URLQueryItem(name: "since", value: "x")]
     XCTAssertEqual(
-      SyncClient.signedPath(for: comps.url!), "/v2/sync/abc?since=x")
+      SyncClient.signedPath(for: comps.url!), "/sync/abc?since=x")
     // No prefix — unchanged. A second /api is kept (only ONE stripped).
     XCTAssertEqual(
-      SyncClient.signedPath(for: URL(string: "http://localhost:5006/v2/sync/abc")!),
-      "/v2/sync/abc")
+      SyncClient.signedPath(for: URL(string: "http://localhost:5006/sync/abc")!),
+      "/sync/abc")
     XCTAssertEqual(
       SyncClient.signedPath(for: URL(string: "https://h/api/api/x")!), "/api/x")
   }
@@ -213,19 +213,19 @@ final class V2SyncTests: XCTestCase {
     let creds = try DeviceAuth.ensureCredentials()
     let body = Data("{\"v\":1}".utf8)
     let (deviceId, sig) = try DeviceAuth.sign(
-      method: "PUT", pathAndQuery: "/v2/sync/abc", ts: "1700000000000", body: body)
+      method: "PUT", pathAndQuery: "/sync/abc", ts: "1700000000000", body: body)
     XCTAssertEqual(deviceId, creds.deviceId)
     // Verify against the public key (std-base64 signature).
     guard let sigData = Data(base64Encoded: sig) else {
       return XCTFail("signature is not std-base64")
     }
     let canonical = DeviceAuth.canonicalString(
-      method: "PUT", pathAndQuery: "/v2/sync/abc", ts: "1700000000000", body: body)
+      method: "PUT", pathAndQuery: "/sync/abc", ts: "1700000000000", body: body)
     XCTAssertTrue(
       creds.privateKey.publicKey.isValidSignature(sigData, for: Data(canonical.utf8)))
     // Different body → different signature.
     let (_, sig2) = try DeviceAuth.sign(
-      method: "PUT", pathAndQuery: "/v2/sync/abc", ts: "1700000000000",
+      method: "PUT", pathAndQuery: "/sync/abc", ts: "1700000000000",
       body: Data("other".utf8))
     XCTAssertNotEqual(sig, sig2)
   }

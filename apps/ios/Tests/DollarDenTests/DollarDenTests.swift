@@ -393,7 +393,7 @@ final class MonthAndMoneyTests: XCTestCase {
   }
 
   func testMoneyDefaultCurrencyUnchanged() {
-    let code = Locale.current.currencyCode ?? "USD"
+    let code = Locale.current.currency?.identifier ?? "USD"
     XCTAssertEqual(Money.string(cents: 12345), Money.string(cents: 12345, currencyCode: code))
     XCTAssertFalse(Money.string(cents: 12345).isEmpty)
   }

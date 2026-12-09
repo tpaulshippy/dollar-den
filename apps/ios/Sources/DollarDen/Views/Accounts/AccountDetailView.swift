@@ -215,12 +215,14 @@ public struct AccountDetailView: View {
             }
           }
           .buttonStyle(.plain)
+        }
+        if account.kind != .cash {
           Button {
             institutionDraft = account.institutionName
             editingInstitution = true
           } label: {
             HStack {
-              Text("Institution")
+              Text(account.kind == .creditCard ? "Issuer" : "Institution")
               Spacer()
               Text(account.institutionName.isEmpty ? "None" : account.institutionName)
                 .foregroundStyle(.secondary)

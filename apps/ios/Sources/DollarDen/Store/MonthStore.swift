@@ -463,6 +463,22 @@ public final class MonthStore: ObservableObject {
       fundWrites.append((.fund(clone), nextKey))
     }
     draft.coordinatorAppendFundStates(clonedFunds)
+    // Clone live debts (plan 04 §2): balances carry forward month-to-month
+    // (same ids, new month scope, fresh clock) so the new month opens with
+    // the same payoff picture. Each month is an independent snapshot after
+    // that — edits and deletes apply to that month only and do NOT fan out
+    // to other months (same scoping as expectations and fund flags: rollover
+    // copies forward, never backward).
+    var loanWrites: [(change: OutboxChange, monthKey: String)] = []
+    var clonedLoans: [Loan] = []
+    for loan in source.loans where loan.isAlive {
+      var clone = loan
+      clone.monthKey = nextKey
+      clone.updatedAt = Date()
+      clonedLoans.append(clone)
+      loanWrites.append((.loan(clone), nextKey))
+    }
+    draft.coordinatorAppendLoans(clonedLoans)
     // Announce the draft's structure alongside the descriptor (P1-3): without
     // this, a peer opening the draft month has no `.structure` page and sees
     // an empty plan until a later edit enqueues one. Row envelopes (above)
@@ -474,7 +490,7 @@ public final class MonthStore: ObservableObject {
     descriptors.append(d)
     monthVersions[nextKey] = SyncEngine.v2ISO.string(from: d.updatedAt)
     persistLedger()
-    outbox.append(contentsOf: [(.month(d), "")] + [(.structure(draftStructure), nextKey)] + expectationWrites + fundWrites)
+    outbox.append(contentsOf: [(.month(d), "")] + [(.structure(draftStructure), nextKey)] + expectationWrites + fundWrites + loanWrites)
     // Single snapshot persist for the whole draft (structure + rows above
     // mutate in-memory only).
     draft.saveSnapshotForCoordinator()
