@@ -277,6 +277,9 @@ public struct TodayView: View {
   // a payload the hosts claim to prefill the amount-first sheet.
   @State private var quickAddPayee = ""
   @State private var quickAddCents: Int? = nil
+  /// Full entry escape hatch for the quick-add "More options" link (Track
+  /// parity): transfers, splits, and checks live in `TransactionEntrySheet`.
+  @State private var showingFullEntry = false
 
   public init(store: BudgetStore, coordinator: MonthStore? = nil, router: DenRouter) {
     self.store = store
@@ -364,16 +367,26 @@ public struct TodayView: View {
             Label("Add transaction", systemImage: "plus")
           }
           .accessibilityLabel("Add transaction")
-          .accessibilityHint("Log spending in under 10 seconds")
+          .accessibilityHint("Log spending quickly. More options for transfer, split, check.")
         }
       }
       .sheet(isPresented: $showingQuickAdd) {
-        QuickAddSheet(store: store, presetPayee: quickAddPayee, presetCents: quickAddCents)
+        QuickAddSheet(
+          store: store, presetPayee: quickAddPayee, presetCents: quickAddCents,
+          onMoreOptions: { showingFullEntry = true },
+          onOpenBudget: {
+            DispatchQueue.main.async { router.tab = .budget }
+          })
+      }
+      .sheet(isPresented: $showingFullEntry) {
+        TransactionEntrySheet(
+          store: store,
+          onGoAccounts: {
+            showingFullEntry = false
+            DispatchQueue.main.async { router.tab = .accounts }
+          })
       }
       .onReceive(NotificationCenter.default.publisher(for: .quickAddRequested)) { _ in
-        claimQuickAdd()
-      }
-      .onAppear {
         claimQuickAdd()
       }
       .onAppear {
@@ -403,25 +416,31 @@ public struct TodayView: View {
     }
   }
 
-  /// Claim a staged quick-add launch: an armed router one-shot opens the
-  /// sheet blank, while a home-quick-action / Siri coffee payload (P1-3)
-  /// prefills it — but only when Today is the visible tab, so hidden tabs
-  /// never arm stale sheets. Cold-start requests staged before hosts existed
-  /// are picked up on appear. An already-open sheet claims-and-drops (the
-  /// user is mid-add; nothing goes stale).
+  /// Claim a staged quick-add launch (P1-3): only when Today is the visible
+  /// tab, so hidden tabs never arm stale sheets. An armed router one-shot
+  /// opens the sheet AND drains any staged Siri / quick-action payload onto
+  /// it, so the prefill never pops later over an unrelated context.
+  /// Cold-start requests staged before hosts existed are picked up on
+  /// appear. A sheet already open PRESERVES the payload for the next open
+  /// (never drain mid-add).
   private func claimQuickAdd() {
     if router.quickAddRequested {
       _ = router.consumeQuickAdd()
-      quickAddPayee = ""
-      quickAddCents = nil
+      // Sheet already open: the request is satisfied — leave any staged
+      // inbox payload for the next open.
+      guard !showingQuickAdd else { return }
+      if let req = QuickAddLaunchInbox.claim() {
+        quickAddPayee = req.payee
+        quickAddCents = req.cents
+      } else {
+        quickAddPayee = ""
+        quickAddCents = nil
+      }
       showingQuickAdd = true
       return
     }
     guard router.tab == .today else { return }
-    guard !showingQuickAdd else {
-      _ = QuickAddLaunchInbox.claim()
-      return
-    }
+    guard !showingQuickAdd else { return }
     guard let req = QuickAddLaunchInbox.claim() else { return }
     quickAddPayee = req.payee
     quickAddCents = req.cents
@@ -454,9 +473,6 @@ public struct TodayView: View {
     }
   }
 
-  /// Claim a staged quick-add launch (P1-3): only when Today is the visible
-  /// tab, so hidden tabs never arm stale sheets. Cold-start requests staged
-  /// before hosts existed are picked up on appear.
   /// Digest column without navigation/scroll chrome, for the screenshot
   /// harness. Public for the harness only.
   public var contentStack: some View {

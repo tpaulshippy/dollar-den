@@ -161,6 +161,9 @@ public struct BudgetHomeView: View {
   @State private var showingQuickAdd = false
   @State private var quickAddPayee = ""
   @State private var quickAddCents: Int? = nil
+  /// Full entry escape hatch for the quick-add "More options" link (Track
+  /// parity): transfers, splits, and checks live in `TransactionEntrySheet`.
+  @State private var showingFullEntry = false
 
   public init(
     store: BudgetStore, outbox: OutboxStore, coordinator: MonthStore? = nil,
@@ -187,13 +190,11 @@ public struct BudgetHomeView: View {
 
   /// Claim a staged quick-add launch (P1-3): only when Budget is the
   /// visible tab, so hidden tabs never arm stale sheets. Locked (closed)
-  /// months never claim — the sheet is read-only there.
+  /// months never claim — the sheet is read-only there. A sheet already
+  /// open PRESERVES the payload for the next open (never drain mid-add).
   private func claimQuickAdd() {
     guard router.tab == .budget, !isLocked else { return }
-    guard !showingQuickAdd else {
-      _ = QuickAddLaunchInbox.claim()
-      return
-    }
+    guard !showingQuickAdd else { return }
     guard let req = QuickAddLaunchInbox.claim() else { return }
     quickAddPayee = req.payee
     quickAddCents = req.cents
@@ -220,13 +221,16 @@ public struct BudgetHomeView: View {
             quickAddCents = nil
             showingQuickAdd = true
           } label: {
-            Image(systemName: "plus.circle.fill")
+            Label("Add transaction", systemImage: "plus")
           }
-          .accessibilityLabel("Quick add transaction")
-          .accessibilityHint("Log spending with the amount-first sheet")
+          .accessibilityLabel("Add transaction")
+          .accessibilityHint("Log spending quickly. More options for transfer, split, check.")
           .disabled(isLocked)
         }
-        ToolbarItem(placement: .primaryAction) {
+        // Single .primaryAction (P0): the budget-structure menu rides
+        // .secondaryAction alongside Reorder — two .primaryAction items
+        // collide on narrow widths.
+        ToolbarItem(placement: .secondaryAction) {
           Menu {
             Button { showingAddGroup = true } label: {
               Label("Add group", systemImage: "folder.badge.plus")
@@ -263,7 +267,17 @@ public struct BudgetHomeView: View {
       }
       .onChange(of: syncErrorMessage) { _, _ in errorBannerDismissed = false }
       .sheet(isPresented: $showingQuickAdd) {
-        QuickAddSheet(store: store, presetPayee: quickAddPayee, presetCents: quickAddCents)
+        QuickAddSheet(
+          store: store, presetPayee: quickAddPayee, presetCents: quickAddCents,
+          onMoreOptions: { showingFullEntry = true })
+      }
+      .sheet(isPresented: $showingFullEntry) {
+        TransactionEntrySheet(
+          store: store,
+          onGoAccounts: {
+            showingFullEntry = false
+            DispatchQueue.main.async { router.tab = .accounts }
+          })
       }
       .onReceive(NotificationCenter.default.publisher(for: .quickAddRequested)) { _ in
         claimQuickAdd()

@@ -23,8 +23,9 @@ public extension Notification.Name {
 }
 
 /// Prefill payload for Siri / quick-action launches. Pure value — the hosts
-/// map it onto `QuickAddSheet(presetPayee:presetCents:)`.
-public struct LogCoffeeRequest {
+/// map it onto `QuickAddSheet(presetPayee:presetCents:)`. Codable so the
+/// inbox can mirror it through shared defaults for out-of-process staging.
+public struct LogCoffeeRequest: Codable {
   public var payee: String
   public var cents: Int?
   public init(payee: String = "Coffee", cents: Int? = nil) {
@@ -37,23 +38,48 @@ public struct LogCoffeeRequest {
 /// loss): `post` retains the newest request and wakes hosts; `claim` takes it
 /// exactly once (first claimer wins, later claims return nil). Lock-guarded —
 /// posts can arrive from intent/extension contexts. Covered by QuickAddTests.
+///
+/// Out-of-process note: `LogCoffeeIntent` runs with `openAppWhenRun = true`,
+/// so it normally executes in-app and the in-memory slot suffices. As
+/// belt-and-suspenders, `post` also mirrors the payload to the shared App
+/// Group defaults (`DollarDenGroups.sharedDefaults`, same transport as
+/// `QuickAddInbox`) and `claim` drains that mirror when memory is empty —
+/// so a payload staged from another process is never stranded.
+/// TODO: remove the mirror once the App Group + entitlement provisioning
+/// lands and cross-process delivery is verified end-to-end (see AppGroups.swift).
 public final class QuickAddLaunchInbox {
   private static let lock = NSLock()
   private static var pending: LogCoffeeRequest?
+  /// Shared-defaults mirror key (single newest request, matching memory).
+  private static let mirrorKey = "dd.quickAddLaunchRequest.v1"
+
+  private static var mirrorDefaults: UserDefaults { DollarDenGroups.sharedDefaults }
 
   public static func post(_ request: LogCoffeeRequest) {
     lock.lock()
     pending = request
     lock.unlock()
+    if let data = try? JSONEncoder().encode(request) {
+      mirrorDefaults.set(data, forKey: mirrorKey)
+    }
     NotificationCenter.default.post(name: .quickAddRequested, object: nil)
   }
 
   /// Take the pending request, if any. Exactly-once: the first claim wins.
+  /// Falls back to the shared-defaults mirror (then clears it) for payloads
+  /// staged out-of-process.
   public static func claim() -> LogCoffeeRequest? {
     lock.lock()
     defer { lock.unlock() }
-    let request = pending
-    pending = nil
+    if let request = pending {
+      pending = nil
+      mirrorDefaults.removeObject(forKey: mirrorKey)
+      return request
+    }
+    guard let data = mirrorDefaults.data(forKey: mirrorKey),
+      let request = try? JSONDecoder().decode(LogCoffeeRequest.self, from: data)
+    else { return nil }
+    mirrorDefaults.removeObject(forKey: mirrorKey)
     return request
   }
 
@@ -62,92 +88,15 @@ public final class QuickAddLaunchInbox {
     lock.lock()
     pending = nil
     lock.unlock()
+    mirrorDefaults.removeObject(forKey: mirrorKey)
   }
 }
 
 // MARK: - Pure helpers (tested in QuickAddTests)
-
-/// Keypad state is a cents digit-string (`"0"` = $0.00). Appending shifts the
-/// decimal left — Dime-style: every tap is one digit, no locale parsing while
-/// typing. Display goes through `Money.string` (currency-aware). Caps at
-/// `maxAmountCents`; overflow and blank keys are ignored.
-public func quickAddKeypadAppend(current: String, key: String) -> String {
-  if key == "<" {
-    let dropped = String(current.dropLast())
-    return dropped.isEmpty ? "0" : dropped
-  }
-  let digits: String
-  switch key {
-  case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9": digits = key
-  case "00": digits = "00"
-  default: return current
-  }
-  let base = current == "0" ? "" : current
-  let next = base + digits
-  // Keep the string short enough to parse as cents (cap + leading-zero trim).
-  let trimmed = String(next.drop(while: { $0 == "0" }))
-  let candidate = trimmed.isEmpty ? "0" : trimmed
-  guard candidate.count <= 11, let value = Int(candidate), value <= maxAmountCents else {
-    return current
-  }
-  return candidate
-}
-
-/// Recency ordering for the category grid (plan 03: recents-ordered). Expense
-/// categories most recently spent in `transactions` (split children count for
-/// their own category) come first; never-used categories keep their plan
-/// order afterwards. Stable and deterministic for tests.
-public func quickAddCategoryOrder(
-  categoryIDs: [UUID], transactions: [BudgetTransaction]
-) -> [UUID] {
-  var lastSeen: [UUID: Date] = [:]
-  var lastID: [UUID: String] = [:]
-  for tx in transactions {
-    let refs: [(UUID?, Date, String)] = {
-      if let splits = tx.splits, !splits.isEmpty {
-        return splits.map { ($0.categoryID, tx.date, tx.id.uuidString) }
-      }
-      return [(tx.categoryID, tx.date, tx.id.uuidString)]
-    }()
-    for (id, date, tie) in refs {
-      guard let id else { continue }
-      if let prev = lastSeen[id] {
-        if date > prev || (date == prev && tie > (lastID[id] ?? "")) {
-          lastSeen[id] = date
-          lastID[id] = tie
-        }
-      } else {
-        lastSeen[id] = date
-        lastID[id] = tie
-      }
-    }
-  }
-  let used = categoryIDs.filter { lastSeen[$0] != nil }.sorted { a, b in
-    let da = lastSeen[a]!, db = lastSeen[b]!
-    if da != db { return da > db }
-    return (lastID[a] ?? "") > (lastID[b] ?? "")
-  }
-  let unused = categoryIDs.filter { lastSeen[$0] == nil }
-  return used + unused
-}
-
-/// Envelope-win check for the celebration (micro-interaction 8): the save
-/// leaves the category within budget when the pre-save `remaining` covers the
-/// new spend. The caller shows confetti + success haptic only on `true`;
-/// Reduce Motion callers skip the animation and show the static win state.
-public func quickAddEnvelopeWin(remainingBefore: Int, addedCents: Int) -> Bool {
-  remainingBefore - addedCents >= 0
-}
-
-/// Reduce Motion gate for the celebration. No-ops off-iOS (macOS previews /
-/// screenshot renderer treat motion as allowed unless the test opts out).
-public func quickAddReduceMotion() -> Bool {
-  #if canImport(UIKit)
-    return UIAccessibility.isReduceMotionEnabled
-  #else
-    return false
-  #endif
-}
+// (Keypad / legacy category-order / envelope-win / reduce-motion helpers and
+// the confetti view were deleted: zero production call sites — the live
+// quick-add path uses the locale-aware keypad in EntrySheets plus
+// `recentCategoryOrder`, with the win check inline in `QuickAddSheet.save`.)
 
 // MARK: - Single-row undo banner
 
@@ -168,9 +117,13 @@ public struct SingleUndoBanner: View {
     HStack {
       Text(message)
         .font(.footnote)
+        .lineLimit(1)
+        .truncationMode(.tail)
       Spacer()
       Button("Undo", action: onUndo)
         .font(.footnote.bold())
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
       Button {
         onDismiss()
       } label: {
@@ -179,6 +132,8 @@ public struct SingleUndoBanner: View {
           .foregroundStyle(.secondary)
       }
       .buttonStyle(.plain)
+      .frame(minWidth: 44, minHeight: 44)
+      .contentShape(Rectangle())
       .accessibilityLabel("Dismiss")
     }
     .padding()
@@ -192,46 +147,6 @@ public struct SingleUndoBanner: View {
 }
 
 // MARK: - Confetti
-
-/// Lightweight confetti burst (no third-party): a deterministic scatter of
-/// tinted dots that pops once on appear. When Reduce Motion is on the caller
-/// renders the static win glyph instead — never animate here.
-public struct ConfettiBurst: View {
-  public var seed: Int
-
-  public init(seed: Int = 0) {
-    self.seed = seed
-  }
-
-  private var dots: [(x: Double, y: Double, color: Color, size: Double)] {
-    let palette: [Color] = [.green, .blue, .orange, .pink, .yellow, .purple]
-    var rng = UInt64(seed == 0 ? 42 : seed)
-    func next() -> Double {
-      rng = rng &* 6364136223846793005 &+ 1442695040888963407
-      return Double((rng >> 33) & 0xFFFF) / Double(0xFFFF)
-    }
-    return (0..<28).map { i in
-      (
-        x: next() * 220 - 110,
-        y: -next() * 120 - 10,
-        color: palette[i % palette.count],
-        size: 5 + next() * 6
-      )
-    }
-  }
-
-  public var body: some View {
-    ZStack {
-      ForEach(0..<dots.count, id: \.self) { i in
-        Circle()
-          .fill(dots[i].color)
-          .frame(width: dots[i].size, height: dots[i].size)
-          .offset(x: dots[i].x, y: dots[i].y)
-          .opacity(0.9)
-          .accessibilityHidden(true)
-      }
-    }
-    .allowsHitTesting(false)
-    .accessibilityHidden(true)
-  }
-}
+// (ConfettiBurst deleted with the other dead helpers above: zero production
+// call sites — the win state is a static banner, Reduce Motion safe by
+// construction.)

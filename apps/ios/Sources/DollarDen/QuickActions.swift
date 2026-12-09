@@ -33,12 +33,15 @@ import Foundation
 
     /// Route a tapped item: stage the launch in the inbox (cold-start safe)
     /// and wake the hosts — exactly one visible-tab host claims it.
+    /// Unknown types are ignored (never open a blank sheet for them).
     public static func handle(_ item: UIApplicationShortcutItem) {
       switch item.type {
       case logCoffeeType:
         QuickAddLaunchInbox.post(LogCoffeeRequest(payee: "Coffee"))
-      default:
+      case newExpenseType:
         QuickAddLaunchInbox.post(LogCoffeeRequest(payee: ""))
+      default:
+        break
       }
     }
   }

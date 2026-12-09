@@ -255,6 +255,9 @@ public struct TransactionsView: View {
                   onDelete: {
                     let undo = store.bulkDelete(ids: Array(selection.ids))
                     selection.removeAll()
+                    // A bulk op supersedes any pending single-row undo so
+                    // both banners never stack.
+                    singleUndo = nil
                     // Empty selections apply nothing — no banner, or "0
                     // transactions updated" would read as a real result.
                     if undo.appliedCount > 0 { lastUndo = (undo, "trashed") }
@@ -262,16 +265,19 @@ public struct TransactionsView: View {
                   onClear: { cleared in
                     let undo = store.bulkSetCleared(ids: Array(selection.ids), cleared: cleared)
                     selection.removeAll()
+                    singleUndo = nil
                     if undo.appliedCount > 0 { lastUndo = (undo, cleared ? "cleared" : "uncleared") }
                   },
                   onRecategorize: { categoryID in
                     let undo = store.bulkRecategorize(ids: Array(selection.ids), categoryID: categoryID)
                     selection.removeAll()
+                    singleUndo = nil
                     if undo.appliedCount > 0 { lastUndo = (undo, "recategorized") }
                   },
                   onReassign: { accountID in
                     let undo = store.bulkReassignAccount(ids: Array(selection.ids), accountID: accountID)
                     selection.removeAll()
+                    singleUndo = nil
                     if undo.appliedCount > 0 { lastUndo = (undo, "reassigned") }
                   }
                 )
@@ -279,12 +285,13 @@ public struct TransactionsView: View {
             }
           }
         }
-        // Amount-first quick-add (plan 03): the FAB is always visible — even
-        // with an empty register — so the first transaction is one tap away.
+        // Amount-first quick-add (plan 03): the FAB is one-thumb away — but
+        // never over the empty register (the inline Add button owns that
+        // state) and never over an undo banner.
         // It yields while an undo banner is up (banners sit below the List
         // in normal flow, outside scroll content, so the content margin
         // can't protect them).
-        if !selectMode, lastUndo == nil, singleUndo == nil {
+        if !selectMode, lastUndo == nil, singleUndo == nil, !store.aliveTransactions.isEmpty {
           Button {
             quickAddPayee = ""
             quickAddCents = nil
@@ -304,7 +311,7 @@ public struct TransactionsView: View {
           // List in normal flow, outside scroll content, so the 88pt
           // content margin can't protect it).
           .accessibilityLabel("Add transaction")
-          .accessibilityHint("Log spending, income, or a transfer")
+          .accessibilityHint("Log spending quickly. More options for transfer, split, check.")
         }
       }
       // Search stays attached at the top level (not on the List branch), so the
@@ -340,7 +347,7 @@ public struct TransactionsView: View {
               Label("Add transaction", systemImage: "plus")
             }
             .accessibilityLabel("Add transaction")
-            .accessibilityHint("Log spending, income, or a transfer")
+            .accessibilityHint("Log spending quickly. More options for transfer, split, check.")
           }
         }
         ToolbarItem(placement: .automatic) {
@@ -348,6 +355,9 @@ public struct TransactionsView: View {
           // the Trash pill did). Trash itself moved to the list footer.
           if !selectMode, !store.aliveTransactions.isEmpty {
             Button("Select") {
+              // Entering select mode clears any pending single-row undo so
+              // both banners never render together.
+              singleUndo = nil
               selectMode = true
               selection.removeAll()
             }
@@ -357,7 +367,10 @@ public struct TransactionsView: View {
       .sheet(isPresented: $showingQuickAdd) {
         QuickAddSheet(
           store: store, presetPayee: quickAddPayee, presetCents: quickAddCents,
-          onMoreOptions: { showingAdd = true })
+          onMoreOptions: { showingAdd = true },
+          onOpenBudget: {
+            DispatchQueue.main.async { router.tab = .budget }
+          })
       }
       .sheet(isPresented: $showingAdd) {
         TransactionEntrySheet(
@@ -463,6 +476,9 @@ public struct TransactionsView: View {
         .accessibilityHint("Show transaction details")
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
           Button(role: .destructive) {
+            // Replace semantics: a second swipe-to-delete while a banner is
+            // pending overwrites `singleUndo` — the older row stays
+            // recoverable via Trash; only its one-tap banner is gone.
             singleUndo = (tx.id, tx.payee)
             store.trashTransaction(id: tx.id)
           } label: {
@@ -554,13 +570,10 @@ public struct TransactionsView: View {
 
   /// Claim a staged quick-add launch (P1-3): only the visible tab's host
   /// claims, so hidden tabs never arm stale sheets. A sheet already open
-  /// claims-and-drops (the user is mid-add; nothing goes stale).
+  /// PRESERVES the payload for the next open (never drain mid-add).
   private func claimQuickAdd() {
     guard router.tab == .track else { return }
-    guard !showingQuickAdd else {
-      _ = QuickAddLaunchInbox.claim()
-      return
-    }
+    guard !showingQuickAdd else { return }
     guard let req = QuickAddLaunchInbox.claim() else { return }
     quickAddPayee = req.payee
     quickAddCents = req.cents

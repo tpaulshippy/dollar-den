@@ -136,12 +136,16 @@ public struct BulkUndoBanner: View {
       .buttonStyle(.plain)
       .accessibilityLabel("Dismiss")
     }
+    // Summary + container (not combine): VoiceOver announces the count, and
+    // Undo / Dismiss stay separately reachable.
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("\(appliedCount) transaction\(appliedCount == 1 ? "" : "s") updated")
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
         .fill(Color.secondary.opacity(0.12))
     )
-    // No `.combine` (matches SingleUndoBanner): Undo and Dismiss stay
+    // Not `.combine`: with `.contain` above, Undo and Dismiss stay
     // separately reachable for VoiceOver.
   }
 }

@@ -1,6 +1,10 @@
 import Foundation
 import SwiftUI
 
+#if canImport(UIKit)
+  import UIKit
+#endif
+
 // MARK: - Transaction detail (plan 12 §2)
 //
 // Read-first surface for one transaction: full field list, split breakdown
@@ -44,6 +48,52 @@ public struct TransactionDetailView: View {
 
   private var isPendingUpload: Bool {
     store.pendingUploadTransactionIDs.contains(transactionID)
+  }
+
+  /// This month's date range (same clamp as the entry sheets): a duplicate
+  /// stamped "today" stays inside the visible plan when today has rolled
+  /// past month-end.
+  private var monthRange: ClosedRange<Date>? {
+    let parts = store.month.monthKey.split(separator: "-").compactMap { Int($0) }
+    guard parts.count == 2 else { return nil }
+    var comps = DateComponents()
+    comps.year = parts[0]
+    comps.month = parts[1]
+    comps.day = 1
+    let calendar = Calendar.current
+    guard let start = calendar.date(from: comps),
+      let next = calendar.date(byAdding: .month, value: 1, to: start)
+    else { return nil }
+    return start...(next.addingTimeInterval(-1))
+  }
+
+  /// Duplicate-for-today (same creation path as QuickAddSheet.save):
+  /// check number rides along, the date clamps into the visible month, and
+  /// VoiceOver announces the result. The row lands alive (pending), so
+  /// Track's swipe-to-delete + single-undo still covers mistakes.
+  private func duplicateForToday(_ tx: BudgetTransaction) {
+    var today = Date()
+    if let range = monthRange {
+      today = min(max(today, range.lowerBound), range.upperBound)
+    }
+    store.addTransaction(
+      BudgetTransaction(
+        date: today,
+        payee: tx.payee,
+        categoryID: tx.categoryID,
+        amountCents: tx.amountCents,
+        note: tx.note,
+        checkNumber: tx.checkNumber,
+        cleared: false,
+        payeeID: tx.payeeID,
+        accountID: tx.accountID,
+        splits: tx.splits
+      ))
+    BudgetHaptics.light()
+    #if canImport(UIKit)
+      UIAccessibility.post(notification: .announcement, argument: "Duplicated for today")
+    #endif
+    dismiss()
   }
 
   public var body: some View {
@@ -162,25 +212,18 @@ public struct TransactionDetailView: View {
 
       Section("Actions") {
         if tx.transferID == nil, !tx.isOpeningBalance {
-          Button {
-            store.addTransaction(
-              BudgetTransaction(
-                date: Date(),
-                payee: tx.payee,
-                categoryID: tx.categoryID,
-                amountCents: tx.amountCents,
-                note: tx.note,
-                cleared: false,
-                payeeID: tx.payeeID,
-                accountID: tx.accountID,
-                splits: tx.splits
-              ))
-            BudgetHaptics.light()
-            dismiss()
-          } label: {
-            Label("Duplicate for today", systemImage: "plus.square.on.square")
+          if store.isClosed {
+            Text("This month is closed — open the current month to duplicate this transaction.")
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+          } else {
+            Button {
+              duplicateForToday(tx)
+            } label: {
+              Label("Duplicate for today", systemImage: "plus.square.on.square")
+            }
+            .accessibilityHint("Log this again as a new transaction dated today")
           }
-          .accessibilityHint("Log this again as a new transaction dated today")
         } else {
           Text("Opening and transfer rows can't be duplicated — add a fresh one instead.")
             .font(.footnote)
