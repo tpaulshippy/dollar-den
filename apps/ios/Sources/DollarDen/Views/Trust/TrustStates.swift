@@ -10,31 +10,45 @@ import SwiftUI
 
 // MARK: Empty state
 
-/// Calm centered empty state: icon + title + message + one optional action.
+/// Calm centered empty state: icon + title + message + up to two actions.
 /// Used by Budget (no plan yet), Accounts (no accounts), and anywhere a list
-/// would otherwise render blank.
+/// would otherwise render blank. `prominentAction` gives the primary action
+/// a bordered-prominent CTA for single-action first-run surfaces. Buttons
+/// carry no accessibility hint: the message stop already said it.
 public struct EmptyState: View {
   public var icon: String
   public var title: String
   public var message: String
   public var actionTitle: String?
   public var onAction: (() -> Void)?
+  public var actionIcon: String
+  public var prominentAction: Bool
   public var secondaryActionTitle: String?
   public var onSecondaryAction: (() -> Void)?
+  public var secondaryActionIcon: String
 
   public init(
     icon: String, title: String, message: String,
     actionTitle: String? = nil, onAction: (() -> Void)? = nil,
-    secondaryActionTitle: String? = nil,
-    onSecondaryAction: (() -> Void)? = nil
+    actionIcon: String = "plus.circle", prominentAction: Bool = false,
+    secondaryActionTitle: String? = nil, onSecondaryAction: (() -> Void)? = nil,
+    secondaryActionIcon: String = "folder.badge.plus"
   ) {
     self.icon = icon
     self.title = title
     self.message = message
     self.actionTitle = actionTitle
     self.onAction = onAction
+    self.actionIcon = actionIcon
+    self.prominentAction = prominentAction
     self.secondaryActionTitle = secondaryActionTitle
     self.onSecondaryAction = onSecondaryAction
+    self.secondaryActionIcon = secondaryActionIcon
+  }
+
+  private var hasPrimaryAction: Bool { actionTitle != nil && onAction != nil }
+  private var hasSecondaryAction: Bool {
+    secondaryActionTitle != nil && onSecondaryAction != nil
   }
 
   public var body: some View {
@@ -50,28 +64,37 @@ public struct EmptyState: View {
         .font(.footnote)
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.center)
-      if actionTitle != nil || secondaryActionTitle != nil {
+      if hasPrimaryAction || hasSecondaryAction {
         HStack(spacing: 20) {
           if let actionTitle, let onAction {
-            Button(action: onAction) {
-              Label(actionTitle, systemImage: "plus.circle")
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+            if prominentAction {
+              Button(action: onAction) {
+                Label(actionTitle, systemImage: actionIcon)
+                  .frame(minHeight: 44)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(.borderedProminent)
+            } else {
+              Button(action: onAction) {
+                Label(actionTitle, systemImage: actionIcon)
+                  .frame(minHeight: 44)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .foregroundStyle(.green)
             }
-            .accessibilityHint("\(actionTitle). \(message)")
           }
           if let secondaryActionTitle, let onSecondaryAction {
             Button(action: onSecondaryAction) {
-              Label(secondaryActionTitle, systemImage: "folder.badge.plus")
+              Label(secondaryActionTitle, systemImage: secondaryActionIcon)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .accessibilityHint("\(secondaryActionTitle). \(message)")
+            .buttonStyle(.plain)
+            .foregroundStyle(.green)
           }
         }
         .font(.footnote.bold())
-        .foregroundStyle(.green)
-        .buttonStyle(.plain)
         .padding(.top, 4)
       }
     }
@@ -116,9 +139,11 @@ public struct ErrorState: View {
         .foregroundStyle(.orange)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 6) {
-        Text("Something didn't load")
-          .font(.footnote.bold())
-          .foregroundStyle(.primary)
+        if !message.hasPrefix("Something didn't load") {
+          Text("Something didn't load")
+            .font(.footnote.bold())
+            .foregroundStyle(.primary)
+        }
         Text(message)
           .font(.footnote)
           .foregroundStyle(.secondary)
@@ -128,7 +153,6 @@ public struct ErrorState: View {
             .buttonStyle(.plain)
             .foregroundStyle(.blue)
             .frame(minHeight: 44)
-            .accessibilityHint("\(retryTitle). \(message)")
         }
       }
       Spacer()
@@ -156,46 +180,53 @@ public struct ErrorState: View {
 
 // MARK: Friendly error copy
 
-/// Single funnel for user-facing failure copy. Every surface (Budget banner,
-/// Settings sync, Devices, Insights) maps through here so raw system text —
-/// file names, errno strings, HTTP bodies — never reaches the screen.
+/// Funnel for user-facing failure copy at presentation surfaces that map
+/// typed errors or sanitize stored strings, so raw system text — file
+/// names, errno strings, HTTP bodies — never reaches the screen.
 ///
 /// Two entry points:
-/// - `message(for:)`: typed `Error` → calm sentence.
-/// - `sanitize(_:)`: legacy stored strings (which may embed a
-///   `localizedDescription` at the source) → calm sentence. Presentation
-///   layers call this as defense-in-depth without touching the stores.
+/// - `message(for:)`: typed `Error` → calm sentence (delegates to the
+///   engine mapper — see below).
+/// - `sanitize(_:)`: stored/legacy strings → calm sentence. Fail-closed:
+///   input is returned ONLY on an exact allowlist match (complete fixed
+///   strings this app itself produces) or an anchored full-string pattern;
+///   anything carrying system detail collapses to a fixed generic.
+///   Prefix pass-through is deliberately not used — a string that merely
+///   starts with friendly copy can smuggle detail after the prefix.
 public enum FriendlyError {
-  /// Prefixes that are already user-safe; `sanitize` passes them through.
-  static let safePrefixes = [
-    "Sync not enrolled",
-    "Sync already in progress",
-    "Sync paused",
-    "Sync failed — check your connection",
-    "Something didn't load",
-    "Couldn't load your saved data",
-    "Could not reach the server",
-    "Could not save",
-    "Could not generate an invite",
-    "Could not mint a server code",
-    "Code does not match",
-    "That text is not a Dollar Den invite",
-    "This code is for a different household",
-    "This device is not enrolled",
-    "The server needs a fresh code",
-    "Device joined",
-    "Sign-out didn't work",
-    "Couldn't load ",
-    // `SyncEngine.mappedSyncMessage` output (single source for typed sync
-    // failures — see `message(for:)`), so `sanitize` passes it through
-    // verbatim instead of collapsing its specifics into a generic.
-    "Device clock looks wrong",
-    "This device isn't set up for sync yet",
-    "Sync failed (HTTP",
-    "Sync failed. Check your connection",
-    "The server sent",
-    "Wipe partly completed",
+  /// Complete fixed strings this app produces verbatim (engine-mapper
+  /// outputs + sanitize's own outputs). Matched exactly, never by prefix.
+  static let exactSafe: Set<String> = [
+    // SyncEngine.mappedSyncMessage outputs
+    "Sync already in progress — try again in a moment.",
+    "Sync not enrolled for this household — open Devices and join with a fresh server code from the host.",
+    "Sync paused: the server asked this device to sign in again. Re-enroll it from Devices, then try again.",
+    "Sync paused: this device's clock is behind the server. Wait a few minutes and tap Sync now again — if it keeps failing, re-enroll the device.",
+    "This device isn't set up for sync yet — open Devices to enroll it.",
+    "Device clock looks wrong — check the date and time, then retry.",
+    "The server sent a response this app could not understand.",
+    "The server sent a corrupt message.",
+    "Sync failed. Check your connection and try again.",
+    // sanitize's own outputs (idempotence)
+    "Something didn't load — try again. Your data is safe on this device.",
+    "Couldn't load your saved data — your latest changes are still on this device. Try again.",
+    "Sign-out didn't work — your session was kept. Try again.",
   ]
+
+  /// Anchored full-string patterns for the engine mapper's two
+  /// parameterized outputs (HTTP code, wipe counts).
+  static let safePatterns: [NSRegularExpression] = [
+    try! NSRegularExpression(
+      pattern: #"^Sync failed \(HTTP \d+\)\. Check your connection and try again\.$"#),
+    try! NSRegularExpression(
+      pattern: #"^Wipe partly completed \(\d+ removed, \d+ left\)\. Run it again to finish the rest\.$"#),
+  ]
+
+  static func isSafe(_ text: String) -> Bool {
+    if exactSafe.contains(text) { return true }
+    let range = NSRange(text.startIndex..., in: text)
+    return safePatterns.contains { $0.firstMatch(in: text, range: range) != nil }
+  }
 
   /// Typed error → calm, actionable sentence. No technical detail.
   ///
@@ -209,13 +240,13 @@ public enum FriendlyError {
     SyncEngine.mappedSyncMessage(for: error)
   }
 
-  /// Stored/legacy string → user-safe sentence. Passes through copy that is
-  /// already friendly; collapses anything carrying system detail into a calm
-  /// generic that names where to go next.
+  /// Stored/legacy string → user-safe sentence. Passes through only exact
+  /// allowlisted copy (see `exactSafe`/`safePatterns`); collapses anything
+  /// carrying system detail into a calm generic in fixed wording.
   public static func sanitize(_ raw: String) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty { return "Something didn't load — try again. Your data is safe on this device." }
-    for prefix in safePrefixes where trimmed.hasPrefix(prefix) { return trimmed }
+    if isSafe(trimmed) { return trimmed }
     let lower = trimmed.lowercased()
     if lower.contains("could not read") || lower.contains("couldn't load")
       || lower.contains(".json") || lower.contains("corrupt")
@@ -224,10 +255,10 @@ public enum FriendlyError {
         "Couldn't load your saved data — your latest changes are still on this device. Try again."
     }
     if lower.contains("sync") {
-      if lower.contains("not enrolled") || lower.contains("403") { return safePrefixes[0] + " for this household — open Devices and join with a fresh server code from the host." }
-      if lower.contains("already") { return safePrefixes[1] + " — try again in a moment." }
-      if lower.contains("clock") || lower.contains("replay") || lower.contains("stranded") { return safePrefixes[2] + ": this device's clock is behind the server. Wait a few minutes and tap Sync now again — if it keeps failing, re-enroll the device." }
-      return safePrefixes[3] + " and try again. Your budget is safe on this device."
+      if lower.contains("not enrolled") || lower.contains("403") { return "Sync not enrolled for this household — open Devices and join with a fresh server code from the host." }
+      if lower.contains("already") { return "Sync already in progress — try again in a moment." }
+      if lower.contains("clock") || lower.contains("replay") || lower.contains("stranded") { return "Sync paused: this device's clock is behind the server. Wait a few minutes and tap Sync now again — if it keeps failing, re-enroll the device." }
+      return "Sync failed. Check your connection and try again."
     }
     if lower.contains("sign-out") || lower.contains("sign out") || lower.contains("signout") {
       return "Sign-out didn't work — your session was kept. Try again."
@@ -236,18 +267,25 @@ public enum FriendlyError {
   }
 }
 
-// MARK: Spend guidance (read-only)
-
 /// Nearing-limit helper for the calm-by-default overspend card. Pure
 /// derivation over already-loaded categories — no `EnvelopeMath` change, no
-/// I/O. A category is "nearing" when it has a positive plan, isn't over yet,
-/// and has burned `threshold` (default 85%) or more of it.
+/// I/O. A category is "nearing" when it is visible (`isHidden` excluded —
+/// hidden rows warn via their own section, not here), has a plan of at
+/// least `minimumPlanCents` (default $10; below that the warning is
+/// noise), isn't over yet, and has burned `threshold` (default 85%) or
+/// more of it. Callers pass non-income categories (mirroring
+/// `EnvelopeMath.overspentCategories`); an out-of-range threshold yields
+/// no guidance rather than nonsense.
 public enum SpendGuidance {
   public static func nearingLimit(
-    _ categories: [BudgetCategory], threshold: Double = 0.85
+    _ categories: [BudgetCategory], threshold: Double = 0.85,
+    minimumPlanCents: Int = 1_000
   ) -> [(category: BudgetCategory, percentUsed: Double)] {
-    categories.compactMap { category in
-      guard category.planned > 0, !category.isOverspent else { return nil }
+    guard threshold > 0, threshold <= 1 else { return [] }
+    return categories.compactMap { category in
+      guard !category.isHidden, category.planned >= minimumPlanCents,
+        !category.isOverspent
+      else { return nil }
       let frac = Double(category.spent) / Double(category.planned)
       guard frac >= threshold else { return nil }
       return (category, frac)
@@ -265,10 +303,15 @@ public enum TrustCopy {
     "Your budget lives on this device — sync just shares it with your other devices."
   public static let accountsEmptyTitle = "Track where your money lives"
   public static let accountsEmptyMessage =
-    "Add your checking, savings, or cash — balances always derive from your starting amount plus every transaction, so they can't drift."
+    "Add your checking, savings, or cash — balances update automatically with every transaction."
   public static let devicesInviteNote =
     "Link another one of your devices. The code holds the key to your budget — anyone who scans it can read everything. Only share it with a device you own."
-  public static let noRoomToCover =
-    "No category has room right now — lower a planned amount first, or adjust the over-budget plan itself."
+  /// Settings-row reassurance (the enrollment sheet carries the fuller
+  /// warning above; wording differs deliberately).
+  public static let devicesCodeNote =
+    "No password needed — the code is the login. Only share it with a device you own."
+  public static func noRoomToCover(targetName: String) -> String {
+    "No category has room to cover \(targetName) yet — lower a planned amount first, then try again."
+  }
   public static let coverIntro = "Move budgeted money from a category with room to cover the gap."
 }

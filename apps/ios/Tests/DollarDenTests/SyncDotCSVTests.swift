@@ -212,13 +212,14 @@ final class SyncDotCSVTests: XCTestCase {
       SyncEngine.mappedSyncMessage(for: SyncClient.SyncError.http(500))
         .contains("HTTP 500"))
     // Enroll-side HTTP statuses keep their code (403 routes to Devices
-    // above; 401 stays a retryable auth failure, never enrollment copy).
+    // above), except 401: the remedy is re-enrollment, not a retry.
     XCTAssertTrue(
       SyncEngine.mappedSyncMessage(for: DeviceAuth.AuthError.http(503))
         .contains("HTTP 503"))
     let auth401 = SyncEngine.mappedSyncMessage(for: DeviceAuth.AuthError.http(401))
-    XCTAssertTrue(auth401.contains("HTTP 401"))
-    XCTAssertFalse(auth401.contains("Devices"))
+    XCTAssertTrue(auth401.contains("Devices"))
+    XCTAssertTrue(auth401.contains("sign in again"))
+    XCTAssertFalse(auth401.contains("HTTP 401"))
   }
 
   func testMappedCopyNeverLeaksUnknownDetails() {

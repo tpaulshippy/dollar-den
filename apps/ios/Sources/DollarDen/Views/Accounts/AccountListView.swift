@@ -105,7 +105,8 @@ public struct AccountListView: View {
       title: TrustCopy.accountsEmptyTitle,
       message: TrustCopy.accountsEmptyMessage,
       actionTitle: "Add account",
-      onAction: { showingAdd = true }
+      onAction: { showingAdd = true },
+      prominentAction: true
     )
   }
 

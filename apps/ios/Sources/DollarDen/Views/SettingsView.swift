@@ -235,7 +235,7 @@ public struct SettingsView: View {
           }
           .tint(.primary)
           .accessibilityHint("Show the device enrollment screen")
-          Text("No password needed — the code is the login. Only share it with a device you own.")
+          Text(TrustCopy.devicesCodeNote)
             .font(.footnote)
             .foregroundStyle(.secondary)
         }
@@ -266,7 +266,7 @@ public struct SettingsView: View {
           if let exportError {
             Label(exportError, systemImage: "exclamationmark.triangle")
               .font(.footnote)
-              .foregroundStyle(.red)
+              .foregroundStyle(.orange)
           }
         }
         Section("About") {

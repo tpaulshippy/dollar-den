@@ -131,6 +131,9 @@ public final class SyncEngine: ObservableObject {
           "Wipe partly completed (\(stored.count) removed, \(failed.count) left). Run it again to finish the rest."
       case .malformedMessage:
         return "The server sent a corrupt message."
+      case .http(401):
+        return
+          "Sync paused: the server asked this device to sign in again. Re-enroll it from Devices, then try again."
       case .http(let code):
         return "Sync failed (HTTP \(code)). Check your connection and try again."
       }
@@ -139,9 +142,14 @@ public final class SyncEngine: ObservableObject {
       return "This device isn't set up for sync yet — open Devices to enroll it."
     }
     if let authError = error as? DeviceAuth.AuthError, case .http(let code) = authError {
-      // 403 already routed to Devices guidance above; every other enroll
+      // 403 already routed to Devices guidance above; 401 gets the same
+      // re-enroll remedy as the SyncClient branch; every other enroll
       // HTTP status keeps its code (mirrors the SyncClient .http branch)
       // without interpolating any server payload.
+      if code == 401 {
+        return
+          "Sync paused: the server asked this device to sign in again. Re-enroll it from Devices, then try again."
+      }
       return "Sync failed (HTTP \(code)). Check your connection and try again."
     }
     return "Sync failed. Check your connection and try again."

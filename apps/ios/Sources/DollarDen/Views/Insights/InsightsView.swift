@@ -229,9 +229,9 @@ public struct InsightsView: View {
           loadedKeys.append(k)
         } catch {
           // Surface instead of swallowing (P1-3): the trend still renders
-          // the months that did load. Raw detail never reaches the screen —
-          // `FriendlyError` keeps the calm generic.
-          loadError = FriendlyError.sanitize("Couldn't load \(k)")
+          // the months that did load. Fixed copy only — the raw error and
+          // its file detail never reach the screen.
+          loadError = "Couldn't load every month — the trend below may be incomplete."
         }
       }
     }

@@ -74,7 +74,7 @@ final class TrustErrorMappingTests: XCTestCase {
   func testSanitizeCollapsesRawSyncFailure() {
     let raw = "Sync failed: Response status code was unacceptable: 500."
     let clean = FriendlyError.sanitize(raw)
-    XCTAssertTrue(clean.contains("check your connection"))
+    XCTAssertTrue(clean.contains("Check your connection"))
     XCTAssertFalse(clean.contains("500"))
   }
 
@@ -112,5 +112,123 @@ final class TrustErrorMappingTests: XCTestCase {
     let nearing = SpendGuidance.nearingLimit([warm, hot])
     XCTAssertEqual(nearing.map(\.category.name), ["Hot", "Warm"])
     XCTAssertEqual(nearing[0].percentUsed, 0.99, accuracy: 0.001)
+  }
+
+  // MARK: - Typed mapping (engine-delegated cases)
+
+  func testSync401MapsToReenrollGuidance() {
+    let message = FriendlyError.message(for: SyncClient.SyncError.http(401))
+    XCTAssertTrue(message.contains("Devices"))
+    XCTAssertTrue(message.contains("sign in again"))
+    XCTAssertFalse(message.contains("HTTP 401"))
+  }
+
+  func testAuth401MapsToReenrollGuidance() {
+    let message = FriendlyError.message(for: DeviceAuth.AuthError.http(401))
+    XCTAssertTrue(message.contains("Devices"))
+    XCTAssertTrue(message.contains("sign in again"))
+  }
+
+  func testClockDriftMapsToDateTimeCopy() {
+    let message = FriendlyError.message(for: SyncClient.SyncError.clockDrift)
+    XCTAssertTrue(message.contains("date and time"))
+  }
+
+  func testDecodeMapsToServerResponseCopy() {
+    let message = FriendlyError.message(
+      for: SyncClient.SyncError.decode(NSError(domain: "test", code: 1)))
+    XCTAssertTrue(message.contains("could not understand"))
+  }
+
+  func testMalformedMapsToCorruptCopyWithoutBlob() {
+    let message = FriendlyError.message(
+      for: SyncClient.SyncError.malformedMessage("aGVsbG8tdG9rZW4"))
+    XCTAssertEqual(message, "The server sent a corrupt message.")
+    XCTAssertFalse(message.contains("aGVsbG8"))
+  }
+
+  func testPartialWipeIncludesCounts() {
+    let message = FriendlyError.message(
+      for: SyncClient.SyncError.partialWipe(stored: ["a"], failed: ["b", "c"]))
+    XCTAssertTrue(message.contains("1 removed, 2 left"))
+  }
+
+  func testAuthMissingIdentityMapsToDevices() {
+    let message = FriendlyError.message(for: DeviceAuth.AuthError.missingIdentity)
+    XCTAssertTrue(message.contains("Devices"))
+  }
+
+  // MARK: - Sanitize branches + fail-closed pass-through
+
+  func testSanitizeSyncNotEnrolledBranch() {
+    let clean = FriendlyError.sanitize("Sync failed: device not enrolled (403)")
+    XCTAssertTrue(clean.contains("fresh server code"))
+  }
+
+  func testSanitizeSyncAlreadyBranch() {
+    let clean = FriendlyError.sanitize("sync already in progress on this device")
+    XCTAssertEqual(clean, "Sync already in progress — try again in a moment.")
+  }
+
+  func testSanitizeSignOutBranch() {
+    let clean = FriendlyError.sanitize("Sign-out failed (NSCocoaErrorDomain 123)")
+    XCTAssertTrue(clean.contains("session was kept"))
+    XCTAssertFalse(clean.contains("Cocoa"))
+  }
+
+  func testSanitizeGenericFallthrough() {
+    let clean = FriendlyError.sanitize("The flux capacitor overflowed")
+    XCTAssertTrue(clean.contains("Something didn't load"))
+  }
+
+  func testSanitizeNeverPassesThroughByPrefix() {
+    // Adversarial: friendly prefix + smuggled detail after it must collapse.
+    XCTAssertFalse(
+      FriendlyError.sanitize("Couldn't load budget-2026-12.json: (Cocoa error 260.)").contains(".json"))
+    XCTAssertFalse(
+      FriendlyError.sanitize("Sync failed (HTTP 403). Detail: token=xyz").contains("token="))
+    XCTAssertFalse(
+      FriendlyError.sanitize("The server sent a corrupt message (aGVsbG8tdG9rZW4)").contains("aGVsbG8"))
+    XCTAssertFalse(
+      FriendlyError.sanitize("Could not mint a server code (Cocoa error 4012.)").contains("Cocoa"))
+  }
+
+  func testSanitizePassesEngineCopyThroughVerbatim() {
+    let errors: [Error] = [
+      SyncClient.SyncError.http(403),
+      SyncClient.SyncError.replayStranded,
+      SyncClient.SyncError.http(500),
+      SyncClient.SyncError.partialWipe(stored: ["a"], failed: ["b"]),
+      SyncClient.SyncError.malformedMessage("blob"),
+    ]
+    for error in errors {
+      let mapped = FriendlyError.message(for: error)
+      XCTAssertEqual(FriendlyError.sanitize(mapped), mapped)
+    }
+  }
+
+  // MARK: - Nearing-limit edges
+
+  func testNearingExcludesHiddenCategories() {
+    var hidden = category(name: "Hidden", planned: 10_000, spent: 9_500)
+    hidden.isHidden = true
+    XCTAssertTrue(SpendGuidance.nearingLimit([hidden]).isEmpty)
+  }
+
+  func testNearingExcludesNegativeSpend() {
+    let refund = category(name: "Refund", planned: 10_000, spent: -500)
+    XCTAssertTrue(SpendGuidance.nearingLimit([refund]).isEmpty)
+  }
+
+  func testNearingIncludesExactlyAtPlan() {
+    let full = category(name: "Full", planned: 10_000, spent: 10_000)
+    XCTAssertEqual(SpendGuidance.nearingLimit([full]).map(\.category.name), ["Full"])
+  }
+
+  func testNearingRespectsMinimumPlanFloor() {
+    let tiny = category(name: "Tiny", planned: 999, spent: 900)
+    let atFloor = category(name: "Floor", planned: 1_000, spent: 900)
+    XCTAssertEqual(
+      SpendGuidance.nearingLimit([tiny, atFloor]).map(\.category.name), ["Floor"])
   }
 }

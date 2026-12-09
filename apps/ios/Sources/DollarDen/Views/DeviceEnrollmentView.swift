@@ -103,7 +103,7 @@ public struct DeviceEnrollmentView: View {
         if let serverError {
           Text(serverError)
             .font(.footnote)
-            .foregroundStyle(.red)
+            .foregroundStyle(.orange)
         }
       }
       Section("Join with a code") {
@@ -375,13 +375,8 @@ public struct DeviceEnrollmentView: View {
       serverError =
         "This device is not enrolled for the household — join it with a server code first."
     } catch {
-      let detail = String(error.localizedDescription.prefix(120))
-      if detail.isEmpty {
-        serverError = "Could not mint a server code — check the connection and try again."
-      } else {
-        serverError =
-          "Could not mint a server code (\(detail)) — check the connection and try again."
-      }
+      // Fixed copy only: system detail never reaches the screen.
+      serverError = "Could not mint a server code — check the connection and try again."
     }
   }
 
