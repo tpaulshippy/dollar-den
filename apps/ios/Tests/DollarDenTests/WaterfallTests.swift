@@ -487,16 +487,183 @@ final class WaterfallTests: XCTestCase {
     XCTAssertEqual(biweekly.cadence, .custom(days: 14))
     XCTAssertEqual(biweekly.weeklyAmount, 1_000)
     XCTAssertEqual(biweekly.behavior, .setAsideAnother)
-    // Every-2-weeks ≈ 2 periods in a 30-day month.
+    // January has 31 days → ceil(31/14) = 3 periods.
     let biweeklyNeed = TargetMath.need(
       for: biweekly, categoryID: id, now: noon(2026, 1, 15), calendar: utc)
-    XCTAssertEqual(biweeklyNeed.needThisMonth, 2_000)
-    XCTAssertEqual(biweeklyNeed.behind, 2_000)
+    XCTAssertEqual(biweeklyNeed.needThisMonth, 3_000)
+    XCTAssertEqual(biweeklyNeed.behind, 3_000)
 
     let avg = TargetMath.averagePreset(id: id, lastThreeMonthsSpent: [9_000, 12_000, 9_000])
     XCTAssertEqual(avg.targetAmount, 10_000)
     XCTAssertEqual(avg.behavior, .setAsideAnother)
     XCTAssertEqual(
       TargetMath.averagePreset(id: id, lastThreeMonthsSpent: []).targetAmount, 0)
+  }
+
+  // MARK: - Review fixes: real month lengths, sane fallbacks, tolerance
+
+  func testCustomUsesRealMonthLength() {
+    // Same 14-day cadence, different months: 31-day January holds 3
+    // periods, 28-day February 2026 holds 2.
+    let state = FundState(
+      id: UUID(), isFund: true, targetAmount: 1_000,
+      cadence: .custom(days: 14), behavior: .setAsideAnother,
+      weeklyAmount: 1_000)
+    let jan = TargetMath.need(
+      for: state, categoryID: state.id, now: noon(2026, 1, 15), calendar: utc)
+    XCTAssertEqual(jan.needThisMonth, 3_000)
+    let feb = TargetMath.need(
+      for: state, categoryID: state.id, now: noon(2026, 2, 15), calendar: utc)
+    XCTAssertEqual(feb.needThisMonth, 2_000)
+  }
+
+  func testCustomDegenerateDaysClampsToOnePeriod() {
+    // Hand-built days <= 0 (the decoder never produces these) must not
+    // trap or explode: exactly one period, gross ≈ target.
+    for days in [0, -7] {
+      let state = FundState(
+        id: UUID(), isFund: true, targetAmount: 9_000,
+        cadence: .custom(days: days), behavior: .setAsideAnother,
+        weeklyAmount: 1_000)
+      let need = TargetMath.need(
+        for: state, categoryID: state.id, now: noon(2026, 1, 15), calendar: utc)
+      XCTAssertEqual(need.needThisMonth, 1_000, "days=\(days)")
+    }
+    // Missing per-period amount spreads the target instead of demanding
+    // the full target per period.
+    let noAmount = FundState(
+      id: UUID(), isFund: true, targetAmount: 9_000,
+      cadence: .custom(days: 14), behavior: .setAsideAnother)
+    let jan = TargetMath.need(
+      for: noAmount, categoryID: noAmount.id, now: noon(2026, 1, 15), calendar: utc)
+    XCTAssertEqual(jan.needThisMonth, 9_000, "ceil(9_000/3) * 3")
+    let feb = TargetMath.need(
+      for: noAmount, categoryID: noAmount.id, now: noon(2026, 2, 15), calendar: utc)
+    XCTAssertEqual(feb.needThisMonth, 9_000, "ceil(9_000/2) * 2")
+  }
+
+  func testWeeklyWithoutAmountSpreadsTarget() {
+    // $300 target, no per-week amount, Jan 15 → 3 weeks left: per-week
+    // falls back to ceil(300/3) = $100, gross ≈ target — never 3× target.
+    let state = FundState(
+      id: UUID(), isFund: true, targetAmount: 30_000,
+      cadence: .weekly, behavior: .setAsideAnother)
+    let need = TargetMath.need(
+      for: state, categoryID: state.id, now: noon(2026, 1, 15), calendar: utc)
+    XCTAssertEqual(need.needThisMonth, 30_000)
+    // Explicit per-week amounts still multiply out.
+    let explicit = FundState(
+      id: UUID(), isFund: true, targetAmount: 30_000,
+      cadence: .weekly, behavior: .setAsideAnother, weeklyAmount: 10_000)
+    XCTAssertEqual(
+      TargetMath.need(for: explicit, categoryID: explicit.id,
+                      now: noon(2026, 1, 15), calendar: utc).needThisMonth,
+      30_000)
+  }
+
+  func testByDateSpentSensitivity() {
+    // $720 due Jun 1, $600 saved at month start (Jan 15 → 6 months):
+    // pace is $20/mo. Mid-month spending that drops savings to $500
+    // raises the share — the envelope is read live.
+    let state = FundState(
+      id: UUID(), isFund: true, targetAmount: 72_000,
+      cadence: .monthly, behavior: .byDate,
+      targetDate: noon(2026, 6, 1))
+    let calm = TargetMath.need(
+      for: state, categoryID: state.id,
+      carryIn: 60_000, fundedThisMonth: 0,
+      now: noon(2026, 1, 15), calendar: utc)
+    XCTAssertEqual(calm.needThisMonth, 2_000)
+    let spent = TargetMath.need(
+      for: state, categoryID: state.id,
+      carryIn: 60_000, fundedThisMonth: 0, savedSoFar: 50_000,
+      now: noon(2026, 1, 15), calendar: utc)
+    XCTAssertEqual(spent.needThisMonth, 3_667, "ceil(22_000/6)")
+    XCTAssertGreaterThan(spent.needThisMonth, calm.needThisMonth)
+  }
+
+  func testByDateDatelessFundsFullRemainingNow() {
+    // No date → nothing to pace against: the whole outstanding total is
+    // due this month by construction (documented in TargetMath.need).
+    let state = FundState(
+      id: UUID(), isFund: true, targetAmount: 72_000,
+      cadence: .monthly, behavior: .byDate)
+    let need = TargetMath.need(
+      for: state, categoryID: state.id,
+      carryIn: 12_000, fundedThisMonth: 0,
+      now: noon(2026, 1, 15), calendar: utc)
+    XCTAssertEqual(need.needThisMonth, 60_000)
+    XCTAssertEqual(need.behind, 60_000)
+  }
+
+  func testMismatchedTargetFieldsDecodeTolerant() throws {
+    // Type-mismatched targetDate/weeklyAmount (newer schema) must read as
+    // nil — like cadence/behavior — never fail the row, let alone the file.
+    let json = """
+      {"id":"\(UUID().uuidString)","isFund":true,"targetAmount":50000,
+       "targetDate":true,"weeklyAmount":"weekly",
+       "isFavorite":false,"tombstone":false,"updatedAt":725846400.0}
+      """.data(using: .utf8)!
+    let row = try JSONDecoder().decode(FundState.self, from: json)
+    XCTAssertTrue(row.isFund)
+    XCTAssertNil(row.targetDate)
+    XCTAssertNil(row.weeklyAmount)
+  }
+
+  func testDuplicateNeedIDsKeepMaxBehind() {
+    let cat = BudgetCategory(name: "T", planned: 0)
+    let month = monthWith([cat])
+    let needs = [
+      TargetNeed(categoryID: cat.id, needThisMonth: 1_000, priority: 2),
+      TargetNeed(categoryID: cat.id, needThisMonth: 9_000, priority: 2),
+    ]
+    // Must not trap on the duplicate key; the largest behind wins.
+    let allocs = EnvelopeMath.waterfall(month: month, needs: needs, available: 20_000)
+    XCTAssertEqual(allocs.count, 1)
+    XCTAssertEqual(allocs[0].amount, 9_000)
+    XCTAssertEqual(allocs[0].bucket, .targets)
+  }
+
+  func testCoverSuggestionsNeverTapIncome() {
+    let debtor = BudgetCategory(name: "Blown", planned: 10_000, spent: 13_000) // −3k
+    // Income-group leftover (+5k remaining) is money IN, not assignable cash.
+    let incomeCat = BudgetCategory(name: "Salary", planned: 10_000, spent: 5_000)
+    let donor = BudgetCategory(name: "Calm", planned: 10_000, spent: 5_000) // +5k
+    let month = BudgetMonth(monthKey: "2026-12", groups: [
+      CategoryGroup(name: "Income", categories: [incomeCat]),
+      CategoryGroup(name: "Spending", categories: [debtor, donor]),
+    ])
+    let moves = EnvelopeMath.coverSuggestions(month: month)
+    XCTAssertEqual(moves.count, 1)
+    XCTAssertEqual(moves[0].to, debtor.id)
+    XCTAssertEqual(moves[0].from, donor.id, "income must never donate")
+    XCTAssertEqual(moves[0].amount, 3_000)
+  }
+
+  func testAmountBucketsFundBiggestWantFirst() {
+    // Partial cap: available covers only the first of two bills.
+    let big = BudgetCategory(name: "Big", planned: 0)
+    let small = BudgetCategory(name: "Small", planned: 0)
+    let month = monthWith([big, small])
+    let allocs = EnvelopeMath.waterfall(
+      month: month, scheduledBills: [small.id: 1_000, big.id: 5_000],
+      available: 3_000)
+    XCTAssertEqual(allocs.count, 1)
+    XCTAssertEqual(allocs[0].categoryID, big.id)
+    XCTAssertEqual(allocs[0].amount, 3_000)
+    XCTAssertEqual(allocs[0].bucket, .bills)
+    // Same shape for the other amount-driven lanes.
+    let cc = EnvelopeMath.waterfall(
+      month: month, ccUnderfunded: [small.id: 1_000, big.id: 5_000],
+      available: 3_000)
+    XCTAssertEqual(cc.map(\.categoryID), [big.id])
+    let last = EnvelopeMath.waterfall(
+      month: month, lastMonthAssigned: [small.id: 1_000, big.id: 5_000],
+      available: 3_000)
+    XCTAssertEqual(last.map(\.categoryID), [big.id])
+    let avg = EnvelopeMath.waterfall(
+      month: month, averageSpent: [small.id: 1_000, big.id: 5_000],
+      available: 3_000)
+    XCTAssertEqual(avg.map(\.categoryID), [big.id])
   }
 }

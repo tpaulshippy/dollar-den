@@ -3165,11 +3165,32 @@ public final class BudgetStore: ObservableObject {
   /// the dated total off month-start savings. The balancer sheet diffs these
   /// against `available` via `EnvelopeMath.waterfall`, then commits with
   /// `applyWaterfall` in one batch.
+  ///
+  /// Carry threading (P1-1): stacking lanes need NEW money this month
+  /// (`fundedThisMonth = max(0, planned − carryIn)`), not the raw `planned`
+  /// which already contains the carried leftover after rollover drafts
+  /// (`planned = max(0, priorPlanned + carry)`). Without the subtraction the
+  /// `byDate` pace base collapses (`base = max(0, remaining − planned) = 0`)
+  /// and `setAsideAnother` double-counts the carry every month.
+  ///
+  /// - `carryIn`: month-start leftover per category (from the rollover
+  ///   preview/draft). Defaults to `[:]` (unknown → 0), which preserves the
+  ///   exact legacy single-month behavior; pass the real carry map once the
+  ///   caller threads it so cross-month `byDate` totals pace down
+  ///   (`base = remaining − newMoney` nets carry minus spend).
+  /// - `refillUpTo` keeps the legacy proxy (`carryIn: remaining`,
+  ///   `fundedThisMonth: 0`): the current envelope already nets
+  ///   carry + funded − spend, which is the top-up semantic.
   public func targetNeeds(
+    carryIn: [UUID: Int] = [:],
     now: Date = Date(), calendar: Calendar = .current
   ) -> [TargetNeed] {
     liveFunds.map { (category, state) in
       let remaining = max(0, category.remaining)
+      // Month-start leftover for this category (floored; unknown → 0).
+      let carry = max(0, carryIn[category.id] ?? 0)
+      // New money assigned this month only — the stacking lanes' `funded`.
+      let newMoney = max(0, category.planned - carry)
       switch state.behavior ?? .refillUpTo {
       case .refillUpTo:
         return TargetMath.need(
@@ -3178,11 +3199,11 @@ public final class BudgetStore: ObservableObject {
       case .setAsideAnother:
         return TargetMath.need(
           for: state, categoryID: category.id,
-          fundedThisMonth: category.planned, now: now, calendar: calendar)
+          fundedThisMonth: newMoney, now: now, calendar: calendar)
       case .byDate:
         return TargetMath.need(
           for: state, categoryID: category.id,
-          fundedThisMonth: category.planned, savedSoFar: remaining,
+          fundedThisMonth: newMoney, savedSoFar: remaining,
           now: now, calendar: calendar)
       }
     }
@@ -3191,29 +3212,61 @@ public final class BudgetStore: ObservableObject {
   /// Commit a waterfall preview (plan 01 §2) in ONE batch: every allocation
   /// adds to its category's `planned`, one structure clock bump, one outbox
   /// batch (one `.plan` envelope per touched category), one snapshot write.
-  /// Unknown ids and non-positive amounts are skipped. Returns how many
-  /// categories were funded.
+  /// Unknown ids, non-positive amounts, income-group categories, hidden
+  /// categories, and categories missing from this month are skipped (P2-1:
+  /// only live expense envelopes are fundable). Totals are summed per
+  /// category in deterministic `uuidString` order and envelopes emit in that
+  /// same order, so concurrent commits converge. Returns how many categories
+  /// were funded.
   ///
-  /// Capping is the caller's job (`EnvelopeMath.waterfall(available:)`
-  /// pre-caps the preview): this method deliberately does NOT clamp to
-  /// `leftToAssign`, because over-budget is a legal state (the hero has an
-  /// explicit "over" reading) and the store must stay able to represent it.
+  /// Capping contract (P1-4/P1-5): the preview
+  /// (`EnvelopeMath.waterfall(available:)`) already caps each step to the
+  /// remaining `available`, but a preview computed against a STALE `available`
+  /// must not overdraw `To Assign` on commit. Pass the FRESHLY recomputed
+  /// `available` (`max(0, leftToAssign)` at apply time) and this method caps
+  /// the summed per-category totals against it in deterministic order
+  /// (first-listed wins the remaining cap; remainder is dropped). `nil`
+  /// (the default, kept for legacy/tests) applies unchecked — over-budget
+  /// stays representable on this path, so new callers should always pass a
+  /// live value. Over-budget remains representable — use `setPlanned` for an
+  /// explicit over-assign, not this path.
   @discardableResult
-  public func applyWaterfall(_ allocations: [EnvelopeMath.WaterfallAllocation]) -> Int {
+  public func applyWaterfall(
+    _ allocations: [EnvelopeMath.WaterfallAllocation], available: Int? = nil
+  ) -> Int {
     guard !isClosed else { return 0 }
+    let incomeIDs = Set(
+      month.groups.filter(\.isIncomeGroup).flatMap(\.categories).map(\.id))
+    let hiddenIDs = Set(
+      month.groups.flatMap(\.categories).filter(\.isHidden).map(\.id))
     var totals: [UUID: Int] = [:]
     for alloc in allocations where alloc.amount > 0 {
       guard findCategory(id: alloc.categoryID) != nil else { continue }
+      guard !incomeIDs.contains(alloc.categoryID) else { continue }
+      guard !hiddenIDs.contains(alloc.categoryID) else { continue }
       totals[alloc.categoryID, default: 0] += alloc.amount
     }
     guard !totals.isEmpty else { return 0 }
-    for (id, amount) in totals {
+    // Safety cap against a stale preview (P1-4): only when the caller passes
+    // a live `available`. Deterministic: smallest uuidString claims first.
+    var cap = max(0, available ?? Int.max)
+    var capped: [(UUID, Int)] = []
+    for id in totals.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+      guard cap > 0 else { break }
+      let amount = min(totals[id] ?? 0, cap)
+      guard amount > 0 else { continue }
+      capped.append((id, amount))
+      // `Int.max` means unchecked: never underflows, never caps.
+      cap = available == nil ? cap : cap - amount
+    }
+    guard !capped.isEmpty else { return 0 }
+    for (id, amount) in capped {
       mutateCategory(id: id) { $0.planned += amount }
     }
     structureVersion = max(Date(), structureVersion.addingTimeInterval(0.001))
-    outbox.append(contentsOf: totals.map { (.plan(categoryID: $0.key, cents: findCategory(id: $0.key)?.planned ?? 0), month.monthKey) })
+    outbox.append(contentsOf: capped.map { (.plan(categoryID: $0.0, cents: findCategory(id: $0.0)?.planned ?? 0), month.monthKey) })
     persistSnapshot()
-    return totals.count
+    return capped.count
   }
 
   /// Cover every overspend from the cheapest funded source (plan 01 §5) in
@@ -3226,10 +3279,30 @@ public final class BudgetStore: ObservableObject {
     guard !isClosed else { return [] }
     let moves = EnvelopeMath.coverSuggestions(month: month, priority: priority)
     guard !moves.isEmpty else { return [] }
+    let incomeIDs = Set(
+      month.groups.filter(\.isIncomeGroup).flatMap(\.categories).map(\.id))
+    var applied: [EnvelopeMath.CoverMove] = []
     for move in moves {
-      mutateCategory(id: move.from) { $0.planned -= move.amount }
-      mutateCategory(id: move.to) { $0.planned += move.amount }
+      // Income sources never fund covers (income surplus is money IN, never
+      // cover fuel; debtors are already expense-only via
+      // `overspentCategories`). Same-side no-ops skip.
+      guard move.from != move.to, move.amount > 0 else { continue }
+      guard !incomeIDs.contains(move.from), !incomeIDs.contains(move.to) else { continue }
+      guard let source = findCategory(id: move.from), let target = findCategory(id: move.to)
+      else { continue }
+      // Live re-clamp: earlier moves in this batch already shifted balances,
+      // so each amount re-derives from live `remaining`/hole. A donor's
+      // `planned` can never drop below its `spent` (and never negative when
+      // `spent >= 0` — `EnvelopeMath` floors the same way). Skipped moves
+      // leave their hole uncovered (same partial-fill contract).
+      let hole = max(0, target.spent - target.planned)
+      let amount = max(0, min(move.amount, source.remaining, hole))
+      guard amount > 0 else { continue }
+      mutateCategory(id: move.from) { $0.planned -= amount }
+      mutateCategory(id: move.to) { $0.planned += amount }
+      applied.append(EnvelopeMath.CoverMove(from: move.from, to: move.to, amount: amount))
     }
+    guard !applied.isEmpty else { return [] }
     structureVersion = max(Date(), structureVersion.addingTimeInterval(0.001))
     var seen = Set<UUID>()
     var writes: [(change: OutboxChange, monthKey: String)] = []

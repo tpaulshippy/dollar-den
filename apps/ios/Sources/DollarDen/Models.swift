@@ -691,8 +691,10 @@ public struct FundState: Codable, Equatable, Identifiable {
     tombstone = try c.decodeIfPresent(Bool.self, forKey: .tombstone) ?? false
     cadence = try? c.decodeIfPresent(TargetCadence.self, forKey: .cadence)
     behavior = try? c.decodeIfPresent(TargetBehavior.self, forKey: .behavior)
-    targetDate = try c.decodeIfPresent(Date.self, forKey: .targetDate)
-    weeklyAmount = try c.decodeIfPresent(Int.self, forKey: .weeklyAmount)
+    // Type-mismatched dates/amounts (newer schema) fall back to nil — like
+    // cadence/behavior above — so one bad value never fails the month load.
+    targetDate = (try? c.decodeIfPresent(Date.self, forKey: .targetDate)) ?? nil
+    weeklyAmount = (try? c.decodeIfPresent(Int.self, forKey: .weeklyAmount)) ?? nil
     updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
   }
 
@@ -816,10 +818,15 @@ public enum TargetMath {
   ///   `carryIn + fundedThisMonth`); the month-start base subtracts this
   ///   month's funding back out so a fully-funded month reads `behind == 0`.
   ///
-  /// `byDate` is envelope-blind, not spend-blind: the pace reads the current
+  /// `byDate` is envelope-aware, not spend-blind: the pace reads the current
   /// envelope (`savedSoFar`, i.e. what is actually in it), so mid-month
   /// spending lowers savings and raises the share — but there is no
   /// spend-rate projection, saving is assumed linear from here to `due`.
+  ///
+  /// A dateless `byDate` (`targetDate == nil`) funds the full remaining now
+  /// (`monthsLeft` clamps to 1): without a date there is nothing to pace
+  /// against, so the whole outstanding total is due this month by
+  /// construction.
   public static func need(
     for state: FundState, categoryID: UUID,
     carryIn: Int = 0, fundedThisMonth: Int = 0, savedSoFar: Int? = nil,
@@ -842,13 +849,20 @@ public enum TargetMath {
       let remaining = max(0, target - base)
       gross = ceilDiv(remaining, monthsLeft)
     case (_, .weekly):
-      let perWeek = max(0, state.weeklyAmount ?? target)
-      gross = perWeek * weeksLeftInMonth(now: now, calendar: calendar)
+      // No explicit per-week amount: spread the target across the weeks
+      // left (gross ≈ target) instead of demanding the full target weekly.
+      let weeks = weeksLeftInMonth(now: now, calendar: calendar)
+      let perWeek = max(0, state.weeklyAmount ?? ceilDiv(target, weeks))
+      gross = perWeek * weeks
     case (_, .custom(let days)):
-      // Per-period amount pro-rated across a 30-day month (every-2-weeks ≈
-      // 2 periods, weekly ≈ 4).
-      let perPeriod = max(0, state.weeklyAmount ?? target)
-      let periods = max(1, Int(round(30.0 / Double(max(1, days)))))
+      // Periods from the real month length (a 14-day period is 3 slices in
+      // a 31-day month, 2 in February); degenerate days <= 0 clamps to a
+      // single period, and a missing per-period amount spreads the target
+      // across the periods (gross ≈ target).
+      let daysInMonth = calendar.range(of: .day, in: .month, for: now)?.count ?? 30
+      let safeDays = max(1, days)
+      let periods = days <= 0 ? 1 : max(1, Int(ceil(Double(daysInMonth) / Double(safeDays))))
+      let perPeriod = max(0, state.weeklyAmount ?? ceilDiv(target, periods))
       gross = perPeriod * periods
     case (_, .yearly):
       gross = ceilDiv(target, 12)
@@ -932,6 +946,13 @@ public enum TargetMath {
 
   /// User-facing due chip: `overdue`, `due today`, `due tomorrow`,
   /// `in Nd`, `due Jun 1`, or `""` when dateless.
+  private static let dueDateFormatter: DateFormatter = {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "MMM d"
+    return f
+  }()
+
   public static func dueLabel(for due: Date?, now: Date, calendar: Calendar) -> String {
     guard let due else { return "" }
     let startOfToday = calendar.startOfDay(for: now)
@@ -941,10 +962,7 @@ public enum TargetMath {
     if days == 0 { return "due today" }
     if days == 1 { return "due tomorrow" }
     if days <= 7 { return "in \(days)d" }
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "en_US_POSIX")
-    f.dateFormat = "MMM d"
-    return "due \(f.string(from: due))"
+    return "due \(dueDateFormatter.string(from: due))"
   }
 
   static func ceilDiv(_ a: Int, _ b: Int) -> Int {
@@ -1109,7 +1127,8 @@ public enum EnvelopeMath {
   /// `targets` → `lastMonth` → `average`. Each step takes at most the
   /// remaining `available`, so the result never overdraws `To Assign`.
   /// Unknown category ids (not in `month`) are skipped; non-positive
-  /// amounts are skipped. Deterministic: ties break by category id.
+  /// amounts are skipped. Deterministic: amount-driven lanes sort by want
+  /// descending, every tie breaks by category id.
   public static func waterfall(
     month: BudgetMonth,
     needs: [TargetNeed] = [],
@@ -1143,12 +1162,20 @@ public enum EnvelopeMath {
     for cat in overspent {
       take(categoryID: cat.id, want: cat.spent - cat.planned, bucket: .overspent)
     }
-    // 2. CC underfunded (caller-flagged envelope ids).
-    for id in ccUnderfunded.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+    // 2. CC underfunded (caller-flagged envelope ids; biggest want first).
+    for id in ccUnderfunded.keys.sorted(by: {
+      let a = ccUnderfunded[$0] ?? 0, b = ccUnderfunded[$1] ?? 0
+      if a != b { return a > b }
+      return $0.uuidString < $1.uuidString
+    }) {
       take(categoryID: id, want: ccUnderfunded[id] ?? 0, bucket: .ccUnderfunded)
     }
     // 3. Due-this-week targets (earliest due first).
-    let byID = Dictionary(uniqueKeysWithValues: needs.map { ($0.categoryID, $0) })
+    // Duplicate need rows for one category (merged snapshots) keep the
+    // largest behind instead of trapping on duplicate keys.
+    let byID = Dictionary(
+      needs.map { ($0.categoryID, $0) },
+      uniquingKeysWith: { a, b in a.behind >= b.behind ? a : b })
     let dueWeek = byID.values.filter { $0.dueWithinWeek && $0.behind > 0 }
       .sorted {
         let a = $0.dueDate ?? .distantFuture
@@ -1160,8 +1187,12 @@ public enum EnvelopeMath {
       dueWeekIDs.insert(need.categoryID)
       take(categoryID: need.categoryID, want: need.behind, bucket: .dueWeek)
     }
-    // 4. Scheduled bills.
-    for id in scheduledBills.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+    // 4. Scheduled bills (biggest want first, deterministic on ties).
+    for id in scheduledBills.keys.sorted(by: {
+      let a = scheduledBills[$0] ?? 0, b = scheduledBills[$1] ?? 0
+      if a != b { return a > b }
+      return $0.uuidString < $1.uuidString
+    }) {
       take(categoryID: id, want: scheduledBills[id] ?? 0, bucket: .bills)
     }
     // 5. Remaining targets (priority then biggest need first).
@@ -1173,12 +1204,21 @@ public enum EnvelopeMath {
     for need in rest {
       take(categoryID: need.categoryID, want: need.behind, bucket: .targets)
     }
-    // 6. Last-month assigned (the keep-the-pace lane, priority 0).
-    for id in lastMonthAssigned.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+    // 6. Last-month assigned (the keep-the-pace lane, priority 0;
+    // biggest want first, deterministic on ties).
+    for id in lastMonthAssigned.keys.sorted(by: {
+      let a = lastMonthAssigned[$0] ?? 0, b = lastMonthAssigned[$1] ?? 0
+      if a != b { return a > b }
+      return $0.uuidString < $1.uuidString
+    }) {
       take(categoryID: id, want: lastMonthAssigned[id] ?? 0, bucket: .lastMonth)
     }
-    // 7. Average spend (leftover lane, priority 0).
-    for id in averageSpent.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+    // 7. Average spend (leftover lane, priority 0; biggest want first).
+    for id in averageSpent.keys.sorted(by: {
+      let a = averageSpent[$0] ?? 0, b = averageSpent[$1] ?? 0
+      if a != b { return a > b }
+      return $0.uuidString < $1.uuidString
+    }) {
       take(categoryID: id, want: averageSpent[id] ?? 0, bucket: .average)
     }
     return out
@@ -1187,7 +1227,9 @@ public enum EnvelopeMath {
   /// Cover-all suggestions (plan 01 §5): for every overspent category, pull
   /// from the lowest-priority funded source first (ties: largest remaining).
   /// `priority` maps category id → importance (higher = touch last);
-  /// unlisted ids default to 0.
+  /// unlisted ids default to 0. Income groups never donate: their positive
+  /// balances are money IN (received), not assignable cash, so both the
+  /// donor pool and the source filter are expense groups only.
   public struct CoverMove: Codable, Equatable {
     public var from: UUID
     public var to: UUID
@@ -1203,8 +1245,10 @@ public enum EnvelopeMath {
   public static func coverSuggestions(
     month: BudgetMonth, priority: [UUID: Int] = [:]
   ) -> [CoverMove] {
+    let expenseCats = month.groups.filter { !$0.isIncomeGroup }.flatMap(\.categories)
     var remaining = Dictionary(
-      uniqueKeysWithValues: month.groups.flatMap(\.categories).map { ($0.id, $0.remaining) })
+      expenseCats.map { ($0.id, $0.remaining) },
+      uniquingKeysWith: { _, last in last })
     // Debtors first, biggest hole first (deterministic by id on ties).
     let debtors = overspentCategories(month).sorted {
       let a = $0.spent - $0.planned
