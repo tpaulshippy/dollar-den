@@ -127,6 +127,7 @@ public struct BudgetHomeView: View {
   @State private var collapsedGroups = Set<UUID>()
   @State private var errorBannerDismissed = false
   @State private var showingAddIncome = false
+  @State private var showingTrueExpense = false
   @State private var selectedExpectation: IncomeExpectation?
   @State private var fundDetailCategory: BudgetCategory?
   @State private var assignFundsAccount: Account?
@@ -145,8 +146,13 @@ public struct BudgetHomeView: View {
   @State private var collapsedHidden = true
   @State private var draftPreview: RolloverPreview?
   @State private var monthMenuKey = ""
-  // Plan 01 §3: Budget tab segment — Plan vs Paychecks timeline.
-  @State private var planTab: BudgetPlanTab = .plan
+  // Plan 01+03: envelope/paycheck segment, discreet amounts, compact rows,
+  // balancer preview + cover-all sheets.
+  @State private var budgetSegment = 0
+  @AppStorage("dd.discreetAmounts") private var discreet = false
+  @State private var compactRows = false
+  @State private var showBalancerPreview = false
+  @State private var showCoverAllSheet = false
 
   public init(
     store: BudgetStore, outbox: OutboxStore, coordinator: MonthStore? = nil,
@@ -236,6 +242,15 @@ public struct BudgetHomeView: View {
       }
       .sheet(isPresented: $showingAddGroup) {
         AddGroupSheet(store: store)
+      }
+      .sheet(isPresented: $showBalancerPreview) {
+        BalancerPreviewSheet(store: store)
+      }
+      .sheet(isPresented: $showCoverAllSheet) {
+        OverspendCoverSheet(store: store)
+      }
+      .sheet(isPresented: $showingTrueExpense) {
+        TrueExpenseSheet(store: store)
       }
       .sheet(item: $addingToGroup) { group in
         AddCategorySheet(store: store, initialGroupID: group.id)
@@ -359,11 +374,13 @@ public struct BudgetHomeView: View {
         errorBanner(message)
       }
       pendingSyncNote
-      LeftToAssignHero(
+      PlanHeaderCard(
         left: EnvelopeMath.leftToAssign(store.month),
         hasPlan: hasPlan,
+        underfunded: underfundedTotal(month: store.month),
         onAddIncome: { showingAddIncome = true },
-        onFixOverspend: scrollToOverspent
+        onFixOverspend: scrollToOverspent,
+        onAutoAssign: { showBalancerPreview = true }
       )
       summaryCard
       LensToggle(lens: $lens)
@@ -371,10 +388,10 @@ public struct BudgetHomeView: View {
         .onChange(of: lens) { _, newLens in
           LensMemory.save(newLens, monthKey: store.month.monthKey)
         }
+      planControls
       incomeCard
-      planTabSegment
-      if planTab == .paychecks {
-        PaycheckTimelineView(store: store)
+      if budgetSegment == 1 {
+        PaycheckTimelineView(store: store) { showingAddIncome = true }
       } else if store.month.groups.isEmpty {
         emptyPlanCard
       } else {
@@ -493,6 +510,39 @@ public struct BudgetHomeView: View {
       let from = coordinator.descriptor(for: store.month.monthKey)?.rolloverFrom
     else { return }
     draftPreview = try? await coordinator.previewRollover(from: from)
+  }
+
+  /// Envelopes / Paychecks segment + discreet (eye) + compact-row toggles
+  /// (plan 03): one row under the lens. Discreet persists per-device via
+  /// `DiscreetMode`; compact rows are view-local for the session.
+  private var planControls: some View {
+    HStack {
+      PlanSectionSegment(selection: $budgetSegment)
+      Button {
+        discreet.toggle()
+      } label: {
+        Image(systemName: discreet ? "eye.slash.fill" : "eye")
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+          .padding(8)
+      }
+      .buttonStyle(.plain)
+      .frame(minWidth: 44, minHeight: 44)
+      .accessibilityLabel(discreet ? "Show amounts" : "Hide amounts")
+      .accessibilityHint("Discreet mode masks amounts on screen")
+      Button {
+        compactRows.toggle()
+      } label: {
+        Image(systemName: compactRows ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
+          .font(.subheadline)
+          .foregroundStyle(compactRows ? .green : .secondary)
+          .padding(8)
+      }
+      .buttonStyle(.plain)
+      .frame(minWidth: 44, minHeight: 44)
+      .accessibilityLabel(compactRows ? "Comfortable rows" : "Compact rows")
+    }
+    .padding(.horizontal, 4)
   }
 
   /// Pending-sync state (plan 11 §3.1): surfaces ACCOUNT-wide outbox depth
@@ -622,7 +672,7 @@ public struct BudgetHomeView: View {
           .font(.subheadline)
           .foregroundStyle(.secondary)
         Text(
-          "spent \(Money.string(cents: category.spent)) · \(Money.string(cents: category.remaining)) left"
+          "spent \(discreetAmount(Money.string(cents: category.spent))) · \(discreetAmount(Money.string(cents: category.remaining))) left"
         )
         .font(.caption)
         .monospacedDigit()
@@ -655,6 +705,15 @@ public struct BudgetHomeView: View {
       let allBalanced = unassigned.isEmpty
         && accounts.allSatisfy { store.difference(accountID: $0.id) == 0 }
       VStack(alignment: .leading, spacing: 12) {
+        Button { showBalancerPreview = true } label: {
+          Label("Preview auto-assign", systemImage: "wand.and.stars")
+            .font(.footnote.bold())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.green)
+        .disabled(isLocked || EnvelopeMath.leftToAssign(store.month) <= 0)
+        .accessibilityLabel("Preview auto-assign")
+        .accessibilityHint("Preview the waterfall funding plan before applying")
         if unassigned.isEmpty {
           Label(
             allBalanced
@@ -716,7 +775,7 @@ public struct BudgetHomeView: View {
             .foregroundStyle(.secondary)
         }
         Spacer()
-        Text(Money.string(cents: balance))
+        Text(discreetAmount(Money.string(cents: balance)))
           .font(.subheadline)
           .monospacedDigit()
           .foregroundStyle(.secondary)
@@ -725,7 +784,7 @@ public struct BudgetHomeView: View {
         Text("Difference")
           .font(.footnote.bold())
         Spacer()
-        Text(Money.string(cents: difference))
+        Text(discreetAmount(Money.string(cents: difference)))
           .font(.footnote.bold())
           .monospacedDigit()
           .foregroundStyle(difference == 0 ? .green : .orange)
@@ -736,13 +795,13 @@ public struct BudgetHomeView: View {
         difference == 0
           ? "This account holds exactly what its funds need."
           : difference > 0
-            ? "\(Money.string(cents: difference)) in this account isn't tucked into a fund yet."
-            : "The funds here expect \(Money.string(cents: -difference)) more than this account holds."
+            ? "\(discreetAmount(Money.string(cents: difference))) in this account isn't tucked into a fund yet."
+            : "The funds here expect \(discreetAmount(Money.string(cents: -difference))) more than this account holds."
       )
       .font(.caption)
       .foregroundStyle(.secondary)
       VStack(alignment: .leading, spacing: 4) {
-        Text("Total Funds Balance: \(Money.string(cents: assignedTotal))")
+        Text("Total Funds Balance: \(discreetAmount(Money.string(cents: assignedTotal)))")
           .font(.caption.bold())
           .foregroundStyle(.secondary)
         ForEach(assigned, id: \.state.id) { entry in
@@ -754,7 +813,7 @@ public struct BudgetHomeView: View {
             }
             .buttonStyle(.plain)
             Spacer()
-            Text(Money.string(cents: entry.category.remaining))
+            Text(discreetAmount(Money.string(cents: entry.category.remaining)))
               .font(.caption)
               .monospacedDigit()
               .foregroundStyle(.secondary)
@@ -850,7 +909,7 @@ public struct BudgetHomeView: View {
       Text(label)
         .font(.caption)
         .foregroundStyle(.secondary)
-      Text(Money.string(cents: cents))
+      Text(discreetAmount(Money.string(cents: cents)))
         .font(.headline)
         .monospacedDigit()
         .foregroundStyle(tintRedWhenNegative && cents < 0 ? .red : .primary)
@@ -874,7 +933,7 @@ public struct BudgetHomeView: View {
             Label("Planned income", systemImage: "dollarsign.circle")
               .foregroundStyle(.primary)
             Spacer()
-            Text(Money.string(cents: store.month.plannedIncome))
+            Text(discreetAmount(Money.string(cents: store.month.plannedIncome)))
               .font(.headline)
               .monospacedDigit()
               .foregroundStyle(.primary)
@@ -919,7 +978,7 @@ public struct BudgetHomeView: View {
           .font(.headline)
           .foregroundStyle(.primary)
         Spacer()
-        Text(Money.string(cents: store.effectivePlannedIncome))
+        Text(discreetAmount(Money.string(cents: store.effectivePlannedIncome)))
           .font(.headline)
           .monospacedDigit()
           .foregroundStyle(.primary)
@@ -933,6 +992,15 @@ public struct BudgetHomeView: View {
         .buttonStyle(.plain)
         .disabled(isLocked)
         .accessibilityLabel("Add income")
+        Button { showingTrueExpense = true } label: {
+          Image(systemName: "calendar.badge.clock")
+            .font(.title3)
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .disabled(isLocked)
+        .accessibilityLabel("Spread a bill across months")
+        .accessibilityHint("Set up a true-expense monthly plan with due date and reminder")
       }
       .padding()
       ForEach(store.liveExpectations) { expectation in
@@ -942,7 +1010,7 @@ public struct BudgetHomeView: View {
       if store.heldForNextMonthTotal > 0 {
         Divider().padding(.horizontal)
         Text(
-          "\(Money.string(cents: store.heldForNextMonthTotal)) held for next month"
+          "\(discreetAmount(Money.string(cents: store.heldForNextMonthTotal))) held for next month"
         )
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -987,14 +1055,14 @@ public struct BudgetHomeView: View {
                   .foregroundStyle(.orange)
               }
             }
-            Text("received \(Money.string(cents: received)) of \(Money.string(cents: expectation.expectedAmount))")
+            Text("received \(discreetAmount(Money.string(cents: received))) of \(discreetAmount(Money.string(cents: expectation.expectedAmount)))")
               .font(.caption)
               .monospacedDigit()
               .foregroundStyle(.secondary)
           }
           Spacer()
           VStack(alignment: .trailing, spacing: 2) {
-            Text(Money.string(cents: remaining))
+            Text(discreetAmount(Money.string(cents: remaining)))
               .font(.subheadline.bold())
               .monospacedDigit()
               .foregroundStyle(remaining < 0 ? .red : .primary)
@@ -1056,38 +1124,6 @@ public struct BudgetHomeView: View {
     }
   }
 
-  /// Budget tab segment: the classic plan list vs the EveryDollar-style
-  /// paycheck timeline (paychecks + bills by due date, SafeSpend per check).
-  private var planTabSegment: some View {
-    HStack(spacing: 0) {
-      ForEach(BudgetPlanTab.allCases, id: \.self) { tab in
-        Button { planTab = tab } label: {
-          Text(tab.title)
-            .font(.subheadline.bold())
-            .foregroundStyle(planTab == tab ? .white : .primary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(
-              RoundedRectangle(cornerRadius: 8)
-                .fill(planTab == tab ? Color.accentColor : Color.clear)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(planTab == tab ? .isSelected : [])
-        .accessibilityLabel("Budget view, \(tab.title)")
-      }
-    }
-    .padding(2)
-    .background(
-      RoundedRectangle(cornerRadius: 10)
-        .fill(Color.secondary.opacity(0.15))
-    )
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("Budget view")
-    .accessibilityHint("Plan lists every category, Paychecks spreads bills across checks")
-  }
-
   // MARK: Overspent summary — calm when clear, actionable when not.
 
   @ViewBuilder
@@ -1104,20 +1140,46 @@ public struct BudgetHomeView: View {
             .fill(Color.secondary.opacity(0.12))
         )
     } else {
+      let gap = overspent.reduce(0) { $0 + ($1.spent - $1.planned) }
       VStack(alignment: .leading, spacing: 8) {
-        Label("Overspent — cover the gap", systemImage: "exclamationmark.circle")
-          .font(.subheadline.bold())
-          .foregroundStyle(.red)
+        HStack {
+          VStack(alignment: .leading, spacing: 2) {
+            Label("Cover the gap", systemImage: "exclamationmark.circle")
+              .font(.subheadline.bold())
+              .foregroundStyle(.red)
+            // Gentle copy (plan 01 §5): warm + actionable, never scolding.
+            Text(
+              discreet
+                ? "Over budget — adjust or roll over?"
+                : EnvelopePace.gentleOverCopy(overCents: gap)
+            )
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+          }
+          Spacer()
+          // Locked (closed) months are read-only: no cover affordances.
+          if !isLocked {
+            Button("Cover all") { showCoverAllSheet = true }
+              .font(.footnote.bold())
+              .buttonStyle(.plain)
+              .foregroundStyle(.blue)
+              .accessibilityLabel("Cover all overspending")
+              .accessibilityHint("Cover every gap from envelopes with room")
+          }
+        }
         ForEach(overspent) { category in
           HStack {
             VStack(alignment: .leading) {
               Text(category.name).font(.subheadline.bold())
-              Text("Over by \(Money.string(cents: category.spent - category.planned))")
+              Text(
+                discreet
+                  ? "Over budget — adjust or roll over?"
+                  : EnvelopePace.gentleOverCopy(overCents: category.spent - category.planned)
+              )
                 .font(.footnote)
                 .foregroundStyle(.red)
             }
             Spacer()
-            // Locked (closed) months are read-only: no cover affordance.
             if !isLocked {
               Button("Cover") { coveringCategory = category }
                 .font(.footnote.bold())
@@ -1159,18 +1221,18 @@ public struct BudgetHomeView: View {
             Spacer()
             if group.isIncomeGroup {
               VStack(alignment: .trailing, spacing: 2) {
-                Text("received \(Money.string(cents: spent))")
+                Text("received \(discreetAmount(Money.string(cents: spent)))")
                   .font(.subheadline.bold())
                   .monospacedDigit()
                   .foregroundStyle(.green)
               }
             } else {
               VStack(alignment: .trailing, spacing: 2) {
-                Text(Money.string(cents: planned))
+                Text(discreetAmount(Money.string(cents: planned)))
                   .font(.subheadline.bold())
                   .monospacedDigit()
                   .foregroundStyle(.primary)
-                Text("spent \(Money.string(cents: spent))")
+                Text("spent \(discreetAmount(Money.string(cents: spent)))")
                   .font(.caption)
                   .monospacedDigit()
                   .foregroundStyle(.secondary)
@@ -1287,6 +1349,16 @@ public struct BudgetHomeView: View {
     let remaining = category.remaining
     let remainingProgress =
       category.planned > 0 ? Double(remaining) / Double(category.planned) : 0
+    // Plan 01+03: even-pace line for today + semantic tint (amber at 85%,
+    // red when over). Remaining lens keeps its blue reading unless over.
+    let paceFrac = monthElapsedFraction(monthKey: store.month.monthKey)
+    let paceReading = EnvelopePace(
+      spent: category.spent, planned: category.planned, pace: paceFrac)
+    let barTint: Color =
+      income ? .green
+      : category.isOverspent ? .red
+      : lens == .remaining ? .blue
+      : paceReading.tint
     return VStack(alignment: .leading, spacing: 6) {
       HStack {
         Button {
@@ -1317,6 +1389,7 @@ public struct BudgetHomeView: View {
         }
         Spacer()
         if !income {
+          targetDonut(for: category)
           fundPill(for: category)
         }
         lensValue(category, income: income, progress: progress)
@@ -1325,22 +1398,50 @@ public struct BudgetHomeView: View {
       case .planned:
         BudgetProgressBar(
           progress: income && category.planned == 0 && category.spent > 0 ? 1 : progress,
-          tint: income ? .green : (category.isOverspent ? .red : .green)
+          tint: barTint,
+          pace: income ? nil : paceFrac
         )
+        .accessibilityLabel(
+          "\(category.name), spent \(Money.string(cents: category.spent)) of \(Money.string(cents: category.planned)) planned")
       case .spent:
         BudgetProgressBar(
           progress: progress,
-          tint: category.isOverspent ? .red : .green
+          tint: barTint,
+          pace: income ? nil : paceFrac
         )
       case .remaining:
         BudgetProgressBar(
           progress: remainingProgress,
-          tint: category.isOverspent ? .red : .blue
+          tint: barTint,
+          pace: income ? nil : paceFrac
         )
+      }
+      // Gentle over-budget copy + 85% nudge (plan 01 §5, plan 03 §10):
+      // warm and actionable, never scolding.
+      if !income {
+        if category.isOverspent {
+          Text(
+            discreet
+              ? "Over budget — adjust or roll over?"
+              : EnvelopePace.gentleOverCopy(overCents: category.spent - category.planned)
+          )
+          .font(.caption)
+          .foregroundStyle(.red)
+          .accessibilityLabel(
+            "\(category.name), \(Money.string(cents: category.spent - category.planned)) over. Adjust or roll over?")
+        } else if paceReading.isNearing {
+          Text(
+            discreet
+              ? "Almost there — easy does it"
+              : EnvelopePace.nudgeCopy(spent: category.spent, planned: category.planned)
+          )
+          .font(.caption)
+          .foregroundStyle(.orange)
+        }
       }
     }
     .padding(.horizontal)
-    .padding(.vertical, 8)
+    .padding(.vertical, compactRows ? 4 : 8)
     .contextMenu {
       if !isLocked {
         Button("Details") { openDetail(category) }
@@ -1386,23 +1487,31 @@ public struct BudgetHomeView: View {
     // label/hint). The caption + value texts read as native elements.
   }
 
-  /// Due-date chip for funds (plan 11 §2): quiet countdown next to the name.
+  /// Due-date chip for funds (plan 01+03): live countdown ("in 9d",
+  /// "due Fri", "due today", "overdue 3d") — red when due now/overdue,
+  /// amber this week, blue later.
   @ViewBuilder
   private func dueChip(for category: BudgetCategory) -> some View {
     if let fund = store.fundState(for: category.id), fund.isAlive,
       let due = fund.dueDate
     {
-      Text("Due \(due.formatted(.dateTime.month(.abbreviated).day()))")
-        .font(.caption2.bold())
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(
-          RoundedRectangle(cornerRadius: 6)
-            .fill(Color.blue.opacity(0.15))
-        )
-        .foregroundStyle(.blue)
-        .accessibilityLabel(
-          "\(category.name) fund due \(due.formatted(.dateTime.month(.wide).day()))")
+      DueChip(dueDate: due)
+    }
+  }
+
+  /// Target donut for funded envelopes (plan 01): remaining-vs-goal ring
+  /// beside the Fund pill. Only when a goal exists.
+  @ViewBuilder
+  private func targetDonut(for category: BudgetCategory) -> some View {
+    if let fund = store.fundState(for: category.id), fund.isAlive,
+      let target = fund.targetAmount, target > 0
+    {
+      TargetDonut(
+        progress: Double(category.remaining) / Double(target),
+        tint: category.isOverspent ? .red : .green
+      )
+      .accessibilityLabel(
+        "\(category.name) fund, \(Money.string(cents: category.remaining)) of \(Money.string(cents: target)) goal")
     }
   }
 
@@ -1443,22 +1552,24 @@ public struct BudgetHomeView: View {
     store.moveCategory(id: category.id, toGroup: group.id, at: idx + delta)
   }
 
-  /// Caption line under the name per lens (plan 11 §2).
+  /// Caption line under the name per lens (plan 11 §2). Discreet mode
+  /// masks the numbers on screen; VoiceOver always announces the real
+  /// amounts (audio is private — no "hidden amount" special cases).
   private func lensCaption(_ category: BudgetCategory, income: Bool) -> some View {
     Group {
       if income {
-        Text("received \(Money.string(cents: category.spent))")
+        Text("received \(discreetAmount(Money.string(cents: category.spent)))")
           .foregroundStyle(.secondary)
       } else {
         switch lens {
         case .planned:
-          Text("spent \(Money.string(cents: category.spent)) · \(Money.string(cents: category.remaining)) left")
+          Text("spent \(discreetAmount(Money.string(cents: category.spent))) · \(discreetAmount(Money.string(cents: category.remaining))) left")
             .foregroundStyle(category.isOverspent ? .red : .secondary)
         case .spent:
-          Text("of \(Money.string(cents: category.planned)) planned")
+          Text("of \(discreetAmount(Money.string(cents: category.planned))) planned")
             .foregroundStyle(.secondary)
         case .remaining:
-          Text("spent \(Money.string(cents: category.spent)) of \(Money.string(cents: category.planned))")
+          Text("spent \(discreetAmount(Money.string(cents: category.spent))) of \(discreetAmount(Money.string(cents: category.planned)))")
             .foregroundStyle(category.isOverspent ? .red : .secondary)
         }
       }
@@ -1468,13 +1579,13 @@ public struct BudgetHomeView: View {
   }
 
   /// Trailing value per lens: planned pill (tap to edit/cover), spent
-  /// actual, or remaining math.
+  /// actual, or remaining math. Discreet mode masks the numbers.
   @ViewBuilder
   private func lensValue(
     _ category: BudgetCategory, income: Bool, progress: Double
   ) -> some View {
     if income {
-      Text(Money.string(cents: category.spent))
+      Text(discreetAmount(Money.string(cents: category.spent)))
         .font(.subheadline.bold())
         .monospacedDigit()
         .foregroundStyle(.green)
@@ -1488,7 +1599,7 @@ public struct BudgetHomeView: View {
           if isLocked { return }
           if category.isOverspent { coveringCategory = category } else { editingCategory = category }
         } label: {
-          Text(Money.string(cents: category.planned))
+          Text(discreetAmount(Money.string(cents: category.planned)))
             .font(.subheadline.bold())
             .monospacedDigit()
             .foregroundStyle(category.isOverspent ? .red : .primary)
@@ -1503,14 +1614,14 @@ public struct BudgetHomeView: View {
         .disabled(isLocked)
         .accessibilityHint(category.isOverspent ? "Cover the gap in \(category.name)" : "Edit planned amount for \(category.name)")
       case .spent:
-        Text(Money.string(cents: category.spent))
+        Text(discreetAmount(Money.string(cents: category.spent)))
           .font(.subheadline.bold())
           .monospacedDigit()
           .foregroundStyle(category.isOverspent ? .red : .primary)
           .padding(.horizontal, 10)
           .padding(.vertical, 6)
       case .remaining:
-        Text(Money.string(cents: category.remaining))
+        Text(discreetAmount(Money.string(cents: category.remaining)))
           .font(.subheadline.bold())
           .monospacedDigit()
           .foregroundStyle(category.isOverspent ? .red : .blue)
@@ -2367,376 +2478,5 @@ public struct MoveMoneySheet: View {
         }
       }
     }
-  }
-}
-
-// MARK: - Paycheck timeline (plan 01 §3, EveryDollar killer, pure SwiftUI)
-
-/// Budget tab segment: classic plan list vs paycheck timeline.
-public enum BudgetPlanTab: String, CaseIterable {
-  case plan, paychecks
-
-  public var title: String {
-    switch self {
-    case .plan: return "Plan"
-    case .paychecks: return "Paychecks"
-    }
-  }
-}
-
-/// Paycheck timeline: checks derived from `IncomeExpectation` rows (manual
-/// adds are ordinary rows, so they appear with no extra machinery) plus
-/// bills (`planned` + fund due date) auto-sorted by due across checks.
-///
-/// Bills drag onto checks (or move via the row menu); "Auto-sort by due"
-/// clears manual overrides. Each card carries a SafeSpend badge
-/// (`check − bills`); over-committed checks warn instead of clamping, so
-/// allocation always covers 100% of bills. The hero reframes safe-to-spend
-/// for the current check + safe today — Budget-local (TodayView untouched).
-public struct PaycheckTimelineView: View {
-  @ObservedObject var store: BudgetStore
-  /// Manual overrides: bill category id → card id. View-local (never synced);
-  /// "Auto-sort by due" clears them.
-  @State private var overrides: [UUID: UUID] = [:]
-  @State private var showingAddIncome = false
-  @State private var showingTrueExpense = false
-  /// Harness support (mirrors `BudgetHomeView.homeVStack`): the CPU screenshot
-  /// renderer bakes a "no drop" badge onto drop targets and cannot lay out
-  /// `ScrollView` content, so screenshots render with both off. On device both
-  /// stay on — a drop target shows nothing until a real drag hovers it.
-  public var dropsEnabled = true
-  public var showsRail = true
-
-  public init(store: BudgetStore, dropsEnabled: Bool = true, showsRail: Bool = true) {
-    self.store = store
-    self.dropsEnabled = dropsEnabled
-    self.showsRail = showsRail
-  }
-
-  private var cards: [BudgetStore.PaycheckCard] { store.timelinePaychecks }
-
-  /// Auto-allocation with view-local drag overrides applied.
-  private var allocation: [UUID: [BudgetStore.PaycheckBill]] {
-    var alloc = store.autoAllocateBills()
-    let validCards = Set(cards.map(\.id))
-    for (billID, cardID) in overrides {
-      guard validCards.contains(cardID) else { continue }
-      guard let bill = store.timelineBills.first(where: { $0.categoryID == billID }) else {
-        continue
-      }
-      for key in alloc.keys {
-        alloc[key]?.removeAll(where: { $0.categoryID == billID })
-      }
-      alloc[cardID, default: []].append(bill)
-      alloc[cardID]?.sort(by: {
-        switch ($0.dueDate, $1.dueDate) {
-        case let (a?, b?): return a < b
-        case (_?, nil): return true
-        case (nil, _?): return false
-        default: return $0.name < $1.name
-        }
-      })
-    }
-    return alloc
-  }
-
-  private func safeSpend(for card: BudgetStore.PaycheckCard) -> Int {
-    store.safeSpend(checkAmount: card.amountCents, allocatedBills: allocation[card.id] ?? [])
-  }
-
-  public var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      safeHero
-      if cards.isEmpty {
-        emptyTimeline
-      } else {
-        if showsRail {
-          timelineRail
-        }
-        ForEach(cards) { card in
-          checkCard(card)
-        }
-        if hasOverrides {
-          Button("Auto-sort by due") {
-            overrides = [:]
-          }
-          .font(.footnote.bold())
-          .buttonStyle(.plain)
-          .foregroundStyle(.blue)
-          .accessibilityLabel("Auto-sort bills by due date")
-        }
-      }
-      trueExpenseCTA
-    }
-    .padding()
-    .background(
-      RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
-    )
-    .sheet(isPresented: $showingAddIncome) {
-      AddIncomeSheet(store: store)
-    }
-    .sheet(isPresented: $showingTrueExpense) {
-      TrueExpenseSheet(store: store)
-    }
-  }
-
-  private var hasOverrides: Bool { !overrides.isEmpty }
-
-  /// Safe-to-spend hero: current check + safe today (Budget-local reframe).
-  /// Override-aware throughout: both numbers derive from the view's
-  /// `allocation` (auto + manual overrides), never the store's
-  /// auto-only `safeToday()`.
-  @ViewBuilder
-  private var safeHero: some View {
-    if let current = store.currentTimelineCard() {
-      let safe = safeSpend(for: current)
-      VStack(alignment: .leading, spacing: 4) {
-        Text("Safe to spend this check")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .accessibilityAddTraits(.isHeader)
-        Text(Money.string(cents: safe))
-          .font(.title.bold())
-          .monospacedDigit()
-          .foregroundStyle(safe < 0 ? .red : .green)
-          .accessibilityLabel(
-            "Safe to spend this check, \(Money.string(cents: safe))")
-        Text("Safe today: \(Money.string(cents: safe)) · \(current.name)")
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-          .accessibilityLabel(
-            "Safe today, \(Money.string(cents: safe)), from \(current.name)")
-        if safe < 0 {
-          Text("Over-committed by \(Money.string(cents: -safe)) — move a bill to a later check or trim a plan.")
-            .font(.footnote)
-            .foregroundStyle(.red)
-        }
-      }
-    } else {
-      VStack(alignment: .leading, spacing: 4) {
-        Text("No paychecks yet")
-          .font(.subheadline.bold())
-        Text("Add your first expected paycheck — bills spread across checks automatically by due date.")
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-      }
-    }
-  }
-
-  private var emptyTimeline: some View {
-    Button { showingAddIncome = true } label: {
-      Label("Add income", systemImage: "plus.circle")
-        .font(.footnote.bold())
-        .foregroundStyle(.green)
-    }
-    .buttonStyle(.plain)
-    .disabled(store.isClosed)
-    .accessibilityLabel("Add the first expected paycheck")
-  }
-
-  /// Horizontal rail of checks in pay order (visual summary — hidden from
-  /// VoiceOver because each card below already announces name, date, amount,
-  /// and SafeSpend).
-  private var timelineRail: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 8) {
-        ForEach(cards) { card in
-          VStack(alignment: .leading, spacing: 2) {
-            Text(card.name)
-              .font(.caption.bold())
-              .foregroundStyle(.primary)
-            if let date = card.expectedDate {
-              Text(date.formatted(.dateTime.month(.abbreviated).day()))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            }
-            Text(Money.string(cents: card.amountCents))
-              .font(.caption)
-              .monospacedDigit()
-              .foregroundStyle(.secondary)
-          }
-          .padding(.horizontal, 10)
-          .padding(.vertical, 8)
-          .background(
-            RoundedRectangle(cornerRadius: 10)
-              .fill(Color.secondary.opacity(0.12))
-          )
-        }
-      }
-    }
-    .accessibilityHidden(true)
-  }
-
-  private func checkCard(_ card: BudgetStore.PaycheckCard) -> some View {
-    let bills = allocation[card.id] ?? []
-    let safe = safeSpend(for: card)
-    let body = VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        VStack(alignment: .leading, spacing: 2) {
-          Text(card.name)
-            .font(.subheadline.bold())
-          if let date = card.expectedDate {
-            Text(date.formatted(.dateTime.month(.abbreviated).day().year()))
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-        }
-        Spacer()
-        VStack(alignment: .trailing, spacing: 2) {
-          Text(Money.string(cents: card.amountCents))
-            .font(.subheadline.bold())
-            .monospacedDigit()
-          Text(safeLabel(safe))
-            .font(.caption2.bold())
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(
-              RoundedRectangle(cornerRadius: 8)
-                .fill((safe < 0 ? Color.red : Color.green).opacity(0.15))
-            )
-            .foregroundStyle(safe < 0 ? .red : .green)
-            .accessibilityLabel(
-              "Safe to spend, \(Money.string(cents: safe))")
-        }
-      }
-      if bills.isEmpty {
-        Text("No bills on this check — all SafeSpend.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      } else {
-        ForEach(bills) { bill in
-          billRow(bill, cardID: card.id)
-        }
-      }
-      if safe < 0 {
-        Label(
-          "Over by \(Money.string(cents: -safe)) — move a bill or trim a plan.",
-          systemImage: "exclamationmark.triangle"
-        )
-        .font(.caption)
-        .foregroundStyle(.red)
-        .accessibilityLabel(
-          "This check is over-committed by \(Money.string(cents: -safe))")
-      }
-    }
-    return
-      body
-      .padding()
-      .background(
-        RoundedRectangle(cornerRadius: 10)
-          .fill(Color.secondary.opacity(0.08))
-      )
-      .modifier(DropIfEnabled(
-        enabled: dropsEnabled, cardID: card.id,
-        apply: { [targetID = card.id] billID in
-          guard store.timelineBills.contains(where: { $0.categoryID == billID }) else {
-            return
-          }
-          overrides[billID] = targetID
-        }))
-  }
-
-  private func safeLabel(_ safe: Int) -> String {
-    "SafeSpend \(Money.string(cents: safe))"
-  }
-
-  private func billRow(_ bill: BudgetStore.PaycheckBill, cardID: UUID) -> some View {
-    HStack {
-      VStack(alignment: .leading, spacing: 1) {
-        Text(bill.name)
-          .font(.subheadline)
-        if let due = bill.dueDate {
-          Text("Due \(due.formatted(.dateTime.month(.abbreviated).day()))")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-      }
-      Spacer()
-      Text(Money.string(cents: bill.amountCents))
-        .font(.subheadline)
-        .monospacedDigit()
-        .foregroundStyle(.secondary)
-    }
-    .padding(.vertical, 4)
-    .contentShape(Rectangle())
-    .onDrag {
-      NSItemProvider(object: bill.categoryID.uuidString as NSString)
-    }
-    .contextMenu {
-      ForEach(cards.filter { $0.id != cardID }) { target in
-        Button("Move to \(target.name)") {
-          overrides[bill.categoryID] = target.id
-        }
-      }
-      .disabled(store.isClosed)
-    }
-    .accessibilityLabel(billAccessibilityLabel(bill))
-  }
-
-  /// Full bill reading (name + amount + due) so VoiceOver never truncates
-  /// the row to name-and-amount.
-  private func billAccessibilityLabel(_ bill: BudgetStore.PaycheckBill) -> String {
-    if let due = bill.dueDate {
-      return
-        "\(bill.name), \(Money.string(cents: bill.amountCents)), due \(due.formatted(.dateTime.month(.wide).day()))"
-    }
-    return "\(bill.name), \(Money.string(cents: bill.amountCents)), no due date"
-  }
-
-  private var trueExpenseCTA: some View {
-    Button { showingTrueExpense = true } label: {
-      Label("Plan a true expense", systemImage: "calendar.badge.clock")
-        .font(.footnote.bold())
-        .foregroundStyle(.blue)
-    }
-    .buttonStyle(.plain)
-    .disabled(store.isClosed)
-    .accessibilityHint("Spread a big bill across months, like $720 over 6 months")
-  }
-}
-
-#if canImport(UniformTypeIdentifiers)
-  import UniformTypeIdentifiers
-#endif
-
-/// Applies the bill `.onDrop` only when enabled (see `dropsEnabled`).
-/// A plain conditional keeps the call site readable and the modifier itself
-/// trivially testable by construction (on = drop, off = untouched).
-private struct DropIfEnabled: ViewModifier {
-  var enabled: Bool
-  var cardID: UUID
-  var apply: (UUID) -> Void
-
-  func body(content: Content) -> some View {
-    if enabled {
-      content.onDrop(
-        of: [.text],
-        delegate: BillDropDelegate(cardID: cardID, apply: apply))
-    } else {
-      content
-    }
-  }
-}
-
-/// Drop bills (dragged category ids as text) onto a check card.
-private struct BillDropDelegate: DropDelegate {
-  var cardID: UUID
-  var apply: (UUID) -> Void
-
-  func validateDrop(info: DropInfo) -> Bool { true }
-
-  func performDrop(info: DropInfo) -> Bool {
-    let providers = info.itemProviders(for: [.text])
-    guard !providers.isEmpty else { return false }
-    for provider in providers {
-      _ = provider.loadObject(ofClass: NSString.self) { item, _ in
-        guard let text = (item as? NSString) as String?,
-          let id = UUID(uuidString: text)
-        else { return }
-        Task { @MainActor in apply(id) }
-      }
-    }
-    return true
   }
 }
