@@ -1720,7 +1720,7 @@ public struct BudgetHomeView: View {
         .padding(.vertical, 6)
         .background(
           RoundedRectangle(cornerRadius: 8)
-            .fill(isLive ? Color.green.opacity(0.2) : Color.denCard)
+            .fill(isLive ? Color.green.opacity(0.2) : Color.denCardSubtle)
         )
         .foregroundStyle(isLive ? .green : .secondary)
     }
