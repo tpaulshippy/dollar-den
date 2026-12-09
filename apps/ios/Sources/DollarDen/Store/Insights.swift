@@ -316,19 +316,17 @@ public func insightsTrendKeys(sortedKeys: [String], liveKey: String) -> [String]
 // selectors — no persistence, no envelopes.
 
 /// Cash outflows eligible for Age-of-Money (plan 04 §3): alive,
-/// non-opening, non-transfer rows with positive amounts, outside income
-/// categories (money IN never ages), and outside credit-card spend accounts
-/// (swiping plastic is not cash leaving; the later card PAYMENT — a
-/// transfer leg — counts, because cash really left). Transfer legs count
-/// ONLY when the leg or its counterparty is a credit-card account
-/// (`accountID`/`transferAccountID` in `creditSpendAccountIDs`): a card
-/// payment (checking → card) ages as cash spent, while a savings transfer
-/// (checking → savings, neither side a card) does not. Split parents count by
-/// their eligible (non-income) children — never the parent total, which
-/// would double-count an income share as spent. Split + transfer parents are
-/// dropped (early-return `false`): a split card-payment therefore does not
-/// age — a documented limitation that keeps the selector strict rather than
-/// guessing which child paid the card.
+/// non-opening rows with positive amounts, outside income categories
+/// (money IN never ages), and outside credit-card spend accounts
+/// (swiping plastic is not cash leaving — split or not; the later card
+/// PAYMENT — a transfer leg — counts, because cash really left).
+/// Transfer legs count ONLY when the leg or its counterparty is a
+/// credit-card account (`accountID`/`transferAccountID` in
+/// `creditSpendAccountIDs`): a card payment (checking → card) ages as
+/// cash spent, whether or not the leg carries splits, while a savings
+/// transfer (checking → savings, neither side a card) does not.
+/// Split parents count by their eligible (non-income) children — never
+/// the parent total, which would double-count an income share as spent.
 public func cashOutflowsForAoM(
   transactions: [BudgetTransaction],
   incomeCategoryIDs: Set<UUID>,
@@ -341,9 +339,9 @@ public func cashOutflowsForAoM(
     // Transfer legs: only card payments age. Either side being a card
     // marks the cash movement as a payment toward card debt; any other
     // transfer (savings, checking-to-checking) is movement, never spend.
+    // Split + transfer is no exception: card-involved, it is a payment and
+    // counts; otherwise it is movement and does not.
     if tx.transferID != nil {
-      // Split + transfer: dropped (see docstring) — never guess.
-      if let splits = tx.splits, !splits.isEmpty { return false }
       let legIsCard =
         (tx.accountID.map { creditSpendAccountIDs.contains($0) } ?? false)
       let counterpartyIsCard =
@@ -353,8 +351,13 @@ public func cashOutflowsForAoM(
     // Split parents fan out like the pace curve: a split counts when any
     // cash-expense share exists (conservative inclusion — the cash did
     // leave); the aged dollars come from the children (see
-    // `outflowCashCents`), never the parent total.
+    // `outflowCashCents`), never the parent total. A split on a
+    // credit-card account is card spend (plastic, not cash leaving) and is
+    // excluded exactly like an ordinary swipe.
     if let splits = tx.splits, !splits.isEmpty {
+      if let account = tx.accountID, creditSpendAccountIDs.contains(account) {
+        return false
+      }
       return outflowCashCents(tx, incomeCategoryIDs: incomeCategoryIDs) > 0
     }
     if let cid = tx.categoryID, incomeCategoryIDs.contains(cid) { return false }
