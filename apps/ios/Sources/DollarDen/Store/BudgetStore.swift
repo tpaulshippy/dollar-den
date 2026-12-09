@@ -2104,14 +2104,46 @@ public final class BudgetStore: ObservableObject {
   /// linked rows, with transfer legs signed (out positive, in negative).
   /// Opening entries are markers, never deltas. `nil` for unknown or deleted
   /// accounts. Never stored — same rule as category leftovers.
+  ///
+  /// Income rows credit the account (beginner lens #26): manual income
+  /// rides as a POSITIVE amount in an income-group category (plan 05), so
+  /// the plain `− amount` rule wrongly lowered a wallet whenever income
+  /// was linked to it. An income-group category — or a negative ordinary
+  /// (imported-income) row — adds `abs(amount)` instead. Transfer legs
+  /// carry no category and keep the signed rule (out `−`, in `+`).
   public func currentBalance(accountID: UUID) -> Int? {
     guard let acct = account(id: accountID) else { return nil }
+    let incomeCategoryIDs = Set(
+      month.groups.filter(\.isIncomeGroup).flatMap(\.categories).map(\.id))
     var balance = acct.startingBalance
     for tx in transactions
     where tx.accountID == accountID && !tx.isOpeningBalance {
-      balance -= tx.amountCents
+      if BeginnerMath.isIncomeTransaction(tx, incomeCategoryIDs: incomeCategoryIDs) {
+        balance += abs(tx.amountCents)
+      } else {
+        balance -= tx.amountCents
+      }
     }
     return balance
+  }
+
+  /// Permanently remove ONE ordinary row (beginner-lens Undo, #26): the
+  /// single-row counterpart of `emptyTrash`, sharing its expunge path so
+  /// local and remote applies converge identically (tombstone + delete
+  /// envelope, unassigned spend credited to the expunge ledger, category
+  /// spent left historical). Because the row leaves `transactions`, the
+  /// derived wallet balance reverses — unlike `trashTransaction`, which
+  /// only hides the row and deliberately keeps it in every total.
+  /// Opening markers and transfer legs are refused (pairs expunge whole
+  /// via `emptyTrash` only); unknown/expunged ids are a no-op.
+  public func expungeTransaction(id: UUID) {
+    guard let tx = transactions.first(where: { $0.id == id }),
+      !tx.isOpeningBalance, tx.transferID == nil
+    else { return }
+    let at = Date()
+    guard expunge(id: id, at: at) else { return }
+    outbox.append(.deleteTransaction(id: id, at: at), monthKey: month.monthKey)
+    persistSnapshot()
   }
 
   /// Sensible default for new entries (plan 04 §6): last-used open account

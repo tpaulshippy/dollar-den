@@ -60,6 +60,20 @@ public struct MonthlyPlanView: View {
   /// More tab. Defaults to Today — normal launches are unaffected.
   var initialTab: DenTab
   @StateObject private var router: DenRouter
+  /// Beginner lens (#26): device-local flag + one-time materialization.
+  /// Resolved once on first launch (fresh installs start in Beginner;
+  /// existing households keep the full app), then the stored flag wins —
+  /// including an explicit graduate.
+  @AppStorage(BeginnerMode.storageKey) private var beginnerFlag = false
+  @AppStorage(BeginnerMode.initializedKey) private var beginnerInitialized = false
+
+  private var beginnerResolved: Bool {
+    if beginnerInitialized { return beginnerFlag }
+    return BeginnerMode.resolve(
+      stored: nil, initialized: false,
+      hasAccounts: store.accounts.contains { !$0.tombstone },
+      hasHistory: store.transactions.contains { !$0.isOpeningBalance })
+  }
 
   public init(
     store: BudgetStore, outbox: OutboxStore, session: SessionManager,
@@ -78,6 +92,33 @@ public struct MonthlyPlanView: View {
   }
 
   public var body: some View {
+    Group {
+      if beginnerResolved {
+        BeginnerHomeView(store: store, onGraduate: { beginnerFlag = false })
+      } else {
+        fullTabView
+      }
+    }
+    .task {
+      // Materialize the first-launch default exactly once: after this the
+      // stored flag (incl. an explicit graduate) is authoritative.
+      guard !beginnerInitialized else { return }
+      beginnerFlag = beginnerResolved
+      beginnerInitialized = true
+    }
+    .onChange(of: router.monthKey) { _, _ in
+      // Month jump from Insights trends / Today rollover drafts (plan 14):
+      // swap the visible month, show Budget, clear the request. The consume
+      // keeps it one-shot so a re-render never re-fires (P1-3).
+      if let key = router.consumeMonthJump() {
+        onSelectMonth?(key)
+        router.tab = .budget
+      }
+    }
+  }
+
+  /// The full five-tab app (unchanged when Beginner is off).
+  private var fullTabView: some View {
     // Tab audit (SE/AX5): 5 single-word labels (Today/Budget/Track/Accounts/
     // More) fit the 320pt SE width and scale to AX5 without truncation —
     // verified in the screenshot harness. Labels stay single-word so the
@@ -103,15 +144,6 @@ public struct MonthlyPlanView: View {
       MoreTabContent(
         engine: sharedEngine, store: store, outbox: outbox, session: session,
         coordinator: coordinator, router: router, appLock: appLock)
-    }
-    .onChange(of: router.monthKey) { _, _ in
-      // Month jump from Insights trends / Today rollover drafts (plan 14):
-      // swap the visible month, show Budget, clear the request. The consume
-      // keeps it one-shot so a re-render never re-fires (P1-3).
-      if let key = router.consumeMonthJump() {
-        onSelectMonth?(key)
-        router.tab = .budget
-      }
     }
   }
 }

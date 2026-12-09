@@ -1997,3 +1997,254 @@ public enum MilestoneMath {
     return currentCents * growth + monthlyCents * (growth - 1.0) / r
   }
 }
+
+// MARK: - Beginner lens (#26)
+//
+// A simplified single-screen lens over the same store for first-time /
+// adult-beginner users: real wallets (Accounts), manual income/spending
+// logs, goals (funds), a forgiving streak, and levels tied to real
+// behavior. No fake currency, no points — every number below derives
+// from the household's own accounts, month, and funds. Pure value math
+// (no I/O, no stored counters): streaks and levels are recomputed from
+// transactions on every read, so they survive relaunch and sync with
+// the rows themselves instead of drifting in device-local storage.
+
+/// Device-local beginner-mode gate. `@AppStorage` keys only — graduating
+/// flips the flag off; the underlying accounts/month/funds are untouched,
+/// so the full five-tab app sees the same data.
+public enum BeginnerMode {
+  /// Master flag: beginner home is the root while true.
+  public static let storageKey = "dd.beginnerMode"
+  /// Set once the first-launch default has been materialized, so later
+  /// launches honor the stored flag verbatim (incl. an explicit graduate).
+  public static let initializedKey = "dd.beginnerModeInitialized"
+  /// Display name captured in onboarding ("" = skipped).
+  public static let nameKey = "dd.beginnerName"
+  /// Wallet quick-log defaults to (user-tapped in the wallets list);
+  /// absent/stale falls back to `BudgetStore.defaultAccountID()`.
+  public static let defaultWalletIDKey = "dd.beginnerDefaultWalletID"
+
+  /// Resolve the effective flag. Once initialized, the stored flag wins.
+  /// Before that (fresh install path): beginner only when there is
+  /// nothing to graduate from yet — no accounts and no history — so an
+  /// existing household upgrading in place keeps the full app.
+  public static func resolve(
+    stored: Bool?, initialized: Bool, hasAccounts: Bool, hasHistory: Bool
+  ) -> Bool {
+    if initialized, let stored { return stored }
+    return !hasAccounts && !hasHistory
+  }
+}
+
+/// Forgiving check-in streak: consecutive logged days ending at the most
+/// recent log. A missed day PAUSES the streak (count preserved, pill
+/// says so) instead of resetting it to 0; logging again after a gap
+/// starts a fresh run at 1.
+public struct BeginnerStreak: Equatable {
+  public var count: Int
+  public var isPaused: Bool
+  public var hasLogged: Bool
+
+  public init(count: Int, isPaused: Bool, hasLogged: Bool) {
+    self.count = count
+    self.isPaused = isPaused
+    self.hasLogged = hasLogged
+  }
+}
+
+/// One gamification level (issue #26): earned by a real action, shown as
+/// plain text. No XP, no currency.
+public struct BeginnerLevel: Equatable, Identifiable {
+  public var number: Int
+  public var title: String
+  public var detail: String
+  public var isUnlocked: Bool
+
+  public var id: Int { number }
+
+  public init(number: Int, title: String, detail: String, isUnlocked: Bool) {
+    self.number = number
+    self.title = title
+    self.detail = detail
+    self.isUnlocked = isUnlocked
+  }
+}
+
+/// Primary-goal display row: saved derives from the fund envelope
+/// (`BudgetCategory.remaining` via `fundBalance`), never stored.
+public struct BeginnerGoalProgress: Equatable {
+  public var name: String
+  public var savedCents: Int
+  public var targetCents: Int?
+  public var progress: Double
+
+  public init(name: String, savedCents: Int, targetCents: Int?, progress: Double) {
+    self.name = name
+    self.savedCents = savedCents
+    self.targetCents = targetCents
+    self.progress = progress
+  }
+}
+
+/// Pure beginner-lens math over store read models. Cents everywhere.
+public enum BeginnerMath {
+
+  /// Income classification shared by balances, history signs, and L1:
+  /// a row in an income-group category (manual income, positive-outflow
+  /// storage), or a negative ordinary row (imported income). Transfer
+  /// legs are movement, never income.
+  public static func isIncomeTransaction(
+    _ tx: BudgetTransaction, incomeCategoryIDs: Set<UUID>
+  ) -> Bool {
+    guard tx.transferID == nil else { return false }
+    if let categoryID = tx.categoryID, incomeCategoryIDs.contains(categoryID) {
+      return true
+    }
+    return tx.amountCents < 0
+  }
+
+  /// Distinct calendar days with at least one log. Opening-balance
+  /// markers are wallet setup, not check-ins; trashed rows don't count.
+  public static func loggedDays(
+    transactions: [BudgetTransaction], calendar: Calendar = .current
+  ) -> Set<Date> {
+    Set(
+      transactions
+        .filter { $0.isAlive && !$0.isOpeningBalance }
+        .map { calendar.startOfDay(for: $0.date) })
+  }
+
+  /// Consecutive-day run ending at the latest log (see `BeginnerStreak`
+  /// for the pause semantics). A latest log today = active; any earlier
+  /// latest log = paused with the run count intact.
+  public static func streak(
+    transactions: [BudgetTransaction], now: Date = Date(),
+    calendar: Calendar = .current
+  ) -> BeginnerStreak {
+    let days = loggedDays(transactions: transactions, calendar: calendar)
+    guard let anchor = days.max() else {
+      return BeginnerStreak(count: 0, isPaused: false, hasLogged: false)
+    }
+    var count = 0
+    var cursor = anchor
+    while days.contains(cursor) {
+      count += 1
+      guard let prev = calendar.date(byAdding: .day, value: -1, to: cursor) else { break }
+      cursor = prev
+    }
+    let isPaused = anchor < calendar.startOfDay(for: now)
+    return BeginnerStreak(count: count, isPaused: isPaused, hasLogged: true)
+  }
+
+  /// Distinct logged days in the trailing 7-day window incl. today
+  /// (weekly recap "logged N/7 days").
+  public static func loggedDaysInLastWeek(
+    transactions: [BudgetTransaction], now: Date = Date(),
+    calendar: Calendar = .current
+  ) -> Int {
+    let today = calendar.startOfDay(for: now)
+    guard let windowStart = calendar.date(byAdding: .day, value: -6, to: today) else {
+      return 0
+    }
+    return loggedDays(transactions: transactions, calendar: calendar)
+      .filter { $0 >= windowStart && $0 <= today }.count
+  }
+
+  /// Goal progress fraction, clamped 0...1. No/zero target reads 0
+  /// (nothing to be a percent of); negative saved (overspent envelope)
+  /// floors at 0, never negative-progress shame math.
+  public static func goalProgress(savedCents: Int, targetCents: Int?) -> Double {
+    guard let targetCents, targetCents > 0 else { return 0 }
+    return min(max(Double(max(savedCents, 0)) / Double(targetCents), 0), 1)
+  }
+
+  /// Hero goal line: the favorite fund wins, else the first fund with a
+  /// target, else the first fund. `nil` when there are no funds at all.
+  public static func primaryGoal(
+    funds: [(name: String, savedCents: Int, targetCents: Int?, isFavorite: Bool)]
+  ) -> BeginnerGoalProgress? {
+    guard !funds.isEmpty else { return nil }
+    let pick =
+      funds.first(where: { $0.isFavorite })
+      ?? funds.first(where: { ($0.targetCents ?? 0) > 0 })
+      ?? funds.first
+    guard let pick else { return nil }
+    return BeginnerGoalProgress(
+      name: pick.name, savedCents: pick.savedCents, targetCents: pick.targetCents,
+      progress: goalProgress(savedCents: pick.savedCents, targetCents: pick.targetCents))
+  }
+
+  /// Levels L1–L4 (issue #26), each tied to one real behavior:
+  /// first income logged, first goal created, stayed under weekly pace
+  /// (planned > 0 and spend progress < 100%), 7-day streak.
+  public static func levels(
+    hasIncome: Bool, hasGoal: Bool, underWeeklyPace: Bool, streakCount: Int
+  ) -> [BeginnerLevel] {
+    [
+      BeginnerLevel(
+        number: 1, title: "First income",
+        detail: "Log your first income", isUnlocked: hasIncome),
+      BeginnerLevel(
+        number: 2, title: "First goal",
+        detail: "Set a goal to save toward", isUnlocked: hasGoal),
+      BeginnerLevel(
+        number: 3, title: "Under weekly pace",
+        detail: "Stay under your weekly pace", isUnlocked: underWeeklyPace),
+      BeginnerLevel(
+        number: 4, title: "7-day streak",
+        detail: "Log on 7 days in a row", isUnlocked: streakCount >= 7),
+    ]
+  }
+
+  /// Whether the month currently reads under pace: something planned,
+  /// and spent (incl. unassigned, i.e. `MonthDigest.spent`) below it.
+  public static func isUnderWeeklyPace(plannedCents: Int, spentCents: Int) -> Bool {
+    plannedCents > 0 && spentCents < plannedCents
+  }
+
+  /// Weekly recap figures: distinct logged days in the last 7 days and
+  /// cents under plan (`max(0, planned − spent)`; 0 when unplanned).
+  /// Neutral by construction — callers phrase overspend as plain math.
+  public static func weeklyRecap(
+    transactions: [BudgetTransaction], plannedCents: Int, spentCents: Int,
+    now: Date = Date(), calendar: Calendar = .current
+  ) -> (loggedDays: Int, underPlanCents: Int) {
+    (
+      loggedDaysInLastWeek(transactions: transactions, now: now, calendar: calendar),
+      max(0, plannedCents - spentCents)
+    )
+  }
+
+  /// Days left in `monthKey` incl. today, mirroring `safeSpend`'s
+  /// pacing window (current month: today...end; future month: whole
+  /// month; past month: 1). Floored at 1 so per-day math never divides
+  /// by zero.
+  public static func daysLeft(
+    monthKey: String, now: Date = Date(), calendar: Calendar = .current
+  ) -> Int {
+    let parts = monthKey.split(separator: "-").compactMap { Int($0) }
+    guard parts.count == 2,
+      let start = calendar.date(
+        from: DateComponents(year: parts[0], month: parts[1], day: 1)),
+      let range = calendar.range(of: .day, in: .month, for: start)
+    else { return 1 }
+    let thisMonth = calendar.dateComponents([.year, .month], from: now)
+    if thisMonth.year == parts[0], thisMonth.month == parts[1] {
+      return max(range.count - calendar.component(.day, from: now) + 1, 1)
+    }
+    if start > calendar.date(
+      from: DateComponents(year: thisMonth.year, month: thisMonth.month, day: 1))
+      ?? start
+    {
+      return range.count
+    }
+    return 1
+  }
+
+  /// Whole-cents-per-day guidance for a (possibly negative) total:
+  /// floored at 0 — a negative wallet reads "$0/day", never a debt pace.
+  public static func perDayCents(totalCents: Int, daysLeft: Int) -> Int {
+    guard totalCents > 0, daysLeft > 0 else { return 0 }
+    return totalCents / daysLeft
+  }
+}
