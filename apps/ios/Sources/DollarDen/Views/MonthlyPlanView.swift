@@ -45,6 +45,9 @@ public struct MonthlyPlanView: View {
   @ObservedObject var store: BudgetStore
   @ObservedObject var outbox: OutboxStore
   @ObservedObject var session: SessionManager
+  /// Shared sync engine (injected by the app root). Optional: previews
+  /// provide none, and the More tab then renders without a sync dot.
+  @Environment(\.syncEngine) private var sharedEngine
   /// Multi-month coordinator (plan 11): when present the header becomes a
   /// month switcher (jump + create-next-month) and selection swaps the
   /// month store via `onSelectMonth`.
@@ -90,12 +93,11 @@ public struct MonthlyPlanView: View {
       AccountListView(store: store)
         .tabItem { Label("Accounts", systemImage: "banknote") }
         .tag(DenTab.accounts)
-      MoreView(
-        store: store, outbox: outbox, session: session,
-        coordinator: coordinator, router: router
-      )
-      .tabItem { Label("More", systemImage: "ellipsis.circle") }
-      .tag(DenTab.more)
+      // Settings (and its sync status) lives at the bottom of More on
+      // main's five-tab bar, so the sync dot + badge ride the More tab.
+      MoreTabContent(
+        engine: sharedEngine, store: store, outbox: outbox, session: session,
+        coordinator: coordinator, router: router)
     }
     .onChange(of: router.monthKey) { _, _ in
       // Month jump from Insights trends / Today rollover drafts (plan 14):
@@ -2554,5 +2556,118 @@ public struct MoveMoneySheet: View {
         }
       }
     }
+  }
+}
+
+// MARK: - More-tab sync dot + badge (lane B tab chrome)
+
+/// More tab content: the tab chrome for More (which hosts the Settings
+/// content at its bottom on main's five-tab bar) with ONE live signal per
+/// state — a red dot on the icon for attention, the waiting-count badge
+/// for pending, neither when clean (never both in the same corner) — plus
+/// a VoiceOver label carrying the state. A dedicated observed child so
+/// the chrome re-renders on engine publishes without the parent owning
+/// the engine. Nil engine (previews) renders the plain tab.
+private struct MoreTabContent: View {
+  var engine: SyncEngine?
+  @ObservedObject var store: BudgetStore
+  @ObservedObject var outbox: OutboxStore
+  @ObservedObject var session: SessionManager
+  var coordinator: MonthStore?
+  @ObservedObject var router: DenRouter
+
+  var body: some View {
+    Group {
+      if let engine {
+        ObservedMoreTab(
+          engine: engine, store: store, outbox: outbox, session: session,
+          coordinator: coordinator, router: router)
+      } else {
+        MoreView(
+          store: store, outbox: outbox, session: session,
+          coordinator: coordinator, router: router
+        )
+        .tabItem { Label("More", systemImage: "ellipsis.circle") }
+        .tag(DenTab.more)
+      }
+    }
+  }
+}
+
+private struct ObservedMoreTab: View {
+  @ObservedObject var engine: SyncEngine
+  @ObservedObject var store: BudgetStore
+  @ObservedObject var outbox: OutboxStore
+  @ObservedObject var session: SessionManager
+  var coordinator: MonthStore?
+  @ObservedObject var router: DenRouter
+
+  var body: some View {
+    MoreView(
+      store: store, outbox: outbox, session: session,
+      coordinator: coordinator, router: router
+    )
+    .tabItem {
+      Label(
+        title: {
+          Text("More")
+            .accessibilityLabel(
+              SyncEngine.moreTabAccessibilityLabel(
+                needsEnrollment: engine.needsEnrollment,
+                hasError: engine.lastSyncErrorMessage != nil,
+                pendingCount: outbox.pending.count))
+        },
+        icon: { MoreTabIcon(engine: engine, outbox: outbox) }
+      )
+    }
+    .tag(DenTab.more)
+    .badge(
+      SyncEngine.settingsBadge(
+        needsEnrollment: engine.needsEnrollment,
+        hasError: engine.lastSyncErrorMessage != nil,
+        pendingCount: outbox.pending.count))
+  }
+}
+
+/// Attention dot for the More tab icon (More hosts the Settings content
+/// at its bottom on main's five-tab bar): a red dot ONLY on attention
+/// (not-enrolled/failed) — the pending state is carried by the count
+/// badge instead, so the two signals never collide in one corner. A
+/// dedicated observed child so the chrome re-renders on engine publishes
+/// without the parent owning the engine. Nil engine (previews) renders
+/// the plain icon.
+private struct MoreTabIcon: View {
+  var engine: SyncEngine?
+  @ObservedObject var outbox: OutboxStore
+
+  var body: some View {
+    Group {
+      if let engine {
+        ObservedMoreTabIcon(engine: engine, outbox: outbox)
+      } else {
+        Image(systemName: "ellipsis.circle")
+      }
+    }
+  }
+}
+
+private struct ObservedMoreTabIcon: View {
+  @ObservedObject var engine: SyncEngine
+  @ObservedObject var outbox: OutboxStore
+
+  var body: some View {
+    Image(systemName: "ellipsis.circle")
+      .overlay(alignment: .topTrailing) {
+        let state = SyncEngine.dotState(
+          needsEnrollment: engine.needsEnrollment,
+          hasError: engine.lastSyncErrorMessage != nil,
+          pendingCount: outbox.pending.count)
+        if state == .attention {
+          Circle()
+            .fill(Color.red)
+            .frame(width: 9, height: 9)
+            .accessibilityHidden(true)
+        }
+      }
   }
 }

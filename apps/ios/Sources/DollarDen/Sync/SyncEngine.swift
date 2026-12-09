@@ -33,7 +33,226 @@ public final class SyncEngine: ObservableObject {
   /// clean. Published so Settings can surface "N remote change(s) skipped".
   @Published public private(set) var lastSyncWarning: String?
   /// Count skipped by the last v2 pull (bad decode/decrypt/shape).
-  public private(set) var lastSkippedCount: Int = 0
+  @Published public private(set) var lastSkippedCount: Int = 0
+
+  /// Last successful sync wall time (v2 or legacy). Published so the global
+  /// sync dot renders "never synced" vs "last synced …" truthfully.
+  /// Persisted per household hash (see `v2LastSyncKey`) so a fresh engine
+  /// still reports the last success after relaunch.
+  @Published public private(set) var lastSyncAt: Date?
+  /// Set when the last sync proved this device is not enrolled (HTTP 403 on
+  /// enroll or push); cleared by the next success or by any later failure
+  /// that proves enrollment (the latest failure wins, so a post-enroll 500
+  /// shows retry guidance, not stale Devices guidance). The UI routes this
+  /// to the Devices guidance ("join with a fresh server code from the host").
+  @Published public private(set) var needsEnrollment: Bool = false
+  /// Mapped user-facing copy for the last sync failure. Nil when the last
+  /// sync succeeded (or none ran yet). Never a raw `localizedDescription` —
+  /// see `mappedSyncMessage(for:)`.
+  @Published public private(set) var lastSyncErrorMessage: String?
+
+  /// Persisted last-success key per household hash (v2). Internal for
+  /// testability.
+  nonisolated static func v2LastSyncKey(for householdHash: String) -> String {
+    "den.dollar.sync.v2.lastSync.\(householdHash)"
+  }
+
+  /// Load the persisted last-success time for `hash` (nil hash = legacy
+  /// account namespace). Call on appear (and on rebuild) so a fresh engine
+  /// reports the last known success instead of "never synced". Assigned
+  /// unconditionally: loading a household with no stored success clears
+  /// any previous household's value, so a switch never shows the old
+  /// household's "last synced" time.
+  public func loadPersistedSyncState(hash: String?) {
+    let key = hash.map(Self.v2LastSyncKey(for:)) ?? Self.sinceKey(for: accountID) + ".lastSync"
+    lastSyncAt = UserDefaults.standard.object(forKey: key) as? Date
+  }
+
+  private func noteSyncSuccess(hash: String?) {
+    let now = Date()
+    lastSyncAt = now
+    needsEnrollment = false
+    lastSyncErrorMessage = nil
+    if let hash {
+      UserDefaults.standard.set(now, forKey: Self.v2LastSyncKey(for: hash))
+    } else {
+      UserDefaults.standard.set(now, forKey: Self.sinceKey(for: accountID) + ".lastSync")
+    }
+  }
+
+  /// Record a sync failure. `enrolled` = the failure proved this device is
+  /// not enrolled (403); any other failure clears a stale enrollment flag
+  /// so the newest failure's guidance is what the UI shows.
+  private func noteSyncFailure(message: String, enrolled: Bool) {
+    lastSyncErrorMessage = message
+    needsEnrollment = enrolled
+  }
+
+  /// True when `error` proves this device is not enrolled (HTTP 403 on
+  /// enroll or push). Only that case routes to the Devices guidance; every
+  /// other failure is a retryable sync error. HTTP 401 is deliberately
+  /// excluded: it is also the expired/revoked-token response, so it stays
+  /// a retryable auth failure rather than enrollment guidance.
+  nonisolated public static func isNotEnrolled(_ error: Error) -> Bool {
+    if let syncError = error as? SyncClient.SyncError, case .http(403) = syncError {
+      return true
+    }
+    if let authError = error as? DeviceAuth.AuthError, authError == .http(403) {
+      return true
+    }
+    return false
+  }
+
+  /// User-facing copy for any sync failure. Every case maps to fixed copy —
+  /// callers must never interpolate `error.localizedDescription` (system and
+  /// decoding details leak through it). Unknown errors fall back to a generic
+  /// retry line with no underlying detail.
+  nonisolated public static func mappedSyncMessage(for error: Error) -> String {
+    if let engineError = error as? SyncEngineError, engineError == .alreadySyncing {
+      return "Sync already in progress — try again in a moment."
+    }
+    if isNotEnrolled(error) {
+      return
+        "Sync not enrolled for this household — open Devices and join with a fresh server code from the host."
+    }
+    if let syncError = error as? SyncClient.SyncError {
+      switch syncError {
+      case .missingToken, .missingIdentity:
+        return "This device isn't set up for sync yet — open Devices to enroll it."
+      case .replayStranded:
+        return
+          "Sync paused: this device's clock is behind the server. Wait a few minutes and tap Sync now again — if it keeps failing, re-enroll the device."
+      case .clockDrift:
+        return "Device clock looks wrong — check the date and time, then retry."
+      case .decode:
+        return "The server sent a response this app could not understand."
+      case .partialWipe(let stored, let failed):
+        return
+          "Wipe partly completed (\(stored.count) removed, \(failed.count) left). Run it again to finish the rest."
+      case .malformedMessage:
+        return "The server sent a corrupt message."
+      case .http(let code):
+        return "Sync failed (HTTP \(code)). Check your connection and try again."
+      }
+    }
+    if let authError = error as? DeviceAuth.AuthError, authError == .missingIdentity {
+      return "This device isn't set up for sync yet — open Devices to enroll it."
+    }
+    if let authError = error as? DeviceAuth.AuthError, case .http(let code) = authError {
+      // 403 already routed to Devices guidance above; every other enroll
+      // HTTP status keeps its code (mirrors the SyncClient .http branch)
+      // without interpolating any server payload.
+      return "Sync failed (HTTP \(code)). Check your connection and try again."
+    }
+    return "Sync failed. Check your connection and try again."
+  }
+
+  /// Global sync-dot severity (lane B): attention beats pending beats ok.
+  public enum SyncDotState: Equatable {
+    case ok, pending, attention
+  }
+
+  /// Pure dot severity for the tab chrome: 403/failure → attention, waiting
+  /// outbox changes → pending, otherwise ok. Unit-tested, no I/O.
+  nonisolated public static func dotState(
+    needsEnrollment: Bool, hasError: Bool, pendingCount: Int
+  ) -> SyncDotState {
+    if needsEnrollment || hasError { return .attention }
+    if pendingCount > 0 { return .pending }
+    return .ok
+  }
+
+  /// More-tab badge copy: the waiting count only, nil otherwise. Attention
+  /// is carried solely by the red dot on the tab icon (never both signals
+  /// in the same corner); pending carries the count badge; clean carries
+  /// neither. Pure + unit-tested.
+  nonisolated public static func settingsBadge(
+    needsEnrollment: Bool, hasError: Bool, pendingCount: Int
+  ) -> String? {
+    switch dotState(
+      needsEnrollment: needsEnrollment, hasError: hasError, pendingCount: pendingCount)
+    {
+    case .attention, .ok: return nil
+    case .pending: return pendingCount > 99 ? "99+" : "\(pendingCount)"
+    }
+  }
+
+  /// VoiceOver label for the More tab (which hosts Settings at its bottom):
+  /// carries the sync state the dot/badge show visually, since a bare
+  /// "More" plus a count/"!" pill announces nothing. Pure + unit-tested.
+  nonisolated public static func moreTabAccessibilityLabel(
+    needsEnrollment: Bool, hasError: Bool, pendingCount: Int
+  ) -> String {
+    switch dotState(
+      needsEnrollment: needsEnrollment, hasError: hasError, pendingCount: pendingCount)
+    {
+    case .attention: return "More, sync needs attention"
+    case .pending:
+      return "More, \(pendingCount) change\(pendingCount == 1 ? "" : "s") waiting to sync"
+    case .ok: return "More"
+    }
+  }
+
+  /// A last-success older than this renders the stale guidance. Boundary
+  /// is exclusive: exactly this old is still fresh.
+  nonisolated public static let staleAfter: TimeInterval = 24 * 3600
+
+  /// "Last synced …" line. Deterministic in `now` so tests can pin it:
+  /// just-now/min/hr within a day, "MMM d" beyond that.
+  nonisolated public static func lastSyncLine(since: Date, now: Date = Date()) -> String {
+    let interval = max(0, now.timeIntervalSince(since))
+    if interval < 60 { return "Last synced just now" }
+    if interval < 3600 {
+      let mins = Int(interval / 60)
+      return "Last synced \(mins) min ago"
+    }
+    if interval < 24 * 3600 {
+      let hrs = Int(interval / 3600)
+      return "Last synced \(hrs) hr ago"
+    }
+    let f = DateFormatter()
+    f.dateFormat = "MMM d"
+    return "Last synced \(f.string(from: since))"
+  }
+
+  /// Truthful status copy for Settings: never-synced / failed-or-403 /
+  /// stale (>24h) / waiting / up-to-date, plus a detail line carrying the
+  /// last-sync time and the outbox pending count. Pure + unit-tested.
+  nonisolated public static func statusCopy(
+    needsEnrollment: Bool, lastErrorMessage: String?, lastSyncAt: Date?,
+    pendingCount: Int, skippedCount: Int = 0, now: Date = Date()
+  ) -> (headline: String, detail: String) {
+    let waiting =
+      pendingCount == 0
+      ? "Nothing waiting to upload."
+      : "\(pendingCount) change\(pendingCount == 1 ? "" : "s") waiting to upload."
+    let skipped =
+      skippedCount > 0
+      ? " Skipped \(skippedCount) undecryptable remote change\(skippedCount == 1 ? "" : "s")."
+      : ""
+    if needsEnrollment {
+      return (
+        "Sync needs attention",
+        "This device isn't enrolled for this household — open Devices and join with a fresh server code from the host. \(waiting)"
+      )
+    }
+    if let message = lastErrorMessage {
+      return ("Last sync failed", "\(message) \(waiting)")
+    }
+    guard let lastSyncAt else {
+      if pendingCount > 0 {
+        return ("Never synced", "\(waiting) Your changes stay on this device until the first sync.")
+      }
+      return ("Never synced", "Your changes stay on this device until the first sync.")
+    }
+    if now.timeIntervalSince(lastSyncAt) > staleAfter {
+      return ("Sync may be stale", "\(lastSyncLine(since: lastSyncAt, now: now)). \(waiting)")
+    }
+    if pendingCount > 0 {
+      return ("Waiting to sync", "\(lastSyncLine(since: lastSyncAt, now: now)). \(waiting)\(skipped)")
+    }
+    return ("Synced", "\(lastSyncLine(since: lastSyncAt, now: now)).\(skipped)")
+  }
 
   /// Whether a `syncNow` is currently in flight. Concurrent `syncNow` calls
   /// must not double-drain the outbox, so a second caller gets
@@ -152,25 +371,36 @@ public final class SyncEngine: ObservableObject {
 
   @discardableResult
   public func syncNow() async throws -> Decision {
-    guard tryBeginSync() else { throw SyncEngineError.alreadySyncing }
+    guard tryBeginSync() else {
+      // Benign dedupe, not a failure: throw bare without recording global
+      // failure state (a double-tap must not stick a red attention dot).
+      // Callers surface the transient line via mappedSyncMessage readback.
+      throw SyncEngineError.alreadySyncing
+    }
     defer { endSync() }
 
-    // Snapshot the outbox BEFORE the network flight. `OutboxStore` is an
-    // append-only FIFO, so entries appended while we are in flight land AFTER
-    // the first `sentCount` entries; removing exactly `sentCount` on success
-    // drops only what the server acknowledged and never the new arrivals.
-    let pending = outbox.pending
-    let sentCount = pending.count
-    let payload = try encrypt(pending)
-    let response = try await client.sync(payload: payload, since: since)
-    try applyRemote(response.messages)
-    if sentCount > 0 {
-      outbox.removeFirst(sentCount)
+    do {
+      // Snapshot the outbox BEFORE the network flight. `OutboxStore` is an
+      // append-only FIFO, so entries appended while we are in flight land AFTER
+      // the first `sentCount` entries; removing exactly `sentCount` on success
+      // drops only what the server acknowledged and never the new arrivals.
+      let pending = outbox.pending
+      let sentCount = pending.count
+      let payload = try encrypt(pending)
+      let response = try await client.sync(payload: payload, since: since)
+      try applyRemote(response.messages)
+      if sentCount > 0 {
+        outbox.removeFirst(sentCount)
+      }
+      since = response.since
+      merkleHead = response.merkle
+      persistCursor()
+      noteSyncSuccess(hash: nil)
+      return decide(serverMerkle: response.merkle)
+    } catch {
+      noteSyncFailure(message: Self.mappedSyncMessage(for: error), enrolled: Self.isNotEnrolled(error))
+      throw error
     }
-    since = response.since
-    merkleHead = response.merkle
-    persistCursor()
-    return decide(serverMerkle: response.merkle)
   }
 
   // MARK: - Blind v2 (E2E envelopes over /sync/:hash)
@@ -858,8 +1088,24 @@ public final class SyncEngine: ObservableObject {
   public func syncNowV2(
     hash: String, householdId: String, kid: String, store: BudgetStore
   ) async throws -> Int {
-    guard tryBeginSync() else { throw SyncEngineError.alreadySyncing }
+    guard tryBeginSync() else {
+      // Benign dedupe, not a failure (see `syncNow`): throw bare.
+      throw SyncEngineError.alreadySyncing
+    }
     defer { endSync() }
+    do {
+      return try await runSyncV2(hash: hash, householdId: householdId, kid: kid, store: store)
+    } catch {
+      noteSyncFailure(message: Self.mappedSyncMessage(for: error), enrolled: Self.isNotEnrolled(error))
+      throw error
+    }
+  }
+
+  /// Push-then-pull body of `syncNowV2` (throws without recording state —
+  /// the wrapper owns success/failure bookkeeping).
+  private func runSyncV2(
+    hash: String, householdId: String, kid: String, store: BudgetStore
+  ) async throws -> Int {
     let creds: DeviceAuth.Credentials
     do {
       creds = try DeviceAuth.loadCredentials()
@@ -940,6 +1186,7 @@ public final class SyncEngine: ObservableObject {
     } else {
       lastSyncWarning = nil
     }
+    noteSyncSuccess(hash: hash)
     return totalApplied
   }
 }
