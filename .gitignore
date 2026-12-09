@@ -25,3 +25,6 @@ node_modules/
 *~
 .vscode/
 .idea/
+
+# SPM scratch at repo root (lane-local manifests)
+/.build/

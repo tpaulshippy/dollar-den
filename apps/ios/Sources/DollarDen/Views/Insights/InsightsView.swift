@@ -229,8 +229,9 @@ public struct InsightsView: View {
           loadedKeys.append(k)
         } catch {
           // Surface instead of swallowing (P1-3): the trend still renders
-          // the months that did load.
-          loadError = "Couldn't load \(k): \(error.localizedDescription)"
+          // the months that did load. Fixed copy only — the raw error and
+          // its file detail never reach the screen.
+          loadError = "Couldn't load every month — the trend below may be incomplete."
         }
       }
     }
@@ -884,7 +885,7 @@ public struct InsightsView: View {
       if let loadError {
         Text(loadError)
           .font(.footnote)
-          .foregroundStyle(.red)
+          .foregroundStyle(.orange)
           .accessibilityLabel("Trend load error: \(loadError)")
       }
       if trend.isEmpty {

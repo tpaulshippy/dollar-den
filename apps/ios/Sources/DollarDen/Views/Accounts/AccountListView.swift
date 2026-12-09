@@ -100,33 +100,13 @@ public struct AccountListView: View {
   // MARK: Cards + sections
 
   private var emptyAccountsCard: some View {
-    VStack(spacing: 10) {
-      Image(systemName: "banknote")
-        .font(.largeTitle)
-        .foregroundStyle(.secondary)
-      Text("Track where your money lives")
-        .font(.headline)
-      Text("Add your checking, savings, or cash — balances derive from your starting amount plus every transaction.")
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-      Button {
-        showingAdd = true
-      } label: {
-        Label("Add account", systemImage: "plus")
-          .frame(minHeight: 44)
-      }
-      .buttonStyle(.borderedProminent)
-      .padding(.top, 4)
-      .accessibilityLabel("Add account")
-      .accessibilityHint("Create your first account")
-    }
-    .frame(maxWidth: .infinity)
-    .padding(.vertical, 24)
-    .padding(.horizontal)
-    .background(
-      RoundedRectangle(cornerRadius: 12)
-        .fill(Color.denCard)
+    EmptyState(
+      icon: "banknote",
+      title: TrustCopy.accountsEmptyTitle,
+      message: TrustCopy.accountsEmptyMessage,
+      actionTitle: "Add account",
+      onAction: { showingAdd = true },
+      prominentAction: true
     )
   }
 

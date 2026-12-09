@@ -127,6 +127,7 @@ public struct BudgetHomeView: View {
   /// legacy call sites keep compiling; without it the Budget host never
   /// claims staged launches (Today/Track still cover them).
   @ObservedObject var router: DenRouter = DenRouter()
+  @Environment(\.sizeCategory) private var sizeCategory
   @State private var editingIncome = false
   @State private var editingCategory: BudgetCategory?
   @State private var coveringCategory: BudgetCategory?
@@ -915,26 +916,13 @@ public struct BudgetHomeView: View {
 
   /// Dismissible failure banner (snapshot/outbox load or persist error).
   /// Dismissal is view-local state; the underlying store error is untouched.
+  /// Raw store text is sanitized through `FriendlyError` so file names and
+  /// system detail never reach the screen.
   private func errorBanner(_ message: String) -> some View {
-    HStack(alignment: .top, spacing: 8) {
-      Image(systemName: "exclamationmark.triangle")
-        .foregroundStyle(.red)
-      Text(message)
-        .font(.footnote)
-        .foregroundStyle(.primary)
-      Spacer()
-      Button { errorBannerDismissed = true } label: {
-        Image(systemName: "xmark")
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Dismiss sync error")
-    }
-    .padding()
-    .background(
-      RoundedRectangle(cornerRadius: 12)
-        .fill(Color.red.opacity(0.12))
+    ErrorState(
+      message: FriendlyError.sanitize(message),
+      onRetry: nil,
+      onDismiss: { errorBannerDismissed = true }
     )
   }
 
@@ -1188,13 +1176,26 @@ public struct BudgetHomeView: View {
     }
   }
 
-  // MARK: Overspent summary — calm when clear, actionable when not.
+  // MARK: Overspent summary — calm-by-default (Lane D).
+  //
+  // Three states, all read-only over the month: clear (calm green), nearing
+  // (amber 85% pre-warning, no alarm yet), overspent (plain-words $X-over
+  // with adjust-or-roll-over). Nearing categories stay visible as a compact
+  // line inside the overspent state instead of vanishing. Both actions
+  // reuse the existing sheets — Adjust presents `EditPlannedSheet`, Cover
+  // presents `MoveMoneySheet` ("Cover the gap") — so this card changes
+  // presentation only, never math. Discreet mode masks amounts on screen;
+  // VoiceOver labels always carry real amounts (house contract: masking
+  // is visual only). Rebase onto main preserved discreet mode and the
+  // Cover-all affordance from plan 01.
 
   @ViewBuilder
   private var overspentCard: some View {
     let overspent = EnvelopeMath.overspentCategories(store.month)
-    if overspent.isEmpty {
-      Label("Nothing overspent — every dollar's spoken for.", systemImage: "checkmark.circle")
+    let nearing = SpendGuidance.nearingLimit(
+      store.month.groups.filter { !$0.isIncomeGroup }.flatMap(\.categories))
+    if overspent.isEmpty && nearing.isEmpty {
+      Label("All clear — nothing's over its plan.", systemImage: "checkmark.circle")
         .font(.footnote)
         .foregroundStyle(.green)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1203,62 +1204,183 @@ public struct BudgetHomeView: View {
           RoundedRectangle(cornerRadius: 12)
             .fill(Color.denCard)
         )
-    } else {
-      let gap = overspent.reduce(0) { $0 + ($1.spent - $1.planned) }
+        .accessibilityLabel("All clear. Nothing is over its plan.")
+    } else if overspent.isEmpty {
       VStack(alignment: .leading, spacing: 8) {
-        HStack {
-          VStack(alignment: .leading, spacing: 2) {
-            Label("Cover the gap", systemImage: "exclamationmark.circle")
-              .font(.subheadline.bold())
-              .foregroundStyle(.red)
-            // Gentle copy (plan 01 §5): warm + actionable, never scolding.
-            Text(
-              discreet
-                ? "Over budget — adjust or roll over?"
-                : EnvelopePace.gentleOverCopy(overCents: gap)
-            )
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-          }
-          Spacer()
-          // Locked (closed) months are read-only: no cover affordances.
-          if !isLocked {
-            Button("Cover all") { showCoverAllSheet = true }
-              .font(.footnote.bold())
-              .buttonStyle(.plain)
-              .foregroundStyle(.blue)
-              .accessibilityLabel("Cover all overspending")
-              .accessibilityHint("Cover every gap from envelopes with room")
-          }
+        HStack(spacing: 6) {
+          Image(systemName: "gauge.with.dots.needle.67percent")
+            .foregroundStyle(.orange)
+            .accessibilityHidden(true)
+          Text("Getting close")
+            .font(.subheadline.bold())
+            .foregroundStyle(.primary)
         }
-        ForEach(overspent) { category in
-          HStack {
-            VStack(alignment: .leading) {
-              Text(category.name).font(.subheadline.bold())
-              Text(
-                discreet
-                  ? "Over budget — adjust or roll over?"
-                  : EnvelopePace.gentleOverCopy(overCents: category.spent - category.planned)
-              )
+        .accessibilityAddTraits(.isHeader)
+        Text("These are at 85% or more of plan. Small moves now avoid a cover later.")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+        ForEach(nearing, id: \.category.id) { item in
+          VStack(alignment: .leading, spacing: 6) {
+            HStack {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(item.category.name).font(.subheadline.bold())
+                Text(
+                  discreet
+                    ? "Getting close to its limit"
+                    : "\(Int((item.percentUsed * 100).rounded()))% used — \(Money.string(cents: item.category.remaining)) left"
+                )
                 .font(.footnote)
-                .foregroundStyle(.red)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+              }
+              Spacer()
             }
-            Spacer()
-            if !isLocked {
-              Button("Cover") { coveringCategory = category }
-                .font(.footnote.bold())
-                .buttonStyle(.plain)
-                .foregroundStyle(.blue)
+            if !discreet {
+              BudgetProgressBar(progress: min(item.percentUsed, 1), tint: .orange)
+                .accessibilityHidden(true)
             }
           }
-          Divider()
+          .accessibilityElement(children: .combine)
+          .accessibilityLabel(
+            "\(item.category.name), \(Int((item.percentUsed * 100).rounded())) percent used, \(Money.string(cents: item.category.remaining)) left")
+          if item.category.id != nearing.last?.category.id {
+            Divider()
+          }
         }
       }
       .padding()
       .background(
         RoundedRectangle(cornerRadius: 12)
-          .fill(Color.denCard)
+          .fill(Color.orange.opacity(0.12))
       )
+    } else {
+      VStack(alignment: .leading, spacing: 8) {
+        if sizeCategory.isAccessibilityCategory {
+          VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+              Image(systemName: "exclamationmark.circle")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+              Text("\(overspent.count) categor\(overspent.count == 1 ? "y" : "ies") over")
+                .font(.subheadline.bold())
+                .foregroundStyle(.primary)
+                .accessibilityAddTraits(.isHeader)
+            }
+            if !isLocked {
+              HStack {
+                Spacer()
+                Button("Cover all") { showCoverAllSheet = true }
+                  .font(.footnote.bold())
+                  .buttonStyle(.plain)
+                  .foregroundStyle(.blue)
+                  .frame(minHeight: 44)
+                  .accessibilityLabel("Cover all overspending")
+                  .accessibilityHint("Cover every gap from envelopes with room")
+              }
+            }
+          }
+        } else {
+          HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.circle")
+              .foregroundStyle(.orange)
+              .accessibilityHidden(true)
+            Text("\(overspent.count) categor\(overspent.count == 1 ? "y" : "ies") over")
+              .font(.subheadline.bold())
+              .foregroundStyle(.primary)
+              .accessibilityAddTraits(.isHeader)
+            Spacer()
+            if !isLocked {
+              Button("Cover all") { showCoverAllSheet = true }
+                .font(.footnote.bold())
+                .buttonStyle(.plain)
+                .foregroundStyle(.blue)
+                .frame(minHeight: 44)
+                .accessibilityLabel("Cover all overspending")
+                .accessibilityHint("Cover every gap from envelopes with room")
+            }
+          }
+        }
+        Text(
+          discreet
+            ? "Adjust the plan, or roll money over from a category with room."
+            : "Over by \(Money.string(cents: overspent.reduce(0) { $0 + $1.spent - $1.planned })) in total. Adjust the plan, or roll money over from a category with room."
+        )
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        ForEach(overspent) { category in
+          if sizeCategory.isAccessibilityCategory {
+            VStack(alignment: .leading, spacing: 6) {
+              categoryOverText(category)
+              overButtons(category)
+            }
+          } else {
+            HStack {
+              categoryOverText(category)
+              Spacer()
+              overButtons(category)
+            }
+          }
+          if category.id != overspent.last?.id {
+            Divider()
+          }
+        }
+        if !nearing.isEmpty {
+          Text(
+            discreet
+              ? "Also getting close: \(nearing.map(\.category.name).joined(separator: ", "))."
+              : "Also getting close: \(nearing.map { "\($0.category.name) (\(Int(($0.percentUsed * 100).rounded()))%)" }.joined(separator: ", "))."
+          )
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+        }
+      }
+      .padding()
+      .background(
+        RoundedRectangle(cornerRadius: 12)
+          .fill(Color.orange.opacity(0.18))
+      )
+    }
+  }
+
+  /// Name + over-copy for one overspent row, combined for VoiceOver with
+  /// the real amount (house contract: labels always carry amounts).
+  private func categoryOverText(_ category: BudgetCategory) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(category.name).font(.subheadline.bold())
+      Text(
+        discreet
+          ? "Over budget — adjust or roll over?"
+          : EnvelopePace.gentleOverCopy(overCents: category.spent - category.planned)
+      )
+      .font(.footnote)
+      .foregroundStyle(.secondary)
+      .monospacedDigit()
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(
+      "\(category.name), \(Money.string(cents: category.spent - category.planned)) over. Adjust or roll over.")
+  }
+
+  /// Adjust/Cover pair for one overspent row at 44pt targets (empty when
+  /// the month is locked — closed months are read-only).
+  @ViewBuilder
+  private func overButtons(_ category: BudgetCategory) -> some View {
+    if !isLocked {
+      HStack(spacing: 4) {
+        Button("Adjust") { editingCategory = category }
+          .font(.footnote.bold())
+          .buttonStyle(.plain)
+          .foregroundStyle(.blue)
+          .frame(minHeight: 44)
+          .accessibilityHint("Adjust the planned amount for \(category.name)")
+        Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
+        Button("Cover") { coveringCategory = category }
+          .font(.footnote.bold())
+          .buttonStyle(.plain)
+          .foregroundStyle(.blue)
+          .frame(minHeight: 44)
+          .accessibilityHint("Roll money over to cover \(category.name)")
+      }
     }
   }
 
@@ -1733,45 +1855,17 @@ public struct BudgetHomeView: View {
   // MARK: Empty state.
 
   private var emptyPlanCard: some View {
-    VStack(spacing: 10) {
-      Image(systemName: "list.bullet.rectangle")
-        .font(.largeTitle)
-        .foregroundStyle(.secondary)
-      Text("Set up your first plan")
-        .font(.headline)
-      Text("Set your planned income above, then add categories and put every dollar somewhere.")
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-      HStack(spacing: 20) {
-        Button {
-          showingAddIncome = true
-        } label: {
-          Label("Add income", systemImage: "plus.circle")
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .disabled(isLocked)
-        Button {
-          showingAddGroup = true
-        } label: {
-          Label("Add group", systemImage: "folder.badge.plus")
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .disabled(isLocked)
-      }
-      .font(.footnote.bold())
-      .foregroundStyle(.green)
-      .buttonStyle(.plain)
-      .padding(.top, 4)
-    }
-    .frame(maxWidth: .infinity)
-    .padding(.vertical, 24)
-    .padding(.horizontal)
-    .background(
-      RoundedRectangle(cornerRadius: 12)
-        .fill(Color.denCard)
+    EmptyState(
+      icon: "list.bullet.rectangle",
+      title: "Set up your first plan",
+      message:
+        isLocked
+          ? "This month is closed, so its plan can't be changed."
+          : "Set your planned income above, then add categories and put every dollar somewhere.",
+      actionTitle: isLocked ? nil : "Add income",
+      onAction: isLocked ? nil : { showingAddIncome = true },
+      secondaryActionTitle: isLocked ? nil : "Add group",
+      onSecondaryAction: isLocked ? nil : { showingAddGroup = true }
     )
   }
 }
@@ -2418,7 +2512,7 @@ private struct EditPlannedSheet: View {
             .foregroundStyle(.secondary)
         }
       }
-      .navigationTitle("Place dollars")
+      .navigationTitle("Adjust planned amount")
       .denFullCard()
       .onAppear {
         draft = dollarsText(cents: category.planned)
@@ -2524,13 +2618,13 @@ public struct MoveMoneySheet: View {
   private func moveForm(_ target: BudgetCategory) -> some View {
     Form {
       Section("Cover \(target.name)") {
-        Text("Over by \(Money.string(cents: max(needed, 0))) — pull budgeted money from a category with room to cover it.")
+        Text("\(Money.string(cents: max(needed, 0))) over. \(TrustCopy.coverIntro)")
           .font(.footnote)
           .foregroundStyle(.secondary)
       }
       Section("From") {
         if sources.isEmpty {
-          Text("No category has room right now. Lower a planned amount first.")
+          Text(TrustCopy.noRoomToCover(targetName: target.name))
             .font(.footnote)
             .foregroundStyle(.secondary)
         } else {
@@ -2560,7 +2654,7 @@ public struct MoveMoneySheet: View {
         if let cents = moveCents, cents > moveCap, sourceID != nil {
           Text("That exceeds the \(Money.string(cents: moveCap)) max.")
             .font(.footnote)
-            .foregroundStyle(.red)
+            .foregroundStyle(.orange)
         }
       }
     }

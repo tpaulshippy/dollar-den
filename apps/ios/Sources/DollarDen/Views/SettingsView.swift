@@ -129,7 +129,8 @@ public struct SettingsView: View {
               // Prefer the blind v2 transport when a household identity
               // exists: enroll the device, then push-then-pull envelopes.
               // Only `missingIdentity` falls back to the legacy JWT path;
-              // any other v2 failure surfaces as today.
+              // any other v2 failure surfaces the engine's mapped copy
+              // (read back below) so raw system text never reaches the screen.
               if let v2 = Self.v2Identity() {
                 do {
                   try await DeviceAuth.enrollIfNeeded(
@@ -166,7 +167,7 @@ public struct SettingsView: View {
             if syncFailed {
               Label(syncMessage, systemImage: "exclamationmark.triangle")
                 .font(.footnote)
-                .foregroundStyle(.red)
+                .foregroundStyle(.orange)
             } else {
               Text(syncMessage).font(.footnote)
                 .foregroundStyle(.secondary)
@@ -193,6 +194,9 @@ public struct SettingsView: View {
             .tint(.primary)
             .accessibilityHint("Show the device enrollment screen")
           }
+          Text(TrustCopy.syncFootnote)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
         }
         .task {
           // A fresh engine starts with no in-memory last-success; restore
@@ -231,6 +235,9 @@ public struct SettingsView: View {
           }
           .tint(.primary)
           .accessibilityHint("Show the device enrollment screen")
+          Text(TrustCopy.devicesCodeNote)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
         }
         // On-device CSV safety valve: the ledger + envelope plan as plain
         // files via the share sheet. Nothing uploads — staging writes temp
@@ -259,7 +266,7 @@ public struct SettingsView: View {
           if let exportError {
             Label(exportError, systemImage: "exclamationmark.triangle")
               .font(.footnote)
-              .foregroundStyle(.red)
+              .foregroundStyle(.orange)
           }
         }
         Section("About") {
@@ -314,11 +321,11 @@ public struct SettingsView: View {
                 // Fixed copy: sign-out failures keep the session, and the
                 // system detail stays out of the UI.
                 signOutError =
-                  "Sign-out failed. Your session was kept — try again."
+                  "Sign-out didn't work — your session was kept. Try again."
               }
             }
             if let signOutError {
-              Text(signOutError).font(.footnote).foregroundStyle(.red)
+              Text(signOutError).font(.footnote).foregroundStyle(.orange)
             }
           }
         }
