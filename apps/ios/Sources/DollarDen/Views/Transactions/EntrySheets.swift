@@ -688,6 +688,24 @@ public func recentCategoryOrder(
   .map { $0 }
 }
 
+/// One-shot save guard: the first tap wins, later taps are no-ops until
+/// reset. QuickAddSheet holds one so a double-tap during the win-banner
+/// delay can never insert the same row twice (P0-4). Tiny + pure for tests.
+public final class SaveOnce {
+  private var claimed = false
+
+  public init() {}
+
+  /// Returns true exactly once (the winning tap); false afterwards.
+  public func tryClaim() -> Bool {
+    guard !claimed else { return false }
+    claimed = true
+    return true
+  }
+
+  public func reset() { claimed = false }
+}
+
 /// Amount-first quick-add. Add flow only (edits keep `TransactionEntrySheet`).
 public struct QuickAddSheet: View {
   @ObservedObject var store: BudgetStore
@@ -702,6 +720,13 @@ public struct QuickAddSheet: View {
   @State private var accountID: UUID?
   @State private var savedWin: Bool?
   @State private var seeded = false
+  /// One-shot save guard (P0-4): set on the first Save so a second tap
+  /// during the win-banner delay is a no-op and the button disables.
+  @State private var saveGate = SaveOnce()
+  /// Siri inbox notice (P0-1): unresolvable queued requests claimed on
+  /// appear surface here instead of dropping silently. Successes land as
+  /// rows (visible in recents) and need no banner.
+  @State private var inboxNotice: String?
   /// Set on the first keypad press or category tap: validation errors stay
   /// a neutral hint until the user has interacted (the amount prefills, so
   /// an instant red "Pick a category." would scold on open).
@@ -727,8 +752,27 @@ public struct QuickAddSheet: View {
       .flatMap(\.categories).filter { !$0.isHidden }
   }
 
+  /// Recency-overflow affordance (P1-5): the grid shows the 12 most
+  /// relevant categories; when more exist a "Show all" toggle reveals the
+  /// full recency-ordered list so the 13th+ category is never silently
+  /// unreachable.
+  @State private var showAllCategories = false
+
   private var orderedCategories: [BudgetCategory] {
     recentCategoryOrder(categories: expenseCategories, transactions: store.transactions)
+  }
+
+  private var allOrderedCategories: [BudgetCategory] {
+    recentCategoryOrder(
+      categories: expenseCategories, transactions: store.transactions, limit: expenseCategories.count)
+  }
+
+  private var visibleCategories: [BudgetCategory] {
+    showAllCategories ? allOrderedCategories : orderedCategories
+  }
+
+  private var hiddenCategoryCount: Int {
+    max(0, allOrderedCategories.count - orderedCategories.count)
   }
 
   private var amountCents: Int? {
@@ -774,11 +818,14 @@ public struct QuickAddSheet: View {
         }
         ToolbarItem(placement: .confirmationAction) {
           Button("Save", action: save)
-            .disabled(firstError != nil)
+            .disabled(firstError != nil || savedWin != nil)
         }
       }
     }
     .presentationDetents([.medium, .large])
+    .onAppear {
+      claimInboxOnAppear()
+    }
   }
 
   /// Sheet content without navigation/scroll chrome, for the screenshot
@@ -790,7 +837,12 @@ public struct QuickAddSheet: View {
       QuickAmountKeypad(text: $amountText, onKey: { interacted = true })
       categoryGrid
       whatField
-      if let savedWin {
+      if let notice = inboxNotice {
+        Text(notice)
+          .font(.footnote)
+          .foregroundStyle(.orange)
+          .accessibilityLabel("Siri inbox: \(notice)")
+      } else if let savedWin {
         winBanner(win: savedWin)
         // Reduce Motion keeps the sheet open on the banner (no auto-dismiss
         // flash); the user confirms with an explicit Done.
@@ -861,7 +913,7 @@ public struct QuickAddSheet: View {
       Text("Category")
         .font(.headline)
         .accessibilityAddTraits(.isHeader)
-      if orderedCategories.isEmpty {
+      if visibleCategories.isEmpty {
         Text("No categories yet — add some in the Budget tab first.")
           .font(.footnote)
           .foregroundStyle(.secondary)
@@ -870,7 +922,7 @@ public struct QuickAddSheet: View {
         LazyVGrid(
           columns: [GridItem(.adaptive(minimum: 104), spacing: 10)], spacing: 10
         ) {
-          ForEach(orderedCategories) { category in
+          ForEach(visibleCategories) { category in
             QuickCategoryCard(
               category: category, selected: category.id == categoryID,
               discreet: discreet
@@ -883,6 +935,18 @@ public struct QuickAddSheet: View {
               "\(category.name), \(discreet ? "amount hidden" : "\(Money.string(cents: category.remaining)) left"). Pick category.")
             .accessibilityHint("Double tap to pick \(category.name)")
           }
+        }
+        if !showAllCategories, hiddenCategoryCount > 0 {
+          Button {
+            showAllCategories = true
+          } label: {
+            Text("Show all \(allOrderedCategories.count) categories (+\(hiddenCategoryCount) more)")
+              .font(.footnote.bold())
+              .foregroundStyle(.blue)
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Show all \(allOrderedCategories.count) categories")
+          .accessibilityHint("Reveals categories beyond the 12 most recent")
         }
       }
     }
@@ -941,26 +1005,38 @@ public struct QuickAddSheet: View {
     }
   }
 
+  /// Belt-and-suspenders inbox claim (P0-1): the activate path usually beats
+  /// us here and this no-ops on an empty inbox; when the sheet opens first,
+  /// queued Siri requests materialize now. Unresolvable names surface as a
+  /// banner instead of dropping silently.
+  private func claimInboxOnAppear() {
+    let result = claimQuickAddInbox(into: store)
+    guard result.succeeded > 0 || !result.failed.isEmpty else { return }
+    if result.failed.isEmpty {
+      return // Rows landed; they show in recents — no banner needed.
+    }
+    let names = result.failed.map(\.categoryName).joined(separator: ", ")
+    inboxNotice =
+      "Couldn't file \(result.failed.count) Siri request\(result.failed.count == 1 ? "" : "s") — unknown categor\(result.failed.count == 1 ? "y" : "ies"): \(names). Log it below instead."
+  }
+
   private func seed() {
     guard !seeded else { return }
     seeded = true
     accountID = store.defaultAccountID()
-    // Intent handoff: the launch/activate path already drains the inbox into
-    // real transactions, so anything still queued arrived while the app was
-    // active (e.g. Siri over a foregrounded app). Claim it here and prefill
-    // from the first request instead of adding behind the user's back — the
-    // user reviews and saves explicitly, so the request is never doubled.
-    // Queued requests beyond the first are consumed, not materialized.
-    let claimed = QuickAddInbox.claimAll()
-    if let first = claimed.first {
-      amountText = dollarsText(cents: first.amountCents)
-      categoryID = QuickAddInbox.resolveCategory(named: first.categoryName, in: store)?.id
-      let note = first.note.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !note.isEmpty { what = first.note }
-      return
-    }
     // 3-tap path: prefill the last amount so open → category → Save works.
-    if let last = store.transactions.filter({ $0.isAlive && !$0.isOpeningBalance })
+    // Spending-only sheet: skip income rows (P1-7) — an income prefill would
+    // mislead the category grid, which lists expense categories only.
+    // (Siri handoff needs no prefill here: `claimInboxOnAppear` already
+    // materialized queued requests into rows before this ran.)
+    if let last = store.transactions
+      .filter({
+        $0.isAlive && !$0.isOpeningBalance
+          && !isIncomeCategoryID($0.categoryID, in: store.month)
+          && !($0.splits ?? []).contains(where: {
+            isIncomeCategoryID($0.categoryID, in: store.month)
+          })
+      })
       .sorted(by: { $0.date > $1.date }).first
     {
       amountText = dollarsText(cents: abs(last.amountCents))
@@ -968,9 +1044,9 @@ public struct QuickAddSheet: View {
   }
 
   private func save() {
-    // Never double-add: Save stays enabled while the win banner shows, so a
-    // second tap (or the delayed-dismiss window) must no-op.
-    guard savedWin == nil else { return }
+    // One-shot (P0-4): the first Save wins; a second tap during the win
+    // banner delay is a no-op, and the button disables via savedWin.
+    guard saveGate.tryClaim() else { return }
     guard let cents = amountCents, let category = pickedCategory else { return }
     var today = Date()
     if let range = monthRange {
@@ -999,17 +1075,24 @@ public struct QuickAddSheet: View {
 }
 
 /// Big touch targets for the amount-first keypad. Static buttons (no
-/// animation) — Reduce Motion safe by construction.
+/// animation) — Reduce Motion safe by construction. Uses the device decimal
+/// separator (P1-4) so comma-decimal locales type what `centsFromDollars`
+/// parses.
 private struct QuickAmountKeypad: View {
   @Binding var text: String
   var onKey: () -> Void = {}
 
-  private let rows: [[String]] = [
-    ["1", "2", "3"],
-    ["4", "5", "6"],
-    ["7", "8", "9"],
-    [".", "0", "⌫"],
-  ]
+  private var separator: String { Locale.current.decimalSeparator ?? "." }
+
+  private var rows: [[String]] {
+    let sep = separator
+    return [
+      ["1", "2", "3"],
+      ["4", "5", "6"],
+      ["7", "8", "9"],
+      [sep, "0", "⌫"],
+    ]
+  }
 
   var body: some View {
     VStack(spacing: 8) {
@@ -1044,13 +1127,14 @@ private struct QuickAmountKeypad: View {
       if !text.isEmpty { text.removeLast() }
       return
     }
-    if key == "." {
-      if text.contains(".") { return }
-      text = text.isEmpty ? "0." : text + "."
+    let sep = separator
+    if key == sep {
+      if text.contains(sep) { return }
+      text = text.isEmpty ? "0" + sep : text + sep
       return
     }
     // Cap: 7 integer digits + optional .cc (never traps the parser).
-    let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+    let parts = text.split(separator: Character(sep), omittingEmptySubsequences: false)
     if parts.count == 2, parts[1].count >= 2 { return }
     if parts.count == 1 {
       let intDigits = parts[0].drop(while: { $0 == "0" }).count

@@ -44,10 +44,12 @@
     }
 
     private func loadSnapshot() -> TodayWidgetSnapshot? {
-      // Same directory the app writes to; when the extension target lands,
-      // both sides move to the shared App Group container together.
+      // Same directory the app writes to: the shared App Group container
+      // when available (both sides move together via
+      // `TodaySnapshotStore.directory(fallback:)`), else the app's
+      // Documents directory.
       let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-      return TodaySnapshotStore.read(from: base)
+      return TodaySnapshotStore.read(from: TodaySnapshotStore.directory(fallback: base))
     }
   }
 

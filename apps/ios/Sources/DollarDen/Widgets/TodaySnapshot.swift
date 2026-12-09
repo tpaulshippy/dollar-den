@@ -9,11 +9,10 @@ import Foundation
 // files, never does math, never touches the network — client math only,
 // Cloudflare-free by construction.
 //
-// Wiring note: `BudgetStore.persistSnapshot` (Store lane) is the call site
-// that should call `TodaySnapshotStore.write(snapshot:to:)` with
-// `makeTodayWidgetSnapshot(...)`. Until that one-line hook lands, the widget
-// renders the last written snapshot or its placeholder. This file is pure
-// Foundation so it stays testable in `swift test`.
+// Wiring: `BudgetStore.persistSnapshot` (Store lane) calls
+// `TodaySnapshotStore.write(snapshot:to:)` with `makeTodayWidgetSnapshot(...)`
+// on every persist, so the widget and the Today tab can never disagree.
+// This file is pure Foundation so it stays testable in `swift test`.
 
 /// The numbers every widget surface renders. Small, Codable, versioned.
 public struct TodayWidgetSnapshot: Codable, Equatable {
@@ -67,8 +66,19 @@ public func makeTodayWidgetSnapshot(
 /// every persist; the widget reads on every timeline refresh. Best-effort:
 /// a missing or corrupt file reads as nil (the widget shows its
 /// placeholder), never a throw.
+///
+/// The file lives in the shared App Group container (P0-3) so the widget
+/// extension can read it. When the group is unavailable (tests, macOS
+/// builds), callers pass their own directory explicitly.
 public enum TodaySnapshotStore {
   public static let fileName = "today-widget-snapshot.json"
+
+  /// Shared-container directory, or the fallback when the group is
+  /// unavailable. The provider and the persist hook both route through
+  /// here so they can never disagree on the path.
+  public static func directory(fallback: URL) -> URL {
+    DollarDenGroups.snapshotDirectory(fallback: fallback)
+  }
 
   public static func write(_ snapshot: TodayWidgetSnapshot, to directory: URL) {
     let url = directory.appendingPathComponent(fileName)

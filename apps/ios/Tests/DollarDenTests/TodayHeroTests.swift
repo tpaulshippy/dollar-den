@@ -6,6 +6,13 @@ import XCTest
 /// Plan 03 validation: safe-to-spend math, heatmap helpers, recency order,
 /// upcoming bills, widget snapshot parity (widget == hero numbers),
 /// quick-add inbox, and the Today deep-link one-shot.
+///
+/// Union of the today-combined (#24) and dime-today (PR 9) suites: every
+/// test from both sides is kept. The one exception is the pre-rebase
+/// `drain` test — PR 9 review replaced `QuickAddInbox.drain` with
+/// `claimQuickAddInbox` (report unknown instead of filing unassigned rows),
+/// so that test was adapted to the claim API under a new name rather than
+/// pinning removed behavior.
 @MainActor
 final class TodayHeroTests: XCTestCase {
   private var calendar: Calendar {
@@ -132,18 +139,20 @@ final class TodayHeroTests: XCTestCase {
         incomeCategoryID: incomeID, monthKey: "2026-12", name: "Paycheck",
         expectedAmount: 2000_00, expectedDate: date(2026, 12, 12))
     ]
-    let cat = BudgetCategory(id: fundID, name: "Holiday", planned: 500_00, spent: 100_00)
     let funds = [
-      (category: cat, state: FundState(
-        id: fundID, isFund: true, targetAmount: 500_00, dueDate: date(2026, 12, 20)))
+      (
+        category: BudgetCategory(id: fundID, name: "Holiday", planned: 500_00, spent: 100_00),
+        state: FundState(id: fundID, isFund: true, dueDate: date(2026, 12, 20)))
     ]
     let items = upcomingItems(
       expectations: expectations,
-      received: { _ in 0 },
+      received: { _ in 1500_00 },
       funds: funds,
-      now: date(2026, 12, 10), calendar: calendar)
+      now: date(2026, 12, 10),
+      calendar: calendar)
     XCTAssertEqual(items.count, 2)
-    XCTAssertTrue(items[0].detail.contains("still to come"))
+    XCTAssertTrue(items[0].detail.contains("expected in 2d"))
+    XCTAssertTrue(items[1].detail.contains("due in 10d"))
   }
 
   func testUpcomingSkipsFullyReceived() {
@@ -288,44 +297,36 @@ final class TodayHeroTests: XCTestCase {
     XCTAssertTrue(QuickAddInbox.claimAll(defaults: defaults).isEmpty)
   }
 
-  func testDrainMaterializesClaimedRequests() throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  func testClaimMaterializesKnownPrefersNotePayee() throws {
+    // Adapted from the pre-rebase `testDrainMaterializesClaimedRequests`
+    // (PR 9 review replaced `QuickAddInbox.drain` with `claimQuickAddInbox`,
+    // which reports unresolvable names instead of filing unassigned rows):
+    // a known name still materializes with the note as payee, and an unknown
+    // name is reported rather than guessed.
+    let (store, _, dir) = try claimStore(month: claimMonth())
     defer { try? FileManager.default.removeItem(at: dir) }
-    // Seed the month file directly (same harness as BudgetStructureTests):
-    // one expense category the intent name resolves against.
-    let coffee = BudgetCategory(name: "Coffee", planned: 10_000, spent: 0)
-    let seeded = BudgetMonth(
-      monthKey: "2026-12",
-      groups: [CategoryGroup(name: "Food", categories: [coffee])])
-    struct DrainSnap: Codable { var month: BudgetMonth; var transactions: [BudgetTransaction] }
-    try JSONEncoder().encode(DrainSnap(month: seeded, transactions: [])).write(
-      to: dir.appendingPathComponent("budget-2026-12.json"), options: .atomic)
-    let outbox = OutboxStore(directory: dir)
-    let store = BudgetStore(monthKey: "2026-12", directory: dir, outbox: outbox)
-
+    let coffeeID = store.month.groups[0].categories[0].id
     let suite = "dd.todayHero.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     XCTAssertTrue(QuickAddInbox.save(
       QuickAddRequest(amountCents: 450, categoryName: "coffee", note: "Oat latte"),
       defaults: defaults))
-    // An unresolvable name still materializes — as an unassigned row.
     XCTAssertTrue(QuickAddInbox.save(
       QuickAddRequest(amountCents: 200, categoryName: "Mystery"), defaults: defaults))
 
-    let created = QuickAddInbox.drain(into: store, defaults: defaults)
-    XCTAssertEqual(created.count, 2)
+    let result = claimQuickAddInbox(
+      into: store, defaults: defaults, date: date(2026, 12, 10))
+    XCTAssertEqual(result.succeeded, 1)
+    XCTAssertEqual(result.failed.map(\.categoryName), ["Mystery"])
     XCTAssertTrue(QuickAddInbox.pending(defaults: defaults).isEmpty)
 
     let txs = store.transactions
-    XCTAssertEqual(txs.count, 2)
-    let latte = try XCTUnwrap(txs.first(where: { $0.payee == "Oat latte" }))
+    XCTAssertEqual(txs.count, 1)
+    let latte = try XCTUnwrap(txs.first)
+    XCTAssertEqual(latte.payee, "Oat latte")
     XCTAssertEqual(latte.amountCents, 450)
-    XCTAssertEqual(latte.categoryID, coffee.id)
-    let mystery = try XCTUnwrap(txs.first(where: { $0.payee == "Mystery" }))
-    XCTAssertEqual(mystery.amountCents, 200)
-    XCTAssertNil(mystery.categoryID)
+    XCTAssertEqual(latte.categoryID, coffeeID)
   }
 
   // MARK: - Router quick-add one-shot
@@ -338,5 +339,187 @@ final class TodayHeroTests: XCTestCase {
     XCTAssertTrue(router.consumeQuickAdd())
     XCTAssertFalse(router.quickAddRequested)
     XCTAssertFalse(router.consumeQuickAdd())
+  }
+
+  // MARK: - Safe-spend week clamp (P0-5)
+
+  func testWeekNeverExceedsRemaining() {
+    // Dec 29: 3 days left. Remaining 10 → day truncates to 3; day*7 = 21
+    // would exceed the remaining — the clamp holds week at 10.
+    let hero = safeSpend(
+      planned: 100, spent: 90, monthKey: "2026-12",
+      now: date(2026, 12, 29), calendar: calendar)
+    XCTAssertEqual(hero.daysLeft, 3)
+    XCTAssertEqual(hero.day, 3)
+    XCTAssertEqual(hero.week, 10)
+    XCTAssertLessThanOrEqual(hero.week, hero.remaining)
+  }
+
+  func testWeekClampBoundaries() {
+    // Last day: the whole remainder is today's (and the week's).
+    let last = safeSpend(
+      planned: 3100_00, spent: 900_00, monthKey: "2026-12",
+      now: date(2026, 12, 31), calendar: calendar)
+    XCTAssertEqual(last.daysLeft, 1)
+    XCTAssertEqual(last.day, 2200_00)
+    XCTAssertEqual(last.week, 2200_00)
+    // First day: pacing spreads across the full month.
+    let first = safeSpend(
+      planned: 3100_00, spent: 900_00, monthKey: "2026-12",
+      now: date(2026, 12, 1), calendar: calendar)
+    XCTAssertEqual(first.daysLeft, 31)
+    XCTAssertLessThanOrEqual(first.week, first.remaining)
+    // Over-spent: both pace to zero, never negative.
+    let over = safeSpend(
+      planned: 100_00, spent: 150_00, monthKey: "2026-12",
+      now: date(2026, 12, 10), calendar: calendar)
+    XCTAssertEqual(over.week, 0)
+    // Future month: the whole month is ahead, week still bounded.
+    let future = safeSpend(
+      planned: 3100_00, spent: 100_00, monthKey: "2027-01",
+      now: date(2026, 12, 10), calendar: calendar)
+    XCTAssertEqual(future.daysLeft, 31)
+    XCTAssertLessThanOrEqual(future.week, future.remaining)
+  }
+
+  // MARK: - Save-once guard (P0-4)
+
+  func testSaveOnceAdmitsSingleWin() {
+    let gate = SaveOnce()
+    XCTAssertTrue(gate.tryClaim())
+    XCTAssertFalse(gate.tryClaim())
+    XCTAssertFalse(gate.tryClaim())
+    gate.reset()
+    XCTAssertTrue(gate.tryClaim())
+  }
+
+  // MARK: - Upcoming imminence sort (P1-6)
+
+  func testUpcomingSortsByImminenceDatelessLast() {
+    let incomeID = UUID()
+    let fundID = UUID()
+    let expectations = [
+      IncomeExpectation(
+        incomeCategoryID: incomeID, monthKey: "2026-12", name: "Dateless",
+        expectedAmount: 2000_00),
+      IncomeExpectation(
+        incomeCategoryID: incomeID, monthKey: "2026-12", name: "Tomorrow",
+        expectedAmount: 2000_00, expectedDate: date(2026, 12, 11)),
+      IncomeExpectation(
+        incomeCategoryID: incomeID, monthKey: "2026-12", name: "Overdue",
+        expectedAmount: 2000_00, expectedDate: date(2026, 12, 8)),
+    ]
+    let funds = [
+      (
+        category: BudgetCategory(id: fundID, name: "Holiday", planned: 500_00, spent: 100_00),
+        state: FundState(id: fundID, isFund: true, dueDate: date(2026, 12, 20)))
+    ]
+    let items = upcomingItems(
+      expectations: expectations,
+      received: { _ in 0 },
+      funds: funds,
+      now: date(2026, 12, 10),
+      calendar: calendar,
+      limit: 10)
+    // Most overdue first, dateless last.
+    XCTAssertEqual(items.map(\.title), ["Overdue", "Tomorrow", "Holiday", "Dateless"])
+  }
+
+  func testUpcomingDatelessNeverConsumesLimitedSlots() {
+    let incomeID = UUID()
+    let expectations = [
+      IncomeExpectation(
+        incomeCategoryID: incomeID, monthKey: "2026-12", name: "Dateless",
+        expectedAmount: 2000_00),
+      IncomeExpectation(
+        incomeCategoryID: incomeID, monthKey: "2026-12", name: "Tomorrow",
+        expectedAmount: 2000_00, expectedDate: date(2026, 12, 11)),
+    ]
+    let items = upcomingItems(
+      expectations: expectations,
+      received: { _ in 0 },
+      funds: [],
+      now: date(2026, 12, 10),
+      calendar: calendar,
+      limit: 1)
+    XCTAssertEqual(items.map(\.title), ["Tomorrow"])
+  }
+
+  // MARK: - Inbox claim (P0-1)
+
+  private struct ClaimSnap: Codable {
+    var month: BudgetMonth
+    var transactions: [BudgetTransaction]
+  }
+
+  private func claimStore(month: BudgetMonth) throws -> (BudgetStore, OutboxStore, URL) {
+    let dir = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try JSONEncoder().encode(ClaimSnap(month: month, transactions: [])).write(
+      to: dir.appendingPathComponent("budget-2026-12.json"), options: .atomic)
+    let outbox = OutboxStore(directory: dir)
+    return (BudgetStore(monthKey: "2026-12", directory: dir, outbox: outbox), outbox, dir)
+  }
+
+  private func claimMonth() -> BudgetMonth {
+    BudgetMonth(
+      monthKey: "2026-12", plannedIncome: 200_000,
+      groups: [
+        CategoryGroup(name: "Food", categories: [BudgetCategory(name: "Coffee")])
+      ])
+  }
+
+  private func isolatedDefaults() -> UserDefaults {
+    UserDefaults(suiteName: "dd.claimTests-\(UUID().uuidString)")!
+  }
+
+  func testResolveQuickAddCategoryMatchesCaseInsensitively() throws {
+    let (store, _, dir) = try claimStore(month: claimMonth())
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let coffeeID = store.month.groups[0].categories[0].id
+    XCTAssertEqual(resolveQuickAddCategory(name: "coffee", in: store), coffeeID)
+    XCTAssertEqual(resolveQuickAddCategory(name: "  COFFEE  ", in: store), coffeeID)
+    XCTAssertNil(resolveQuickAddCategory(name: "Nope", in: store))
+  }
+
+  func testClaimInboxCreatesRowsAndReportsUnknown() throws {
+    let (store, _, dir) = try claimStore(month: claimMonth())
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let defaults = isolatedDefaults()
+    XCTAssertTrue(
+      QuickAddInbox.save(
+        QuickAddRequest(amountCents: 450, categoryName: "Coffee"), defaults: defaults))
+    XCTAssertTrue(
+      QuickAddInbox.save(
+        QuickAddRequest(amountCents: 100, categoryName: "Mystery"), defaults: defaults))
+    let result = claimQuickAddInbox(into: store, defaults: defaults)
+    XCTAssertEqual(result.succeeded, 1)
+    XCTAssertEqual(result.failed.map(\.categoryName), ["Mystery"])
+    XCTAssertEqual(store.transactions.count, 1)
+    XCTAssertEqual(store.transactions[0].amountCents, 450)
+    // Atomic claim: a second call finds an empty inbox.
+    let again = claimQuickAddInbox(into: store, defaults: defaults)
+    XCTAssertEqual(again.succeeded, 0)
+    XCTAssertTrue(again.failed.isEmpty)
+    XCTAssertEqual(store.transactions.count, 1)
+  }
+
+  // MARK: - Inbox
+
+  func testInboxRefusesBadRequestsAndClaimsAtomically() {
+    let defaults = UserDefaults(suiteName: "dd.todayHeroTests")!
+    defaults.removeObject(forKey: "dd.quickAddInbox.v1")
+    XCTAssertFalse(
+      QuickAddInbox.save(
+        QuickAddRequest(amountCents: 0, categoryName: "Coffee"), defaults: defaults))
+    XCTAssertFalse(
+      QuickAddInbox.save(
+        QuickAddRequest(amountCents: 100, categoryName: "  "), defaults: defaults))
+    XCTAssertTrue(
+      QuickAddInbox.save(
+        QuickAddRequest(amountCents: 450, categoryName: "Coffee"), defaults: defaults))
+    XCTAssertEqual(QuickAddInbox.claimAll(defaults: defaults).count, 1)
+    XCTAssertTrue(QuickAddInbox.pending(defaults: defaults).isEmpty)
   }
 }
