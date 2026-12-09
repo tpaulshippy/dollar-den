@@ -95,6 +95,10 @@ public struct RecurSchedule: Codable, Equatable, Identifiable {
   public var isAlive: Bool { !tombstone }
 
   /// Deterministic id (offline convergence for same-content schedules).
+  /// Covers name + start day only: two schedules with the same name and
+  /// start converge; genuinely distinct schedules MUST differ in name
+  /// (same-named schedules with different amounts/cadences share an id by
+  /// construction — rename to fork).
   public static func deterministicID(name: String, start: Date) -> UUID {
     let day = Self.dayKey(start)
     return DeterministicID.uuid(
@@ -198,8 +202,12 @@ public struct RecurSchedule: Codable, Equatable, Identifiable {
   /// Occurrences landing in `monthKey` (P2: `schedule` templates budget the
   /// month's actual postings, not one amount per schedule regardless of
   /// frequency — a weekly 100 schedule contributes ~400, not 100). Exact by
-  /// stepping from `start`, honoring end date / max occurrences; `nil` when
-  /// too stale to count within the step budget (callers fall back to
+  /// stepping forward from the live `nextDate` pointer (NOT `start`:
+  /// `occurrenceCount` tracks postings along the nextDate chain and
+  /// fast-forward skips missed occurrences without counting, so indexing
+  /// from `start` would double-count skipped occurrences against
+  /// `maxOccurrences`), honoring end date / remaining max occurrences; `nil`
+  /// when too stale to count within the step budget (callers fall back to
   /// `monthlyEstimate`).
   public func occurrencesInMonth(
     _ monthKey: String, calendar: Calendar = .current
@@ -207,15 +215,24 @@ public struct RecurSchedule: Codable, Equatable, Identifiable {
     guard let range = Self.monthRange(monthKey, calendar: calendar) else {
       return nil
     }
+    // Max-occurrences is remaining-based: only future postings consume it.
+    if let max = maxOccurrences, occurrenceCount >= max { return 0 }
+    let remaining = maxOccurrences.map { $0 - occurrenceCount }
+    let monthStartDay = calendar.startOfDay(for: range.lowerBound)
+    let endDay = endDate.map { calendar.startOfDay(for: $0) }
+    // End date before the month: nothing can land in-month.
+    if let end = endDay, end < monthStartDay { return 0 }
     let cap = 6000
-    var day = calendar.startOfDay(for: start)
+    // Live pointer (defensive max: nextDate only ever advances past start).
+    var day = calendar.startOfDay(for: max(nextDate, start))
     var stepped = 0
     var count = 0
     while day <= range.upperBound, stepped < cap {
+      // Candidates are strictly increasing, so passing the end date ends
+      // the walk — no later candidate can land in-month either.
+      if let end = endDay, day > end { break }
       if range.contains(day) {
-        if let max = maxOccurrences, occurrenceCount + stepped >= max {
-          break
-        }
+        if let rem = remaining, count >= rem { break }
         count += 1
       }
       stepped += 1

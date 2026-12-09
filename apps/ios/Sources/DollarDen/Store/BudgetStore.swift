@@ -472,6 +472,11 @@ public final class BudgetStore: ObservableObject {
     // id, fill the default category when the sheet picked none. New rows
     // enqueue as household-scoped sidecars ("" scope) alongside the
     // month-scoped transaction write — one snapshot + one household write.
+    // Counts below let the same-month gate roll back rows synthesized here
+    // when a rule pushes the transaction out of this month (nothing was
+    // enqueued or persisted yet, so truncating restores the ledger).
+    let payeeCountBefore = payees.count
+    let aliasCountBefore = aliases.count
     let sidecars = preparePayeeLink(for: &next, fillCategory: true, clock: Date())
     // Rules standard/post run after resolution (canonical payee/category
     // conditions), then payee learning.
@@ -485,6 +490,24 @@ public final class BudgetStore: ObservableObject {
           learned = (pid, cat)
         }
       }
+    }
+    // Re-resolve (plan 02 §2 follow-up): standard/post may have rewritten
+    // the payee text (or cleared the link) — re-link when unlinked but
+    // named so the row keeps its canonical payee. Never overrides the
+    // category (a rule-set category wins over payee defaults).
+    var relinkSidecars: [OutboxChange] = []
+    if next.payeeID == nil, !next.payee.isEmpty {
+      relinkSidecars = preparePayeeLink(for: &next, fillCategory: false, clock: Date())
+    }
+    // Same-month gate (plan 02): a `setDate` action that pushes the row out
+    // of this month refuses the whole write — month files own their month
+    // (cross-month payloads belong to the engine's deferred queue). Rolls
+    // back payee rows synthesized above; nothing was enqueued or persisted.
+    guard Self.monthKey(of: next.date) == month.monthKey else {
+      payees.removeLast(payees.count - payeeCountBefore)
+      aliases.removeLast(aliases.count - aliasCountBefore)
+      bumpPayeeLedgerVersion()
+      return
     }
     // Parent category forced nil when split (plan 08): AFTER payee fill, so
     // a payee default can never reattach a category to a split parent.
@@ -513,7 +536,7 @@ public final class BudgetStore: ObservableObject {
     transactions.append(next)
     bumpSpent(for: next, sign: +1)
     indexUpsert(next)
-    let allSidecars = sidecars + learnSidecars
+    let allSidecars = sidecars + relinkSidecars + learnSidecars
     if allSidecars.isEmpty {
       save(enqueue: .transaction(next))
     } else {
@@ -2649,6 +2672,13 @@ public final class BudgetStore: ObservableObject {
   }
 
   /// ClosedRange of days in "2026-12" (`nil` for malformed keys).
+  /// Companion "yyyy-MM" key for a date (the same-month gate compares rule-
+  /// rewritten dates against the owning month).
+  private static func monthKey(of date: Date, calendar: Calendar = .current) -> String {
+    let parts = calendar.dateComponents([.year, .month], from: date)
+    return String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
+  }
+
   private static func monthRange(monthKey: String) -> ClosedRange<Date>? {
     let parts = monthKey.split(separator: "-").compactMap { Int($0) }
     guard parts.count == 2 else { return nil }
@@ -3663,7 +3693,7 @@ public final class BudgetStore: ObservableObject {
         fundAssignments.append(row)
       }
       return true
-<    case .loan(let row):
+    case .loan(let row):
       // Month-scoped LWW upsert (plan 04 §2): a strictly newer row wins
       // (ties keep the stored row, so re-delivery is a no-op); the tombstone
       // rides in-row, so delete-vs-edit converges on the newest clock.
@@ -3981,11 +4011,15 @@ public final class BudgetStore: ObservableObject {
         guardCount += 1
         let day = calendar.startOfDay(for: s.nextDate)
         let postID = s.postID(for: day)
-        s.lastFiredDate = day
-        s.occurrenceCount += 1
-        s.advance(calendar: calendar)
-        dirty = true
-        if knownIDs.contains(postID) { continue }
+        // Dedupe BEFORE burning count (P0-1): a replayed occurrence whose
+        // post already exists advances the pointer without consuming
+        // `occurrenceCount` — replays must never inflate the count.
+        if knownIDs.contains(postID) {
+          s.lastFiredDate = day
+          s.advance(calendar: calendar)
+          dirty = true
+          continue
+        }
         var tx = BudgetTransaction(
           id: postID, date: day, payee: s.name, categoryID: nil,
           amountCents: s.amountCents, note: "",
@@ -4021,6 +4055,26 @@ public final class BudgetStore: ObservableObject {
           outcome.appliedRuleIDs.append(contentsOf: next.appliedRuleIDs)
           if let c = next.learnedCategoryID { outcome.learnedCategoryID = c }
         }
+        // Re-resolve (same as `addTransaction`): standard/post may have
+        // rewritten the payee text — re-link when unlinked but named,
+        // without overriding the schedule/rule category.
+        if tx.payeeID == nil, !tx.payee.isEmpty {
+          payeeSidecars.append(
+            contentsOf: preparePayeeLink(for: &tx, fillCategory: false, clock: Date()))
+        }
+        // Same-month gate (same as `addTransaction`): a `setDate` action
+        // that pushes the post out of this month skips the post — the
+        // occurrence is still consumed (pointer advances, no count burn)
+        // so a stuck rule can't retry the same day forever.
+        if Self.monthKey(of: tx.date, calendar: calendar) != month.monthKey {
+          s.advance(calendar: calendar)
+          dirty = true
+          continue
+        }
+        s.lastFiredDate = day
+        s.occurrenceCount += 1
+        s.advance(calendar: calendar)
+        dirty = true
         if let pid = tx.payeeID, let learned = outcome.learnedCategoryID {
           if let pIdx = payees.firstIndex(where: { $0.id == pid && !$0.tombstone }),
             payees[pIdx].defaultCategoryID == nil
@@ -4047,7 +4101,12 @@ public final class BudgetStore: ObservableObject {
       }
     }
     guard !writes.isEmpty || !payeeSidecars.isEmpty else { return 0 }
-    outbox.append(contentsOf: payeeSidecars.map { ($0, "") } + writes)
+    // Chunked envelopes (plan 09 bulk contract): 200-row batches per outbox
+    // write, ONE ledger + snapshot persist at the end. The 370-occurrence
+    // cap above stays.
+    for chunk in (payeeSidecars.map { ($0, "") } + writes).chunked(into: 200) {
+      outbox.append(contentsOf: chunk)
+    }
     if !payeeSidecars.isEmpty { savePayeeLedger() }
     persistSnapshot()
     return posted
@@ -4073,29 +4132,49 @@ public final class BudgetStore: ObservableObject {
     let resolved = lookups ?? TemplateLookups(
       scheduledTotal: { [weak self] name in
         guard let self else { return nil }
-        let hits = self.liveSchedules.filter {
-          $0.name.localizedCaseInsensitiveContains(name)
-            || name.localizedCaseInsensitiveContains($0.name)
-        }
-        guard !hits.isEmpty else { return nil }
-        // Frequency-aware (P2): each schedule contributes amount × its
+        let query = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return nil }
+        let lowered = query.lowercased()
+        let monthKey = self.month.monthKey
+        // Frequency-aware (P2): the schedule contributes amount × its
         // occurrences in THIS month, not one amount regardless of cadence.
-        return hits.reduce(0) { acc, s in
-          let count = s.occurrencesInMonth(self.month.monthKey)
+        func monthlyTotal(_ s: RecurSchedule) -> Int {
+          let count = s.occurrencesInMonth(monthKey)
             ?? s.monthlyEstimate()
-          return acc + s.amountCents * count
+          return s.amountCents * count
         }
+        // Exact (case-insensitive) match wins outright.
+        if let exact = self.liveSchedules.first(where: {
+          $0.name.lowercased() == lowered
+        }) {
+          return monthlyTotal(exact)
+        }
+        // Fuzzy is one-directional only (the schedule name contains the
+        // query) and must be unambiguous — never sum multiples silently.
+        let hits = self.liveSchedules.filter {
+          $0.name.lowercased().contains(lowered)
+        }
+        guard hits.count == 1, let only = hits.first else { return nil }
+        return monthlyTotal(only)
       },
       totalIncome: { [weak self] in
         guard let self else { return 0 }
         return self.liveExpectations.isEmpty
           ? self.month.plannedIncome : self.effectivePlannedIncome
       })
-    // Funds available for templates: income not yet assigned elsewhere.
-    let available = max(
-      0,
-      (liveExpectations.isEmpty ? month.plannedIncome : effectivePlannedIncome)
-        - current.values.reduce(0, +))
+    // Funds available for templates (P0-2): income minus NON-templated
+    // planned only. Templated categories' old planned must not be subtracted
+    // — their proposals replace those amounts, and the compiler's running
+    // `assignedTotal` already clamps priority > 0 / remainder lines against
+    // this pool (the never-overdraw contract). Subtracting everything (the
+    // old formula) double-counted and starved overwrite mode.
+    let templatedIDs = Set(byCategory.keys)
+    let income =
+      liveExpectations.isEmpty ? month.plannedIncome : effectivePlannedIncome
+    let nonTemplatedTotal = month.groups.flatMap(\.categories).reduce(0) {
+      $0 + (templatedIDs.contains($1.id) ? 0 : $1.planned)
+    }
+    let available = max(0, income - nonTemplatedTotal)
     return TemplateCompiler.compile(
       templatesByCategory: byCategory, currentPlanned: current,
       mode: mode, availableCents: available, lookups: resolved)
@@ -4159,7 +4238,6 @@ public final class BudgetStore: ObservableObject {
     expectations = []
     fundStates = []
     fundAssignments = []
-<    fundAssignments = []
     loans = []
     rules = []
     schedules = []
@@ -4182,7 +4260,7 @@ public final class BudgetStore: ObservableObject {
     fundStates.append(contentsOf: rows)
   }
 
-<  /// Append debt rows without envelopes (rollover cloning): debts carry
+  /// Append debt rows without envelopes (rollover cloning): debts carry
   /// forward month-to-month (same ids, new month scope) — the caller
   /// enqueues the matching `loan` writes. No persist — see above.
   func coordinatorAppendLoans(_ rows: [Loan]) {
@@ -4269,7 +4347,7 @@ public final class BudgetStore: ObservableObject {
         month: month, transactions: transactions, tombstones: tombstones,
         expungedUnassignedCents: expungedUnassignedCents,
         expectations: expectations, fundStates: fundStates,
-<        fundAssignments: fundAssignments, loans: loans, rules: rules, schedules: schedules,
+        fundAssignments: fundAssignments, loans: loans, rules: rules, schedules: schedules,
         closed: isClosed,
         structureVersion: structureVersion,
         deletedGroupIDs: deletedGroupIDs.map { TombstoneMark(id: $0.key, at: $0.value) }
@@ -4292,7 +4370,7 @@ public final class BudgetStore: ObservableObject {
     var fundStates: [FundState]
     /// Added in plan 06; missing in older files → [] (all funds unassigned).
     var fundAssignments: [FundAssignment]
-<    /// Added in plan 04 §2 (debt engine); missing in older files → []
+    /// Added in plan 04 §2 (debt engine); missing in older files → []
     /// (no debts yet).
     var loans: [Loan]
     /// Added in plan 02 (templates/rules); missing in older files → [].
@@ -4312,7 +4390,7 @@ public final class BudgetStore: ObservableObject {
       tombstones: [UUID: Date] = [:], expungedUnassignedCents: Int = 0,
       expectations: [IncomeExpectation] = [],
       fundStates: [FundState] = [], fundAssignments: [FundAssignment] = [],
-<      loans: [Loan] = [],
+      loans: [Loan] = [],
       rules: [BudgetRule] = [], schedules: [RecurSchedule] = [],
       closed: Bool = false, structureVersion: Date = .distantPast,
       deletedGroupIDs: [TombstoneMark] = [], deletedCategoryIDs: [TombstoneMark] = []
@@ -4324,7 +4402,7 @@ public final class BudgetStore: ObservableObject {
       self.expectations = expectations
       self.fundStates = fundStates
       self.fundAssignments = fundAssignments
-<      self.loans = loans
+      self.loans = loans
       self.rules = rules
       self.schedules = schedules
       self.closed = closed
@@ -4335,7 +4413,6 @@ public final class BudgetStore: ObservableObject {
 
     private enum CodingKeys: String, CodingKey {
       case month, transactions, tombstones, expungedUnassignedCents, expectations,
-<      case month, transactions, tombstones, expungedUnassignedCents, expectations,
         fundStates, fundAssignments, loans, rules, schedules, closed, structureVersion,
         deletedGroupIDs, deletedCategoryIDs
     }
@@ -4353,7 +4430,7 @@ public final class BudgetStore: ObservableObject {
         try c.decodeIfPresent([FundState].self, forKey: .fundStates) ?? []
       fundAssignments =
         try c.decodeIfPresent([FundAssignment].self, forKey: .fundAssignments) ?? []
-<      loans = try c.decodeIfPresent([Loan].self, forKey: .loans) ?? []
+      loans = try c.decodeIfPresent([Loan].self, forKey: .loans) ?? []
       rules = try c.decodeIfPresent([BudgetRule].self, forKey: .rules) ?? []
       schedules = try c.decodeIfPresent([RecurSchedule].self, forKey: .schedules) ?? []
       closed = try c.decodeIfPresent(Bool.self, forKey: .closed) ?? false
@@ -4383,7 +4460,7 @@ public final class BudgetStore: ObservableObject {
       expectations = snapshot.expectations
       fundStates = snapshot.fundStates
       fundAssignments = snapshot.fundAssignments
-<      loans = snapshot.loans
+      loans = snapshot.loans
       rules = snapshot.rules
       schedules = snapshot.schedules
       isClosed = snapshot.closed
@@ -4440,7 +4517,7 @@ public enum SyncEntity {
   public static let fund = "fund"
   /// Fund→account map rows (plan 06). Month-scoped like transactions.
   public static let fundAssignment = "fund-assignment"
-<  /// Debt rows (plan 04 §2). Month-scoped like transactions.
+  /// Debt rows (plan 04 §2). Month-scoped like transactions.
   public static let loan = "loan"
   /// Rule rows (plan 02 §2). Month-scoped like transactions.
   public static let rule = "rule"
@@ -4456,7 +4533,6 @@ public enum SyncEntity {
   /// appliers.
   public static func isMonthScoped(_ entity: String) -> Bool {
     entity == transaction || entity == budget || entity == incomeExpectation
-<    entity == transaction || entity == budget || entity == incomeExpectation
       || entity == fund || entity == fundAssignment || entity == loan || entity == rule
       || entity == recurSchedule
   }
@@ -4482,7 +4558,7 @@ public enum SyncEntity {
       return fund
     case .fundAssignment:
       return fundAssignment
-<    case .loan:
+    case .loan:
       return loan
     case .rule:
       return rule
@@ -4658,7 +4734,7 @@ public enum OutboxChange: Codable, Equatable {
   /// plan's `setFundState / assignFund / unassignFund` trio — same pattern
   /// as 03/04/05: fewer envelopes, same semantics.)
   case fundAssignment(FundAssignment)
-<  /// Debt row upsert (plan 04 §2): create/update/delete/hold are field
+  /// Debt row upsert (plan 04 §2): create/update/delete/hold are field
   /// edits on this same envelope; the tombstone rides in-row, LWW on the
   /// row's `updatedAt`. Month-scoped (monthKey = owning month).
   case loan(Loan)

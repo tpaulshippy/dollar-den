@@ -253,6 +253,74 @@ final class RecurScheduleTests: XCTestCase {
     XCTAssertNil(weekly.occurrencesInMonth("bogus", calendar: cal))
   }
 
+  func testOccurrencesHonorsEndDate() {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(secondsFromGMT: 0)!
+    // End date before the month: nothing can land in-month.
+    let ended = RecurSchedule(
+      name: "e", frequency: .weekly, start: day("2026-10-01"),
+      endDate: day("2026-11-30"), nextDate: day("2026-11-24"))
+    XCTAssertEqual(ended.occurrencesInMonth("2026-12", calendar: cal), 0)
+    // End date mid-month trims the tail (Dec 15+ past the Dec 10 end).
+    let trimmed = RecurSchedule(
+      name: "t", frequency: .weekly, start: day("2026-12-01"),
+      endDate: day("2026-12-10"), nextDate: day("2026-12-01"))
+    XCTAssertEqual(trimmed.occurrencesInMonth("2026-12", calendar: cal), 2)
+  }
+
+  func testOccurrencesRemainingBasedMax() {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(secondsFromGMT: 0)!
+    // Weekly from 2y ago with 100 of 200 posted: the full in-month count
+    // (5) survives — the old `occurrenceCount + stepped` indexing from
+    // `start` double-counted skipped occurrences and returned 0 here.
+    let stale = RecurSchedule(
+      name: "s", frequency: .weekly, start: day("2024-12-03"),
+      maxOccurrences: 200, occurrenceCount: 100,
+      nextDate: day("2026-12-01"))
+    XCTAssertEqual(stale.occurrencesInMonth("2026-12", calendar: cal), 5)
+    // Hitting the max mid-loop stops: 2 remaining of 5 in-month.
+    let capped = RecurSchedule(
+      name: "c", frequency: .weekly, start: day("2026-12-01"),
+      maxOccurrences: 102, occurrenceCount: 100,
+      nextDate: day("2026-12-01"))
+    XCTAssertEqual(capped.occurrencesInMonth("2026-12", calendar: cal), 2)
+    // Exhausted up front → 0 without walking.
+    let done = RecurSchedule(
+      name: "d", frequency: .weekly, start: day("2026-12-01"),
+      maxOccurrences: 100, occurrenceCount: 100,
+      nextDate: day("2026-12-01"))
+    XCTAssertEqual(done.occurrencesInMonth("2026-12", calendar: cal), 0)
+  }
+
+  func testLinkedPlusUnlinkedEachAppliesOnce() async {
+    // A schedule linked to rule L (appends #auto) plus an unlinked rule U
+    // (appends #done) that also matches the posted row: each fires exactly
+    // once — the linked-first pass must not double-apply L, and U still
+    // runs in the general pass.
+    let (store, dir) = await makeStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let now = day("2026-12-08")
+    await MainActor.run {
+      let linkID = UUID()
+      _ = store.addRule(BudgetRule(
+        id: linkID, name: "linker", stage: .standard, conditionsOp: .all,
+        conditions: [],
+        actions: [RuleAction(kind: .appendNotes, value: "#auto")]))
+      _ = store.addRule(BudgetRule(
+        name: "other", stage: .standard, conditionsOp: .all,
+        conditions: [],
+        actions: [RuleAction(kind: .appendNotes, value: "#done")]))
+      _ = store.addSchedule(RecurSchedule(
+        name: "Gym", ruleID: linkID, frequency: .monthly,
+        start: day("2026-12-01"), amountCents: 4500,
+        postsTransaction: true, nextDate: day("2026-12-01")))
+      XCTAssertEqual(store.materializeSchedules(now: now), 1)
+      // Linked first, then the general pass — one tag each, in order.
+      XCTAssertEqual(store.transactions.first?.note, "#auto #done")
+    }
+  }
+
   func testScheduleTemplateUsesMonthlyCount() async {
     // P2: a weekly schedule contributes its in-month postings, not one amount.
     let (store, dir) = await makeStore()

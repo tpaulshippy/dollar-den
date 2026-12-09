@@ -347,7 +347,7 @@ public struct TransactionsView: View {
       }
       .sheet(item: $ruleDraft) { draft in
         NavigationStack {
-          RuleEditorSheet(store: store, initial: draft, isNew: true)
+          RuleEditorSheet(store: store, initial: draft, isNew: true, isModal: true)
         }
       }
       .onAppear(perform: consumeEditRequest)

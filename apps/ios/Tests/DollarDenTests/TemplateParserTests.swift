@@ -70,6 +70,19 @@ final class TemplateParserTests: XCTestCase {
     XCTAssertEqual(parsed[0].kind, .upTo(cents: 15000, cap: 20000))
   }
 
+  func testPositivePrioritySuffix() {
+    // `+N` parses (the never-overdraw spelling the compiler clamps).
+    let parsed = TemplateParser.parse(note: "#template+1 75")
+    XCTAssertEqual(parsed.count, 1)
+    XCTAssertEqual(parsed[0].priority, 1)
+    XCTAssertEqual(parsed[0].kind, .fixed(cents: 7500))
+    // A bare sign with no digits is malformed (and surfaces in syntax).
+    XCTAssertTrue(TemplateParser.parse(note: "#template+ 75").isEmpty)
+    XCTAssertEqual(TemplateParser.checkSyntax(note: "#template+ 75").count, 1)
+    // Glued digits without a sign stay malformed.
+    XCTAssertTrue(TemplateParser.parse(note: "#template2 75").isEmpty)
+  }
+
   func testMultiLineAdditive() {
     let parsed = TemplateParser.parse(note: "#template 50\n#template average 3 months")
     XCTAssertEqual(parsed.count, 2)
@@ -160,6 +173,24 @@ final class TemplateParserTests: XCTestCase {
     let second = ParsedTemplate(priority: 1, kind: .fixed(cents: 5000))
     let out = TemplateCompiler.compile(
       templatesByCategory: [a: [first], b: [second]],
+      currentPlanned: [a: 0, b: 0], mode: .overwrite,
+      availableCents: 10000)
+    let byID = Dictionary(uniqueKeysWithValues: out.map { ($0.categoryID, $0) })
+    XCTAssertEqual(byID[a]?.proposed, 9000)
+    XCTAssertEqual(byID[b]?.proposed, 1000)
+    XCTAssertEqual(byID[b]?.wasClamped, true)
+  }
+
+  func testParsedPositivePriorityClampsEndToEnd() {
+    // The `+N` spelling reaches the `job.priority > 0` clamp through
+    // parsing — not just hand-built jobs — proving the dead branch now
+    // fires: the +1 line is clamped to the leftover.
+    let a = UUID(), b = UUID()
+    let parsedA = TemplateParser.parse(note: "#template 90")
+    let parsedB = TemplateParser.parse(note: "#template+1 50")
+    XCTAssertEqual(parsedB.first?.priority, 1)
+    let out = TemplateCompiler.compile(
+      templatesByCategory: [a: parsedA, b: parsedB],
       currentPlanned: [a: 0, b: 0], mode: .overwrite,
       availableCents: 10000)
     let byID = Dictionary(uniqueKeysWithValues: out.map { ($0.categoryID, $0) })

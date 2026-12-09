@@ -289,6 +289,20 @@ public final class MonthStore: ObservableObject {
     }
     if let hit = cache[monthKey] {
       touch(monthKey)
+      // Cache hits still run the idempotent open pipeline (plan 02 §3):
+      // deferred rows that arrived after the first open replay, and due
+      // schedule occurrences materialize — replays never duplicate
+      // (deterministic post ids + LWW appliers tolerate re-application).
+      hit.registerSyncEntities(on: engine)
+      registerHouseholdSyncEntities(on: engine)
+      let applied = (try? await engine.replayDeferred(monthKey: monthKey, store: hit)) ?? 0
+      if applied > 0 {
+        noteActivity(monthKey: monthKey, applied: applied)
+      }
+      let posted = hit.materializeSchedules()
+      if posted > 0 {
+        noteActivity(monthKey: monthKey, applied: posted)
+      }
       return hit
     }
     let store = BudgetStore(monthKey: monthKey, directory: directoryURL, outbox: outbox)
@@ -498,7 +512,7 @@ public final class MonthStore: ObservableObject {
         categories: group.categories.map { cat in
           BudgetCategory(
             id: cat.id, name: cat.name,
-<            // Negative carries (debt) bite the draft plan, floored at zero.
+            // Negative carries (debt) bite the draft plan, floored at zero.
             planned: max(0, cat.planned + (carriedByID[cat.id] ?? 0)), spent: 0,
             carryover: cat.carryover, isHidden: cat.isHidden,
             goalDef: cat.goalDef)
@@ -556,7 +570,7 @@ public final class MonthStore: ObservableObject {
       fundWrites.append((.fund(clone), nextKey))
     }
     draft.coordinatorAppendFundStates(clonedFunds)
-<    // Clone live debts (plan 04 §2): balances carry forward month-to-month
+    // Clone live debts (plan 04 §2): balances carry forward month-to-month
     // (same ids, new month scope, fresh clock) so the new month opens with
     // the same payoff picture. Each month is an independent snapshot after
     // that — edits and deletes apply to that month only and do NOT fan out
@@ -578,7 +592,14 @@ public final class MonthStore: ObservableObject {
     // Stale schedule pointers fast-forward to the new month (P0): a clone
     // inheriting last month's nextDate would never fire or advance again.
     var ruleWrites: [(change: OutboxChange, monthKey: String)] = []
-    let clonedRules = source.rules.filter(\.isAlive)
+    // Fresh clocks (same as funds/loans/schedules below): the clone is a
+    // new row-page write, so it carries a new `updatedAt` and wins LWW over
+    // the source month's older page.
+    let clonedRules = source.rules.filter(\.isAlive).map { row -> BudgetRule in
+      var clone = row
+      clone.updatedAt = Date()
+      return clone
+    }
     draft.coordinatorAppendRules(clonedRules)
     for row in clonedRules { ruleWrites.append((.rule(row), nextKey)) }
     var scheduleWrites: [(change: OutboxChange, monthKey: String)] = []
@@ -603,7 +624,7 @@ public final class MonthStore: ObservableObject {
     descriptors.append(d)
     monthVersions[nextKey] = SyncEngine.v2ISO.string(from: d.updatedAt)
     persistLedger()
-<    outbox.append(contentsOf: [(.month(d), "")] + [(.structure(draftStructure), nextKey)] + expectationWrites + fundWrites + loanWrites + ruleWrites + scheduleWrites)
+    outbox.append(contentsOf: [(.month(d), "")] + [(.structure(draftStructure), nextKey)] + expectationWrites + fundWrites + loanWrites + ruleWrites + scheduleWrites)
     // Single snapshot persist for the whole draft (structure + rows above
     // mutate in-memory only).
     draft.saveSnapshotForCoordinator()

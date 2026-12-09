@@ -162,6 +162,171 @@ final class AutomationStoreTests: XCTestCase {
     }
   }
 
+  // MARK: - Plan 02 hardening (setDate gate, tolerant decode, catch-up)
+
+  private func gregorianDay(_ year: Int, _ month: Int, _ day: Int) -> Date {
+    let cal = Calendar(identifier: .gregorian)
+    return cal.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
+  }
+
+  /// A `setDate` rule that pushes a row out of this month refuses the whole
+  /// write (0 posts, store untouched); an in-month row still posts fine.
+  func testWrongMonthGateRefusesOutOfMonthSetDate() async {
+    let (store, dir) = await makeStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    await MainActor.run {
+      let pushOut = BudgetRule(
+        name: "push to november", stage: .standard,
+        conditions: [RuleCondition(field: .payee, op: .contains, value: "ACME")],
+        actions: [RuleAction(kind: .setDate, value: "2026-11-05")])
+      XCTAssertNotNil(store.addRule(pushOut))
+      store.addTransaction(BudgetTransaction(
+        date: gregorianDay(2026, 12, 8), payee: "ACME BILL", amountCents: 1200,
+        importedName: "ACME BILL"))
+      XCTAssertTrue(store.transactions.isEmpty)
+      // Untouched store still accepts an in-month row afterwards.
+      store.addTransaction(BudgetTransaction(
+        date: gregorianDay(2026, 12, 8), payee: "OK MART", amountCents: 300,
+        importedName: "OK MART"))
+      XCTAssertEqual(store.transactions.count, 1)
+      XCTAssertEqual(store.transactions.first?.payee, "OK MART")
+    }
+  }
+
+  /// The schedule pipeline honors the same gate: an occurrence a rule
+  /// pushes out-of-month posts nothing (0, transactions untouched) while
+  /// the pointer still advances past the consumed days.
+  func testMaterializeSkipsOutOfMonthSetDatePosts() async {
+    let (store, dir) = await makeStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let cal = Calendar(identifier: .gregorian)
+    let now = gregorianDay(2026, 12, 8)
+    await MainActor.run {
+      let pushOut = BudgetRule(
+        name: "push to november", stage: .standard,
+        conditions: [RuleCondition(field: .payee, op: .contains, value: "ACME")],
+        actions: [RuleAction(kind: .setDate, value: "2026-11-05")])
+      XCTAssertNotNil(store.addRule(pushOut))
+      _ = store.addSchedule(RecurSchedule(
+        name: "ACME BILL", frequency: .weekly, start: gregorianDay(2026, 11, 3),
+        amountCents: 100, postsTransaction: true,
+        nextDate: gregorianDay(2026, 12, 1)))
+      XCTAssertEqual(store.materializeSchedules(now: now, calendar: cal), 0)
+      XCTAssertTrue(store.transactions.isEmpty)
+    }
+  }
+
+  /// Pre-02 snapshots (no `rules`/`schedules` keys) decode with empty
+  /// automation rows; minimal month descriptors decode as open months.
+  func testTolerantDecodeMissingAutomationKeys() async throws {
+    let dir = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(
+      at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let outbox = await MainActor.run { OutboxStore(directory: dir) }
+    let store = await MainActor.run {
+      BudgetStore(monthKey: "2026-12", directory: dir, outbox: outbox)
+    }
+    await MainActor.run {
+      _ = store.addRule(BudgetRule(
+        name: "r", stage: .standard,
+        actions: [RuleAction(kind: .setNotes, value: "x")]))
+      _ = store.addSchedule(RecurSchedule(name: "s", amountCents: 100))
+      XCTAssertEqual(store.liveRules.count, 1)
+      XCTAssertEqual(store.liveSchedules.count, 1)
+    }
+    // Strip the automation keys (pre-02 file shape) and reopen.
+    let url = dir.appendingPathComponent("budget-2026-12.json")
+    var json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+    json.removeValue(forKey: "rules")
+    json.removeValue(forKey: "schedules")
+    try JSONSerialization.data(withJSONObject: json).write(to: url, options: .atomic)
+    let reopened = await MainActor.run {
+      BudgetStore(monthKey: "2026-12", directory: dir, outbox: outbox)
+    }
+    await MainActor.run {
+      XCTAssertTrue(reopened.liveRules.isEmpty)
+      XCTAssertTrue(reopened.liveSchedules.isEmpty)
+    }
+    let descriptor = try JSONDecoder().decode(
+      MonthDescriptor.self, from: Data(#"{"monthKey":"2026-12"}"#.utf8))
+    XCTAssertEqual(descriptor.monthKey, "2026-12")
+    XCTAssertEqual(descriptor.state, .open)
+  }
+
+  /// Closed months reject transaction / income-expectation / plan envelopes.
+  func testClosedMonthRejectsTransactionPlanAndExpectation() async {
+    let (store, dir) = await makeStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    await MainActor.run {
+      let gid = store.addGroup(name: "Bills")!
+      let cid = store.addCategory(groupID: gid, name: "Internet")!
+      store.setClosedFlag(true)
+      let tx = BudgetTransaction(
+        date: gregorianDay(2026, 12, 8), payee: "ACME", amountCents: 100)
+      let exp = IncomeExpectation(
+        incomeCategoryID: cid, monthKey: "2026-12", name: "Pay", expectedAmount: 5000)
+      let applied = try! store.applyRemoteBatch(
+        [
+          ("2026-12", .transaction(tx)),
+          ("2026-12", .plan(categoryID: cid, cents: 999)),
+          ("2026-12", .incomeExpectation(exp)),
+        ],
+        monthKey: "2026-12")
+      XCTAssertEqual(applied, 0)
+      XCTAssertTrue(store.transactions.isEmpty)
+      XCTAssertTrue(store.liveExpectations.isEmpty)
+      XCTAssertEqual(
+        store.month.groups.flatMap(\.categories).first(where: { $0.id == cid })?.planned,
+        0)
+    }
+  }
+
+  /// Two due occurrences post twice; a rerun posts nothing and leaves the
+  /// count alone (deduped replays never burn occurrence count).
+  func testMaterializeCatchesUpMultipleOccurrences() async {
+    let (store, dir) = await makeStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let cal = Calendar(identifier: .gregorian)
+    let now = gregorianDay(2026, 12, 8)
+    await MainActor.run {
+      _ = store.addSchedule(RecurSchedule(
+        name: "Weekly Sub", frequency: .weekly, start: gregorianDay(2026, 11, 3),
+        amountCents: 100, postsTransaction: true,
+        nextDate: gregorianDay(2026, 12, 1)))
+      XCTAssertEqual(store.materializeSchedules(now: now, calendar: cal), 2)
+      XCTAssertEqual(store.transactions.count, 2)
+      XCTAssertEqual(store.schedules.first?.occurrenceCount, 2)
+      XCTAssertEqual(store.materializeSchedules(now: now, calendar: cal), 0)
+      XCTAssertEqual(store.schedules.first?.occurrenceCount, 2)
+      XCTAssertEqual(store.transactions.count, 2)
+    }
+  }
+
+  /// Exhausted schedules (max occurrences reached, end date passed) post
+  /// nothing.
+  func testExhaustedSchedulePostsNothing() async {
+    let (store, dir) = await makeStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let cal = Calendar(identifier: .gregorian)
+    await MainActor.run {
+      _ = store.addSchedule(RecurSchedule(
+        name: "Capped", frequency: .weekly, start: gregorianDay(2026, 11, 1),
+        maxOccurrences: 2, occurrenceCount: 2,
+        amountCents: 100, postsTransaction: true,
+        nextDate: gregorianDay(2026, 12, 1)))
+      _ = store.addSchedule(RecurSchedule(
+        name: "Ended", frequency: .weekly, start: gregorianDay(2026, 11, 1),
+        endDate: gregorianDay(2026, 11, 30),
+        amountCents: 100, postsTransaction: true,
+        nextDate: gregorianDay(2026, 12, 1)))
+      XCTAssertEqual(
+        store.materializeSchedules(now: gregorianDay(2026, 12, 8), calendar: cal), 0)
+      XCTAssertTrue(store.transactions.isEmpty)
+    }
+  }
+
   // MARK: - P1-6 rollover carry-forward
 
   private func makeMonthStore(dir: URL) async -> MonthStore {

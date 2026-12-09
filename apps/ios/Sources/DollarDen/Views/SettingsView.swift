@@ -188,7 +188,7 @@ public struct SettingsView: View {
           LabeledContent("Version", value: Self.appVersion)
             .accessibilityLabel("App version \(Self.appVersion)")
         }
-<        // Accounts live in the Accounts tab (Lane C owns AddAccountFlow):
+        // Accounts live in the Accounts tab (Lane C owns AddAccountFlow):
         // Settings intentionally carries no account list/add/detail here so
         // the two surfaces never diverge. (Settings therefore presents no
         // add-account sheet — no detent coordination needed.)

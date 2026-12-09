@@ -152,7 +152,10 @@ public struct BudgetRule: Codable, Equatable, Identifiable {
   public var isAlive: Bool { !tombstone }
 
   /// Deterministic id for a rule derived from its content (offline devices
-  /// creating the same rule converge without traffic).
+  /// creating the same rule converge without traffic). Covers name + stage
+  /// only: two rules with the same name and stage converge even if their
+  /// conditions/actions differ — genuinely distinct rules MUST have
+  /// distinct names (rename to fork; the id never hashes conditions).
   public static func deterministicID(name: String, stage: RuleStage) -> UUID {
     DeterministicID.uuid(
       domain: "rule",
@@ -417,7 +420,14 @@ public enum RuleEngine {
       comps.month = parts[1]
       comps.day = parts[2]
       comps.hour = 12
-      return Calendar(identifier: .gregorian).date(from: comps)
+      let gregorian = Calendar(identifier: .gregorian)
+      guard let date = gregorian.date(from: comps) else { return nil }
+      // Round-trip guard: "2026-13-40" must not match — never roll over.
+      let check = gregorian.dateComponents([.year, .month, .day], from: date)
+      guard check.year == parts[0], check.month == parts[1],
+        check.day == parts[2]
+      else { return nil }
+      return date
     }
     guard let target = day(value) else { return false }
     let cal = Calendar(identifier: .gregorian)
@@ -442,6 +452,20 @@ public enum RuleEngine {
     }
   }
 
+  /// Same-month check for `setDate` results against "2026-12" style keys.
+  /// The engine parses any well-formed date; the STORE lane enforces
+  /// containment with this helper (refuse or re-key cross-month results),
+  /// so a rule can never silently move a transaction out of the month file
+  /// the caller is holding. Malformed keys never match.
+  public static func isSameMonth(
+    _ date: Date, monthKey: String, calendar: Calendar = .current
+  ) -> Bool {
+    let parts = monthKey.split(separator: "-").compactMap { Int($0) }
+    guard parts.count == 2 else { return false }
+    let comps = calendar.dateComponents([.year, .month], from: date)
+    return comps.year == parts[0] && comps.month == parts[1]
+  }
+
   /// `#tag` tokens in a note (lowercased, without the hash).
   public static func noteTags(_ note: String) -> Set<String> {
     var tags = Set<String>()
@@ -462,7 +486,12 @@ public enum RuleEngine {
     public var appliedRuleIDs: [UUID] = []
     /// Category changed by a rule (the store learns it onto the payee).
     public var learnedCategoryID: UUID?
-    /// Schedule linked by a `link-schedule` action.
+    /// Schedule linked by a `link-schedule` action (rule → schedule
+    /// direction). Advisory only: the materialize loop resolves schedules
+    /// by `RecurSchedule.ruleID` (schedule → rule) and never reads this
+    /// field — the CALLER owns the contract (e.g. the entry UI associating
+    /// a transaction with a schedule, or the store lane linking a posted
+    /// row back to its schedule). Last writer wins when several rules link.
     public var linkedScheduleID: UUID?
   }
 
@@ -567,6 +596,10 @@ public enum RuleEngine {
       tx.cleared = want
       return true
     case .setDate:
+      // Parses any well-formed calendar date (round-trip validated) but
+      // does NOT enforce month containment: the store lane owns that via
+      // `isSameMonth` (refusing or re-keying cross-month results), so the
+      // engine never silently moves a row out of the caller's month file.
       guard let raw = action.value else { return false }
       let parts = raw.split(separator: "-").compactMap { Int($0) }
       guard parts.count == 3 else { return false }
@@ -575,9 +608,15 @@ public enum RuleEngine {
       comps.month = parts[1]
       comps.day = parts[2]
       comps.hour = 12
-      guard let date = Calendar(identifier: .gregorian).date(from: comps) else {
+      let gregorian = Calendar(identifier: .gregorian)
+      guard let date = gregorian.date(from: comps) else {
         return false
       }
+      // Round-trip guard: "2026-13-40" must refuse, not roll over.
+      let check = gregorian.dateComponents([.year, .month, .day], from: date)
+      guard check.year == parts[0], check.month == parts[1],
+        check.day == parts[2]
+      else { return false }
       guard tx.date != date else { return false }
       tx.date = date
       return true
@@ -633,8 +672,9 @@ public enum RuleEngine {
     // otherwise the sum would break — refuse.
     guard splits.count == 2 else { return false }
     let sib = splits.indices.first(where: { $0 != idx })!
-    let siblingNew = parent - others + splits[sib].amountCents - desired
-    // (others == sibling amount here; kept explicit for readability.)
+    // `others` IS the sibling's amount here (exactly one non-target child),
+    // so the sibling's new amount is just the parent minus the target.
+    let siblingNew = parent - desired
     guard siblingNew >= 0 else { return false }
     splits[idx].amountCents = desired
     splits[sib].amountCents = siblingNew

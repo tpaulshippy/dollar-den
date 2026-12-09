@@ -17,8 +17,9 @@ import Foundation
 /// #template remainder 2 up to 40
 /// #goal 500
 /// #template-1 150 up to 200
+/// #template+1 75
 /// ```
-/// Priority (`-N` suffix, lower runs first): negative lines run before the
+/// Priority (`-N`/`+N` suffix, lower runs first): negative lines run before the
 /// default 0 lines and MAY overdraw the available pool (use for must-fund
 /// items); priority > 0 lines NEVER overdraw (the compiler clamps them to
 /// the remaining pool). Multi-line notes are additive per category: every
@@ -140,12 +141,15 @@ public enum TemplateParser {
     }
     guard lower.hasPrefix("#template") else { return nil }
     rest = String(line.dropFirst("#template".count))
-    // Optional `-N` priority suffix: `#template-1 ...`.
-    if rest.hasPrefix("-") {
+    // Optional `∓N` priority suffix: `#template-1 ...` (must-fund, may
+    // overdraw) and `#template+1 ...` (never overdraws — the compiler
+    // clamps it to the remaining pool).
+    if rest.hasPrefix("-") || rest.hasPrefix("+") {
+      let sign = rest.hasPrefix("-") ? -1 : 1
       let tail = String(rest.dropFirst())
       let digits = tail.prefix(while: { $0.isNumber })
       guard !digits.isEmpty, let p = Int(digits) else { return nil }
-      priority = -p
+      priority = sign * p
       rest = String(tail.dropFirst(digits.count))
     } else if let first = rest.first, first.isNumber {
       // `#template2 ...` is not a priority — but `#template 2 ...` starts
