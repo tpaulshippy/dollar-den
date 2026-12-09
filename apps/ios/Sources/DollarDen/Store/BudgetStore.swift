@@ -307,8 +307,11 @@ public final class BudgetStore: ObservableObject {
     return cat.id
   }
 
-  /// Update a category's identity (emoji + color, both optional and
-  /// independently clearable). Unknown ids and no-op writes skip the write.
+  /// Update a category's identity (emoji + color, both optional). Both
+  /// fields are authoritative on every call: nil CLEARS that field (there is
+  /// no "leave alone" sentinel), so callers must read-then-write both —
+  /// passing through the untouched value (the detail sheet already does).
+  /// Unknown ids and no-op writes skip the write.
   public func setCategoryIdentity(id: UUID, emoji: String?, colorHex: String?) {
     guard !isClosed else { return }
     guard let (gi, ci) = locateCategory(id: id) else { return }

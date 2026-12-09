@@ -1430,16 +1430,21 @@ public struct BudgetHomeView: View {
               if let emoji = category.displayEmoji {
                 Text(emoji)
                   .font(.subheadline)
+                  .layoutPriority(1)
                   .accessibilityHidden(true)
               } else if category.colorHex != nil {
                 Circle()
                   .fill(category.accentColor)
-                  .frame(width: 8, height: 8)
+                  .frame(width: 10, height: 10)
+                  .overlay(Circle().stroke(Color.secondary, lineWidth: 1))
+                  .layoutPriority(1)
                   .accessibilityHidden(true)
               }
               Text(category.name)
                 .font(.subheadline)
                 .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
               if !income, let fund = store.fundState(for: category.id), fund.isAlive {
                 if fund.isFavorite {
                   Image(systemName: "star.fill")

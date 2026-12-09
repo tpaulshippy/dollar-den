@@ -124,8 +124,6 @@ public struct LeftToAssignHero: View {
     }
   }
 
-  private var heroMessage: String { message(discreet: discreet) }
-
   /// VoiceOver always hears real amounts (masking is visual only); the
   /// visible string masks when discreet is on.
   private func message(discreet: Bool) -> String {
@@ -570,7 +568,7 @@ public struct PlanHeaderCard: View {
         HStack {
           if underfunded > 0 {
             Label(
-              "Underfunded \(discreetAmount(Money.string(cents: underfunded)))",
+              "Underfunded \(discreetAmount(Money.string(cents: underfunded), redacted: discreet))",
               systemImage: "exclamationmark.circle"
             )
             .font(.footnote.bold())

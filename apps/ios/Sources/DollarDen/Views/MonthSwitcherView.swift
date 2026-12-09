@@ -240,6 +240,7 @@ public struct RolloverPreviewCard: View {
               .monospacedDigit()
           }
           .font(.subheadline)
+          .accessibilityLabel("\(row.name), \(Money.string(cents: row.amount))")
         }
       }
       Divider()
@@ -250,6 +251,7 @@ public struct RolloverPreviewCard: View {
           .monospacedDigit()
       }
       .font(.subheadline)
+      .accessibilityLabel("Held income moving in, \(Money.string(cents: preview.heldIncomeTotal))")
       HStack {
         Text("New planned income")
         Spacer()
@@ -257,6 +259,7 @@ public struct RolloverPreviewCard: View {
           .monospacedDigit()
       }
       .font(.subheadline.bold())
+      .accessibilityLabel("New planned income, \(Money.string(cents: preview.newPlannedIncome))")
       Button {
         onConfirm()
       } label: {

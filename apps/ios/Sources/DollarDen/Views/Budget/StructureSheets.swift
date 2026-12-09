@@ -144,7 +144,8 @@ public struct AddCategorySheet: View {
               Text("Choose a group").tag(nil as UUID?)
               ForEach(targetGroups) { group in
                 Text(group.name)
-                  .lineLimit(nil)
+                  .lineLimit(1)
+                  .truncationMode(.tail)
                   .tag(group.id as UUID?)
               }
             }
@@ -162,6 +163,10 @@ public struct AddCategorySheet: View {
         Section("Identity (optional)") {
           TextField("Emoji (optional)", text: $emojiText)
             .accessibilityLabel("Category emoji, optional")
+            .onChange(of: emojiText) { _, new in
+              let clamped = CategoryIdentity.normalizeEmoji(new) ?? ""
+              if clamped != new { emojiText = clamped }
+            }
           IdentityColorPicker(selection: $colorHex)
         }
       }
@@ -281,6 +286,7 @@ public struct BudgetItemDetailSheet: View {
   /// appear, saved explicitly via "Save identity".
   @State private var identityEmoji = ""
   @State private var identityColor: String?
+  @AppStorage("dd.discreetAmounts") private var discreet = false
 
   public init(
     store: BudgetStore, categoryID: UUID,
@@ -476,7 +482,7 @@ public struct BudgetItemDetailSheet: View {
                   .foregroundStyle(.secondary)
               }
               Spacer()
-              Text(Money.string(cents: activityAmount(tx)))
+              Text(discreetAmount(Money.string(cents: activityAmount(tx)), redacted: discreet))
                 .font(.subheadline)
                 .monospacedDigit()
             }
@@ -490,7 +496,7 @@ public struct BudgetItemDetailSheet: View {
           Text("Spent total")
             .font(.subheadline.bold())
           Spacer()
-          Text(Money.string(cents: category.spent))
+          Text(discreetAmount(Money.string(cents: category.spent), redacted: discreet))
             .font(.subheadline.bold())
             .monospacedDigit()
             .foregroundStyle(category.isOverspent ? .red : .primary)
@@ -506,13 +512,19 @@ public struct BudgetItemDetailSheet: View {
         } else {
           TextField("Emoji (optional)", text: $identityEmoji)
             .accessibilityLabel("Category emoji, optional")
+            .onChange(of: identityEmoji) { _, new in
+              let clamped = CategoryIdentity.normalizeEmoji(new) ?? ""
+              if clamped != new { identityEmoji = clamped }
+            }
           IdentityColorPicker(selection: $identityColor)
           Button("Save identity") {
             store.setCategoryIdentity(
               id: category.id, emoji: identityEmoji, colorHex: identityColor)
           }
-          .buttonStyle(.plain)
+          .buttonStyle(.bordered)
           .foregroundStyle(.green)
+          .frame(minHeight: 44)
+          .disabled(identityEmoji == (category.emoji ?? "") && identityColor == category.colorHex)
           .accessibilityHint("Save the emoji and color for \(category.name)")
         }
       }
@@ -563,7 +575,7 @@ public struct IdentityColorPicker: View {
   }
 
   public var body: some View {
-    HStack(spacing: 12) {
+    LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 12)], spacing: 12) {
       Button {
         selection = nil
       } label: {
@@ -578,25 +590,29 @@ public struct IdentityColorPicker: View {
           }
         }
       }
+      .frame(width: 44, height: 44)
+      .contentShape(Rectangle())
       .buttonStyle(.plain)
       .accessibilityLabel("Default color")
-      ForEach(CategoryIdentity.palette, id: \.self) { hex in
+      ForEach(Array(CategoryIdentity.palette.enumerated()), id: \.element) { item in
         Button {
-          selection = hex
+          selection = item.element
         } label: {
           ZStack {
             Circle()
-              .fill(CategoryIdentity.color(hex: hex))
+              .fill(CategoryIdentity.color(hex: item.element))
               .frame(width: 28, height: 28)
-            if selection?.uppercased() == hex {
+            if selection?.uppercased() == item.element {
               Image(systemName: "checkmark")
                 .font(.caption.bold())
-                .foregroundStyle(CategoryIdentity.isLight(hex: hex) ? .black : .white)
+                .foregroundStyle(CategoryIdentity.isLight(hex: item.element) ? .black : .white)
             }
           }
         }
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
         .buttonStyle(.plain)
-        .accessibilityLabel("Color \(hex)")
+        .accessibilityLabel("Color \(item.offset + 1) of 11")
       }
     }
     .padding(.vertical, 4)

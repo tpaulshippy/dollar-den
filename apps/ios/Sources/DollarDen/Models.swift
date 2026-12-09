@@ -53,13 +53,16 @@ public struct CategoryGroup: Codable, Equatable, Identifiable {
 // Emoji is optional, never required.
 
 public extension BudgetCategory {
-  /// Leading emoji, if the user set one. Single-grapheme enforced at write.
+  /// Leading emoji, if the user set one. Normalized on read so legacy
+  /// snapshots with blank or multi-grapheme values still satisfy the
+  /// single-grapheme invariant (nil = no emoji).
   var displayEmoji: String? {
-    guard let emoji, !emoji.isEmpty else { return nil }
-    return emoji
+    guard let emoji, let n = CategoryIdentity.normalizeEmoji(emoji) else { return nil }
+    return n
   }
 
-  /// Resolved accent color from `colorHex`, falling back to green.
+  /// Resolved accent color from `colorHex`, falling back to the curated
+  /// default green ("34C759", palette[0]).
   var accentColor: Color {
     CategoryIdentity.color(hex: colorHex)
   }
@@ -94,9 +97,12 @@ public enum CategoryIdentity {
     return hex
   }
 
-  /// Resolve a hex string to a SwiftUI color. Invalid/nil → default green.
+  /// Resolve a hex string to a SwiftUI color. Invalid/nil → curated
+  /// default green ("34C759", palette[0]).
   public static func color(hex: String?) -> Color {
-    guard let (r, g, b) = rgb(hex: hex) else { return .green }
+    guard let (r, g, b) = rgb(hex: hex) else {
+      return Color(red: 0x34 / 255, green: 0xC7 / 255, blue: 0x59 / 255)
+    }
     return Color(red: r, green: g, blue: b)
   }
 
@@ -153,8 +159,8 @@ public struct BudgetCategory: Codable, Equatable, Identifiable {
     self.carryover = carryover
     self.isHidden = isHidden
     self.goalDef = goalDef
-    self.emoji = emoji
-    self.colorHex = colorHex
+    self.emoji = emoji.flatMap(CategoryIdentity.normalizeEmoji)
+    self.colorHex = CategoryIdentity.normalizeHex(colorHex)
   }
 
   public var remaining: Int { planned - spent }
@@ -180,8 +186,10 @@ public struct BudgetCategory: Codable, Equatable, Identifiable {
     carryover = try c.decodeIfPresent(Bool.self, forKey: .carryover) ?? false
     isHidden = try c.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
     goalDef = try c.decodeIfPresent(String.self, forKey: .goalDef)
-    emoji = try c.decodeIfPresent(String.self, forKey: .emoji)
-    colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex)
+    emoji = (try c.decodeIfPresent(String.self, forKey: .emoji)).flatMap(
+      CategoryIdentity.normalizeEmoji)
+    colorHex = CategoryIdentity.normalizeHex(
+      try c.decodeIfPresent(String.self, forKey: .colorHex))
   }
 }
 
