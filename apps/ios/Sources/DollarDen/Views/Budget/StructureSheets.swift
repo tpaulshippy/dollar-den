@@ -766,113 +766,72 @@ public struct TrueExpenseSheet: View {
 
 // MARK: - Plan 01+03: paycheck timeline + balancer preview + gentle cover
 //
-// Pure allocation math lives here (view-local — no store/protocol change):
-// paychecks come from `liveExpectations`, bills from dated fund rows +
-// planned envelopes. The timeline rail, per-check cards, and SafeSpend
-// badges compose from one `allocatePaychecks` computation.
-
-/// One dated bill feeding the timeline: a planned envelope with a due date
-/// (fund rows) or any planned envelope pinned to month-end.
-public struct TimelineBill: Equatable {
-  public var categoryID: UUID
-  public var name: String
-  public var amount: Int
-  public var due: Date?
-
-  public init(categoryID: UUID, name: String, amount: Int, due: Date? = nil) {
-    self.categoryID = categoryID
-    self.name = name
-    self.amount = amount
-    self.due = due
-  }
-}
-
-/// Per-paycheck allocation: bills due before the next check land on this
-/// check; `safeSpend` is what the check still frees after bills + targets.
-public struct PaycheckAllocation: Identifiable, Equatable {
-  public var id: UUID
-  public var name: String
-  public var date: Date?
-  public var amount: Int
-  public var bills: [TimelineBill]
-  public var allocatedBills: Int
-  public var safeSpend: Int
-
-  public init(
-    id: UUID, name: String, date: Date?, amount: Int, bills: [TimelineBill] = []
-  ) {
-    self.id = id
-    self.name = name
-    self.date = date
-    self.amount = amount
-    self.bills = bills
-    self.allocatedBills = bills.reduce(0) { $0 + $1.amount }
-    self.safeSpend = amount - self.allocatedBills
-  }
-}
-
-/// Allocate bills across paychecks in date order (pure): each bill lands on
-/// the latest check on/before its due date (undated bills split evenly is
-/// wrong — they land on the first check). Never negative-safeSpend without
-/// the UI flagging it red.
-public func allocatePaychecks(
-  expectations: [IncomeExpectation],
-  bills: [TimelineBill]
-) -> [PaycheckAllocation] {
-  let checks = expectations.sorted(by: {
-    ($0.expectedDate ?? .distantFuture) < ($1.expectedDate ?? .distantFuture)
-  })
-  guard !checks.isEmpty else { return [] }
-  var buckets = Array(repeating: [TimelineBill](), count: checks.count)
-  for bill in bills.sorted(by: { ($0.due ?? .distantFuture) < ($1.due ?? .distantFuture) }) {
-    var idx = 0
-    if let due = bill.due {
-      var best = 0
-      for (i, check) in checks.enumerated() {
-        if let d = check.expectedDate, d <= due { best = i } else if check.expectedDate == nil { best = i }
-      }
-      idx = min(best, checks.count - 1)
-    }
-    buckets[idx].append(bill)
-  }
-  return checks.enumerated().map { i, check in
-    PaycheckAllocation(
-      id: check.id, name: check.name, date: check.expectedDate,
-      amount: check.heldForNextMonth ? 0 : check.expectedAmount, bills: buckets[i])
-  }
-}
+// Allocation math lives in the store — `timelinePaychecks` /
+// `timelineBills` / `autoAllocateBills` are the single source of truth
+// (covered by PaycheckTimelineTests): paychecks come from
+// `liveExpectations` (paycheckGroupingID-merged split deposits, held-for-
+// next-month rows excluded), bills from dated fund rows + planned envelopes
+// (hidden categories excluded, dead funds' due dates ignored). The timeline
+// rail, per-check cards, and SafeSpend badges compose from that one
+// computation; manual "move to check" picks ride view-local overrides on
+// top (never written back — reopening re-auto-sorts).
 
 /// Timeline rail + per-check cards (plan 01 §3): horizontal paycheck dots
 /// connected by a rail, each card listing its bills with a SafeSpend badge.
 /// Renderer-safe: plain stacks + shapes, no ScrollView (the caller scrolls).
 public struct PaycheckTimelineView: View {
-  public var allocations: [PaycheckAllocation]
-  public var monthKey: String
+  @ObservedObject var store: BudgetStore
+  public var onAddIncome: () -> Void
+  /// View-local manual overrides (categoryID → cardID): context-menu "Move
+  /// to check" picks applied on top of the store auto-allocation. Never
+  /// persisted — the store re-auto-sorts on next open.
+  @State private var overrides: [UUID: UUID] = [:]
 
-  public init(allocations: [PaycheckAllocation], monthKey: String = "") {
-    self.allocations = allocations
-    self.monthKey = monthKey
+  public init(store: BudgetStore, onAddIncome: @escaping () -> Void = {}) {
+    self.store = store
+    self.onAddIncome = onAddIncome
   }
 
-  /// Convenience over the store: paychecks from `liveExpectations`, bills
-  /// from dated funds + planned envelopes.
-  public init(store: BudgetStore) {
-    let bills: [TimelineBill] = store.month.groups
-      .filter { !$0.isIncomeGroup }.flatMap(\.categories)
-      .filter { $0.planned > 0 }
-      .map { cat in
-        TimelineBill(
-          categoryID: cat.id, name: cat.name, amount: cat.planned,
-          due: store.fundState(for: cat.id)?.dueDate)
+  private var cards: [BudgetStore.PaycheckCard] { store.timelinePaychecks }
+
+  /// Bills per card: the store auto-allocation with view-local overrides
+  /// applied on top, each card's list in due order (same rule as
+  /// `timelineBills`, so manual re-sorts match).
+  private var billsByCard: [UUID: [BudgetStore.PaycheckBill]] {
+    var out = store.autoAllocateBills()
+    guard !overrides.isEmpty else { return out }
+    let order = Dictionary(
+      uniqueKeysWithValues: store.timelineBills.enumerated().map {
+        ($0.element.categoryID, $0.offset)
+      })
+    for (categoryID, targetCardID) in overrides {
+      guard cards.contains(where: { $0.id == targetCardID }) else { continue }
+      for key in out.keys {
+        out[key]?.removeAll(where: { $0.categoryID == categoryID })
       }
-    self.allocations = allocatePaychecks(
-      expectations: store.liveExpectations, bills: bills)
-    self.monthKey = store.month.monthKey
+      if let bill = store.timelineBills.first(where: { $0.categoryID == categoryID }) {
+        out[targetCardID, default: []].append(bill)
+      }
+    }
+    for key in out.keys {
+      out[key]?.sort(by: {
+        (order[$0.categoryID] ?? Int.max) < (order[$1.categoryID] ?? Int.max)
+      })
+    }
+    return out
+  }
+
+  private func safeSpend(for card: BudgetStore.PaycheckCard) -> Int {
+    store.safeSpend(
+      checkAmount: card.amountCents, allocatedBills: billsByCard[card.id] ?? [])
   }
 
   public var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      if allocations.isEmpty {
+      Text("Paycheck timeline, \(cards.count) paycheck\(cards.count == 1 ? "" : "s")")
+        .font(.subheadline.bold())
+        .accessibilityAddTraits(.isHeader)
+      if cards.isEmpty {
         VStack(spacing: 8) {
           Image(systemName: "calendar.badge.clock")
             .font(.title2)
@@ -883,14 +842,31 @@ public struct PaycheckTimelineView: View {
             .font(.footnote)
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
+          Button { onAddIncome() } label: {
+            Label("Add income", systemImage: "plus.circle.fill")
+              .font(.subheadline.bold())
+          }
+          .buttonStyle(.plain)
+          .foregroundStyle(.green)
+          .accessibilityLabel("Add income")
+          .accessibilityHint("Add the first expected paycheck")
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 16)
         .accessibilityLabel("No paychecks yet. Add a paycheck to see your timeline.")
       } else {
+        safeTodayHero
         timelineRail
-        ForEach(allocations) { check in
+        ForEach(cards) { check in
           paycheckCard(check)
+        }
+        if !overrides.isEmpty {
+          Button("Auto-sort") { overrides.removeAll() }
+            .font(.footnote.bold())
+            .buttonStyle(.plain)
+            .foregroundStyle(.green)
+            .accessibilityLabel("Auto-sort bills")
+            .accessibilityHint("Clear manual moves and re-sort bills by due date")
         }
       }
     }
@@ -899,89 +875,126 @@ public struct PaycheckTimelineView: View {
       RoundedRectangle(cornerRadius: 12)
         .fill(Color.secondary.opacity(0.12))
     )
-    .accessibilityLabel("Paycheck timeline, \(allocations.count) paychecks")
+    .accessibilityElement(children: .contain)
+  }
+
+  /// Safe-today hero: the current check's SafeSpend (remaining of this
+  /// check after its bills). Same number, new label — no spend tracking per
+  /// check exists, so no proration is claimed.
+  @ViewBuilder
+  private var safeTodayHero: some View {
+    if let current = store.currentTimelineCard(),
+      let safe = store.safeToday()
+    {
+      HStack {
+        Label("Safe this check", systemImage: "checkmark.shield")
+          .font(.subheadline.bold())
+        Spacer()
+        Text(Money.string(cents: safe))
+          .font(.headline)
+          .monospacedDigit()
+          .foregroundStyle(safe < 0 ? .red : .green)
+      }
+      .accessibilityLabel(
+        "Safe this check, \(Money.string(cents: safe)), \(current.name)")
+    }
   }
 
   /// Horizontal rail: dated dots joined by a line, undated trail at the end.
   private var timelineRail: some View {
     HStack(spacing: 0) {
-      ForEach(Array(allocations.enumerated()), id: \.element.id) { i, check in
+      ForEach(Array(cards.enumerated()), id: \.element.id) { i, check in
         VStack(spacing: 4) {
           Circle()
-            .fill(check.safeSpend < 0 ? Color.red : Color.green)
+            .fill(safeSpend(for: check) < 0 ? Color.red : Color.green)
             .frame(width: 12, height: 12)
             .overlay(Circle().stroke(Color.primary.opacity(0.2), lineWidth: 1))
+            .accessibilityHidden(true)
           Text(railLabel(check, index: i))
             .font(.caption2)
             .foregroundStyle(.secondary)
             .lineLimit(1)
         }
         .frame(maxWidth: .infinity)
-        .accessibilityLabel("\(check.name), safe to spend \(Money.string(cents: check.safeSpend))")
-        if i < allocations.count - 1 {
+        .accessibilityLabel("\(check.name), safe to spend \(Money.string(cents: safeSpend(for: check)))")
+        if i < cards.count - 1 {
           Rectangle()
             .fill(Color.secondary.opacity(0.4))
             .frame(height: 2)
             .padding(.bottom, 20)
+            .accessibilityHidden(true)
         }
       }
     }
   }
 
-  private func railLabel(_ check: PaycheckAllocation, index: Int) -> String {
-    if let date = check.date {
+  private func railLabel(_ check: BudgetStore.PaycheckCard, index: Int) -> String {
+    if let date = check.expectedDate {
       return date.formatted(.dateTime.month(.abbreviated).day())
     }
     return "Check \(index + 1)"
   }
 
-  private func paycheckCard(_ check: PaycheckAllocation) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
+  private func paycheckCard(_ check: BudgetStore.PaycheckCard) -> some View {
+    let bills = billsByCard[check.id] ?? []
+    let allocated = bills.reduce(0) { $0 + $1.amountCents }
+    let safe = safeSpend(for: check)
+    return VStack(alignment: .leading, spacing: 8) {
       HStack {
         VStack(alignment: .leading, spacing: 2) {
           Text(check.name)
             .font(.subheadline.bold())
           Text(
-            check.date.map { $0.formatted(.dateTime.month(.abbreviated).day()) }
+            check.expectedDate.map { $0.formatted(.dateTime.month(.abbreviated).day()) }
               ?? "Any time this month"
           )
           .font(.caption)
           .foregroundStyle(.secondary)
         }
         Spacer()
-        Text(discreetAmount(Money.string(cents: check.amount)))
+        Text(discreetAmount(Money.string(cents: check.amountCents)))
           .font(.subheadline.bold())
           .monospacedDigit()
       }
-      if check.bills.isEmpty {
+      if bills.isEmpty {
         Text("No bills on this check — all yours to place.")
           .font(.caption)
           .foregroundStyle(.secondary)
       } else {
-        ForEach(check.bills, id: \.categoryID) { bill in
+        ForEach(bills) { bill in
           HStack {
             Text(bill.name)
               .font(.caption)
             Spacer()
-            Text(discreetAmount(Money.string(cents: bill.amount)))
+            Text(discreetAmount(Money.string(cents: bill.amountCents)))
               .font(.caption)
               .monospacedDigit()
               .foregroundStyle(.secondary)
           }
+          .contextMenu {
+            ForEach(cards.filter { $0.id != check.id }) { other in
+              Button("Move to \(other.name)") {
+                overrides[bill.categoryID] = other.id
+              }
+            }
+          }
+          .accessibilityLabel(
+            "\(bill.name), \(Money.string(cents: bill.amountCents))")
+          .accessibilityHint("Long-press to move this bill to another check")
         }
         Divider()
         HStack {
           Text("Bills on this check")
             .font(.caption.bold())
           Spacer()
-          Text(discreetAmount(Money.string(cents: check.allocatedBills)))
+          Text(discreetAmount(Money.string(cents: allocated)))
             .font(.caption.bold())
             .monospacedDigit()
         }
       }
-      SafeSpendBadge(cents: check.safeSpend)
-      if check.safeSpend < 0 {
-        Text("Over by \(discreetAmount(Money.string(cents: -check.safeSpend))) — move a bill to the next check or trim a plan.")
+      SafeSpendBadge(cents: safe)
+      if safe < 0 {
+        Text("Over by \(discreetAmount(Money.string(cents: -safe))) — move a bill to the next check or trim a plan.")
           .font(.caption)
           .foregroundStyle(.red)
       }
@@ -992,7 +1005,7 @@ public struct PaycheckTimelineView: View {
         .fill(Color.secondary.opacity(0.08))
     )
     .accessibilityLabel(
-      "\(check.name), \(Money.string(cents: check.amount)), bills \(Money.string(cents: check.allocatedBills)), safe to spend \(Money.string(cents: check.safeSpend))")
+      "\(check.name), \(Money.string(cents: check.amountCents)), bills \(Money.string(cents: allocated)), safe to spend \(Money.string(cents: safe))")
   }
 }
 
@@ -1012,7 +1025,9 @@ public struct BalancerPreviewSheet: View {
     var out: [UUID: Date] = [:]
     for group in store.month.groups {
       for cat in group.categories {
-        if let due = store.fundState(for: cat.id)?.dueDate { out[cat.id] = due }
+        // Dead fund rows (untoggled) never drive the waterfall — same
+        // isAlive rule as `timelineBills`, one rule in both paths.
+        if let due = store.fundState(for: cat.id).flatMap({ $0.isAlive ? $0.dueDate : nil }) { out[cat.id] = due }
       }
     }
     return out
@@ -1222,25 +1237,31 @@ public struct OverspendCoverSheet: View {
     .padding()
   }
 
-  private func coverOne(_ target: BudgetCategory) {
+  @discardableResult
+  private func coverOne(_ target: BudgetCategory) -> Bool {
     var need = target.spent - target.planned
-    guard need > 0 else { return }
+    guard need > 0 else { return false }
+    var moved = false
     for source in leftovers where source.id != target.id {
       if need <= 0 { break }
-      let live = store.month.groups.flatMap(\.categories)
+      guard let live = store.month.groups.flatMap(\.categories)
         .first(where: { $0.id == source.id })
-      guard let live, live.remaining > 0 else { continue }
+      else { continue }
+      guard live.remaining > 0 else { continue }
       let give = min(live.remaining, need)
       store.coverOverspending(from: live.id, to: target.id, cents: give)
       need -= give
+      moved = true
     }
     if need <= 0 { BudgetHaptics.success() }
+    return moved
   }
 
   private func coverAll() {
+    var moved = false
     for target in overspent {
-      coverOne(target)
+      if coverOne(target) { moved = true }
     }
-    BudgetHaptics.success()
+    if moved { BudgetHaptics.success() }
   }
 }

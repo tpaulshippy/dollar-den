@@ -271,8 +271,6 @@ public struct EnvelopePace: Equatable {
   public var isOver: Bool { progress > 1 }
   /// At 85%+ of plan while the month isn't — amber nudge before breach.
   public var isNearing: Bool { !isOver && progress >= 0.85 }
-  /// Behind the even-pace line (spending faster than the calendar).
-  public var isBehindPace: Bool { !isOver && progress > pace + 0.05 }
 
   public var tint: Color {
     if isOver { return .red }
@@ -319,8 +317,10 @@ public func underfundedTotal(month: BudgetMonth) -> Int {
     .reduce(0) { $0 + max(0, $1.spent - $1.planned) }
 }
 
-/// Due countdown label (pure): "today", "tomorrow", "in 9d", "due Fri",
-/// or "overdue 3d". Past-due always reads overdue (never "due").
+/// Due countdown label (pure): "today", "tomorrow", "in 9d", "due Fri 12",
+/// or "overdue 3d". Past-due always reads overdue (never "due"). Far-out
+/// dates keep the exact day ("due Fri 12") so the chip never hides when a
+/// bill actually lands.
 public func dueLabel(due: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
   let startOfToday = calendar.startOfDay(for: now)
   let startOfDue = calendar.startOfDay(for: due)
@@ -334,8 +334,24 @@ public func dueLabel(due: Date, now: Date = Date(), calendar: Calendar = .curren
   if days <= 9 { return "in \(days)d" }
   let fmt = DateFormatter()
   fmt.locale = Locale.current
-  fmt.dateFormat = "EEE"
+  fmt.dateFormat = "EEE d"
   return "due \(fmt.string(from: due))"
+}
+
+/// Spoken form of `dueLabel`: the on-screen chip stays terse ("in 9d"),
+/// VoiceOver reads the long form ("due in 9 days").
+public func dueAccessibilityLabel(due: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+  let short = dueLabel(due: due, now: now, calendar: calendar)
+  if short.hasPrefix("in "), short.hasSuffix("d") {
+    let n = short.dropFirst(3).dropLast()
+    return "due in \(n) days"
+  }
+  if short.hasPrefix("due ") { return short }
+  if short.hasPrefix("overdue ") {
+    let rest = short.dropFirst("overdue ".count)
+    if rest.hasSuffix("d") { return "overdue by \(rest.dropLast()) days" }
+  }
+  return short
 }
 
 // MARK: Due chip + target donut + SafeSpend badge
@@ -362,7 +378,7 @@ public struct DueChip: View {
           .fill(chipColor.opacity(0.15))
       )
       .foregroundStyle(chipColor)
-      .accessibilityLabel("Due \(dueLabel(due: dueDate, now: now))")
+      .accessibilityLabel(dueAccessibilityLabel(due: dueDate, now: now))
   }
 
   private var chipColor: Color {
@@ -378,8 +394,9 @@ public struct DueChip: View {
   }
 }
 
-/// Small progress ring for targeted envelopes (fund goal vs current).
-/// Renderer-safe: plain `Circle` trims, no animation.
+/// Small progress ring for targeted envelopes: funded-vs-target (on-hand
+/// `remaining` over the fund goal) — not leftover-vs-plan. Renderer-safe:
+/// plain `Circle` trims, no animation.
 public struct TargetDonut: View {
   public var progress: Double
   public var tint: Color
@@ -484,8 +501,10 @@ public struct PlanSectionSegment: View {
 // MARK: Discreet mode (eye toggle)
 
 ///
-/// Amounts render as "•••" while readable as native elements. VoiceOver
-/// announces "hidden amount" instead of the number.
+/// Amounts render as "•••" while redacted (visual masking only).
+/// VoiceOver always announces the real amounts (audio is private) — call
+/// sites must NOT branch labels on `redacted`; pass through `Money.string`
+/// for `.accessibilityLabel`s.
 public func discreetAmount(_ text: String, redacted: Bool = DiscreetMode.isOn) -> String {
   redacted ? "•••" : text
 }
@@ -547,7 +566,7 @@ public struct PlanHeaderCard: View {
             .monospacedDigit()
             .foregroundStyle(.orange)
             .accessibilityLabel(
-              "Underfunded, \(DiscreetMode.isOn ? "hidden amount" : Money.string(cents: underfunded))")
+              "Underfunded, \(Money.string(cents: underfunded))")
           } else {
             Label("Fully funded", systemImage: "checkmark.circle")
               .font(.footnote.bold())
@@ -562,6 +581,7 @@ public struct PlanHeaderCard: View {
           }
           .buttonStyle(.plain)
           .foregroundStyle(.green)
+          .disabled(left <= 0)
           .accessibilityLabel("Auto-assign, preview before applying")
           .accessibilityHint("Preview the waterfall funding plan before applying")
         }
@@ -617,6 +637,9 @@ public enum WaterfallReason: String, Equatable {
 /// Waterfall preview over the live month. `fundDues` maps categoryID →
 /// due date for fund/scheduled rows (the view reads `fundState`s); `now`
 /// anchors "this week". Stops before overdrawing `leftToAssign`.
+// TODO(plan 01 §2): confirm the waterfall basis with product — need is
+// currently `planned − spent` (absorbing Ready-to-Place), so confirm that
+// absorbing definition before changing any row math here.
 public func waterfallSuggestions(
   month: BudgetMonth,
   fundDues: [UUID: Date],

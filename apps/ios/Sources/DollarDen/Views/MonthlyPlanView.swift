@@ -391,7 +391,7 @@ public struct BudgetHomeView: View {
       planControls
       incomeCard
       if budgetSegment == 1 {
-        PaycheckTimelineView(store: store)
+        PaycheckTimelineView(store: store) { showingAddIncome = true }
       } else if store.month.groups.isEmpty {
         emptyPlanCard
       } else {
@@ -527,6 +527,7 @@ public struct BudgetHomeView: View {
           .padding(8)
       }
       .buttonStyle(.plain)
+      .frame(minWidth: 44, minHeight: 44)
       .accessibilityLabel(discreet ? "Show amounts" : "Hide amounts")
       .accessibilityHint("Discreet mode masks amounts on screen")
       Button {
@@ -538,6 +539,7 @@ public struct BudgetHomeView: View {
           .padding(8)
       }
       .buttonStyle(.plain)
+      .frame(minWidth: 44, minHeight: 44)
       .accessibilityLabel(compactRows ? "Comfortable rows" : "Compact rows")
     }
     .padding(.horizontal, 4)
@@ -1551,7 +1553,8 @@ public struct BudgetHomeView: View {
   }
 
   /// Caption line under the name per lens (plan 11 §2). Discreet mode
-  /// masks the numbers; VoiceOver announces "hidden amount".
+  /// masks the numbers on screen; VoiceOver always announces the real
+  /// amounts (audio is private — no "hidden amount" special cases).
   private func lensCaption(_ category: BudgetCategory, income: Bool) -> some View {
     Group {
       if income {
@@ -1588,7 +1591,7 @@ public struct BudgetHomeView: View {
         .foregroundStyle(.green)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .accessibilityLabel("\(category.name), received \(discreet ? "hidden amount" : Money.string(cents: category.spent))")
+        .accessibilityLabel("\(category.name), received \(Money.string(cents: category.spent))")
     } else {
       switch lens {
       case .planned:
