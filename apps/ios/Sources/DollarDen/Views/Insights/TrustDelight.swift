@@ -335,11 +335,17 @@ public struct DelightSwitch: View {
             .frame(width: 24, height: 24)
             .offset(x: isOn ? 10 : -10)
         )
+      // Visual stays 48×28; the hit area meets the 44pt sibling standard.
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .accessibilityAddTraits(.isButton)
     .accessibilityLabel(label)
     .accessibilityValue(isOn ? "On" : "Off")
-    .accessibilityHint("Shows amounts as hours of work at your hourly wage")
+    .accessibilityHint(
+      isOn
+        ? "Double tap to hide hours of work" : "Double tap to show amounts as hours of work")
   }
 }
 
@@ -384,6 +390,10 @@ public struct WorkHoursCard: View {
   /// Common US hourly rates for the preset chips (cents/hour).
   public static let wagePresets = [15_00, 20_00, 25_00, 30_00, 40_00, 50_00]
 
+  /// Selected-chip fill: a darker green so white bold text passes contrast
+  /// in both color schemes (system `.green` + white is ≈2:1). ≈6:1 here.
+  private static let selectedWageFill = Color(red: 0.05, green: 0.38, blue: 0.16)
+
   public var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
@@ -403,52 +413,82 @@ public struct WorkHoursCard: View {
       }
       if effectiveEnabled {
         if let wage {
-          if let spentLine = WorkHours.costLine(label: "Spent", cents: spent, hourlyWageCents: wage) {
-            Text(spentLine)
-              .font(.subheadline)
-              .monospacedDigit()
-              .accessibilityLabel(spentLine)
-          }
-          if let plannedLine = WorkHours.costLine(label: "Planned", cents: planned, hourlyWageCents: wage) {
-            Text(plannedLine)
-              .font(.subheadline)
+          if spent == 0 && planned == 0 {
+            // Fresh/thin household (paceCard's empty-state precedent): no
+            // plan and no spend yet, so there is nothing to reframe —
+            // skip the meaningless "0.0h of work" lines.
+            Text("Add a plan and spending to see them as hours of work.")
+              .font(.footnote)
               .foregroundStyle(.secondary)
-              .monospacedDigit()
-              .accessibilityLabel(plannedLine)
+          } else {
+            if let spentLine = WorkHours.costLine(label: "Spent", cents: spent, hourlyWageCents: wage) {
+              Text(spentLine)
+                .font(.subheadline)
+                .monospacedDigit()
+                .accessibilityLabel(spentLine)
+            }
+            if let plannedLine = WorkHours.costLine(label: "Planned", cents: planned, hourlyWageCents: wage) {
+              Text(plannedLine)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .accessibilityLabel(plannedLine)
+            }
           }
         } else {
           Text("Pick your hourly wage to see costs as hours of work.")
             .font(.footnote)
             .foregroundStyle(.secondary)
         }
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+        // Adaptive columns (AX5): chips grow/wrap instead of truncating in
+        // a fixed 3-column grid. Grouped + labelled like LensToggle.
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110))], spacing: 8) {
           ForEach(Self.wagePresets, id: \.self) { preset in
             Button {
               guard previewWageCents == nil else { return }
               wageCents = preset
               WorkHours.saveWageCents(preset)
             } label: {
-              Text(Money.string(cents: preset) + "/h")
-                .font(.subheadline.bold())
-                .monospacedDigit()
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(
-                  RoundedRectangle(cornerRadius: 8)
-                    .fill(wage == preset ? Color.green : Color.secondary.opacity(0.15))
-                )
-                .foregroundStyle(wage == preset ? .white : .primary)
+              HStack(spacing: 4) {
+                // Non-color selected cue; reserved width so chips don't jump.
+                Image(systemName: "checkmark")
+                  .font(.subheadline.bold())
+                  .opacity(wage == preset ? 1 : 0)
+                  .accessibilityHidden(true)
+                Text(Money.string(cents: preset) + "/h")
+                  .font(.subheadline.bold())
+                  .monospacedDigit()
+              }
+              .frame(maxWidth: .infinity)
+              .frame(minHeight: 44)
+              .padding(.vertical, 8)
+              .background(
+                RoundedRectangle(cornerRadius: 8)
+                  .fill(wage == preset ? Self.selectedWageFill : Color.denCardSubtle)
+              )
+              .foregroundStyle(wage == preset ? .white : .primary)
+              .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(wage == preset ? .isSelected : [])
             .accessibilityLabel("Set hourly wage to \(Money.string(cents: preset)) per hour")
           }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Hourly wage")
+        .accessibilityHint("Closest preset to your wage — hours are approximate")
+        Text("Presets are approximate — pick the closest to your wage.")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
         if wage != nil {
-          Button("Clear wage") {
+          Button {
             guard previewWageCents == nil else { return }
             wageCents = 0
             WorkHours.saveWageCents(nil)
+          } label: {
+            Text("Clear wage")
+              .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+              .contentShape(Rectangle())
           }
           .font(.footnote)
           .buttonStyle(.plain)
@@ -456,7 +496,7 @@ public struct WorkHoursCard: View {
           .accessibilityLabel("Clear hourly wage")
         }
       } else {
-        Text("Flip the switch to read every total as hours of work — “this = 2.4h”.")
+        Text("Flip the switch to see this card's spent and planned totals as hours of work — “this = 2.4h”.")
           .font(.footnote)
           .foregroundStyle(.secondary)
       }
@@ -464,7 +504,7 @@ public struct WorkHoursCard: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 }
@@ -472,9 +512,11 @@ public struct WorkHoursCard: View {
 // MARK: Heatmap card
 
 /// GitHub-style month heatmap over the read-only `paceCurve` daily spend.
-/// Visual grid is VoiceOver-hidden; the same data renders as an accessible
-/// daily table below it. Dark mode uses a true-black card with glowing
-/// greens; light mode stays calm white/green.
+/// Sighted users get the grid + summary/busiest lines + legend; the per-day
+/// rows are VoiceOver-only via `accessibilityRepresentation` on the grid
+/// (the canonical accessible-chart pattern — rows never render visually).
+/// Card fill is the house `denCard` token in both schemes (no true-black
+/// special case: on a pure-black grouped base a black card vanishes).
 public struct SpendHeatmapCard: View {
   public var monthKey: String
   public var points: [PacePoint]
@@ -487,6 +529,72 @@ public struct SpendHeatmapCard: View {
   }
 
   private var days: [HeatDay] { SpendHeatmap.levels(curve: points) }
+
+  private static let cellSize: CGFloat = 18
+  private static let cellSpacing: CGFloat = 4
+
+  /// Live month ⇒ only elapsed days count (summary reads "through today");
+  /// closed months show the full month. Mirrors paceCard's today pinning.
+  private var isLiveMonth: Bool { monthKey == currentMonthKey() }
+
+  private var todayDay: Int {
+    isLiveMonth ? Calendar.current.component(.day, from: Date()) : .max
+  }
+
+  private var elapsedDays: [HeatDay] { days.filter { $0.day <= todayDay } }
+
+  /// Elapsed curve points, day-ascending (defensive sort, as levels()).
+  private var elapsedPoints: [PacePoint] {
+    points.filter { $0.day <= todayDay }.sorted(by: { $0.day < $1.day })
+  }
+
+  /// Net spend through the last elapsed day: the final cumulative value,
+  /// NOT the sum of refund-clamped daily spends (which overstates on
+  /// refund days and wouldn't reconcile with paceCard's total).
+  private var netTotalCents: Int { elapsedPoints.last?.spentCumulative ?? 0 }
+
+  /// Busiest elapsed day (earliest wins ties), nil when nothing was spent.
+  private var busiestDay: HeatDay? {
+    guard let top = elapsedDays.max(by: { $0.spend < $1.spend }), top.spend > 0 else { return nil }
+    return top
+  }
+
+  /// Any elapsed day whose cumulative curve went backwards (a refund).
+  private var hasRefundDay: Bool {
+    let cumulative = elapsedPoints.map(\.spentCumulative)
+    return zip(cumulative, cumulative.dropFirst()).contains { $1 < $0 }
+  }
+
+  private var isAllZero: Bool { elapsedDays.allSatisfy { $0.spend == 0 } }
+
+  private func dateFor(day: Int, calendar: Calendar = .current) -> Date? {
+    let parts = monthKey.split(separator: "-").compactMap { Int($0) }
+    guard parts.count == 2 else { return nil }
+    return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: day))
+  }
+
+  /// "Saturday, December 12" — the weekday is what the visual grid encodes
+  /// by column position, so VoiceOver rows spell it out.
+  private func weekdayDateLabel(day: Int) -> String? {
+    guard let date = dateFor(day: day) else { return nil }
+    let weekday = date.formatted(.dateTime.weekday(.wide))
+    let monthDay = date.formatted(.dateTime.month(.wide).day())
+    return "\(weekday), \(monthDay)"
+  }
+
+  private func voiceOverDayLabel(_ day: HeatDay) -> String {
+    let spent = Money.string(cents: day.spend)
+    guard let when = weekdayDateLabel(day: day.day) else { return "Day \(day.day), spent \(spent)" }
+    return "\(when), spent \(spent)"
+  }
+
+  /// `veryShortWeekdaySymbols` rotated to start at the locale's first weekday.
+  private var weekdayHeaderSymbols: [String] {
+    let all = Calendar.current.veryShortWeekdaySymbols
+    let first = Calendar.current.firstWeekday
+    guard all.count == 7, (1...7).contains(first) else { return all }
+    return Array(all.dropFirst(first - 1) + all.prefix(first - 1))
+  }
 
   /// Weekday offset of the 1st (0 = first weekday column) + 7-row columns.
   private var columns: [[HeatDay?]] {
@@ -517,72 +625,157 @@ public struct SpendHeatmapCard: View {
       Text("Daily rhythm")
         .font(.headline)
         .accessibilityAddTraits(.isHeader)
-      Text(heatmapSummary)
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-        .monospacedDigit()
-        .accessibilityLabel(heatmapSummary)
-      if columns.isEmpty {
-        Text("No days yet — the grid fills in as the month loads.")
+      if isAllZero {
+        // Thin/fresh month (paceCard's empty-state precedent): guidance
+        // instead of an all-pale grid plus a column of $0.00 rows.
+        Text(
+          points.isEmpty
+            ? "No days yet — the grid fills in as the month loads."
+            : "No spending yet — squares fill in on days you spend.")
           .font(.footnote)
           .foregroundStyle(.secondary)
       } else {
-        HStack(alignment: .top, spacing: 3) {
-          ForEach(columns.indices, id: \.self) { week in
-            VStack(spacing: 3) {
-              ForEach(0 ..< 7, id: \.self) { weekday in
-                if weekday < columns[week].count, let day = columns[week][weekday] {
-                  RoundedRectangle(cornerRadius: 3)
-                    .fill(cellColor(level: day.level))
-                    .frame(width: 16, height: 16)
-                    .shadow(
-                      color: glowColor(level: day.level), radius: glowRadius(level: day.level))
-                } else {
-                  RoundedRectangle(cornerRadius: 3)
-                    .fill(Color.clear)
-                    .frame(width: 16, height: 16)
-                }
+        Text(heatmapSummary)
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+          .monospacedDigit()
+          .accessibilityLabel(heatmapAccessibilitySummary)
+        if let busiestDay {
+          Text(busiestLine(busiestDay))
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+            .accessibilityLabel(busiestLine(busiestDay))
+        }
+        gridWithVoiceOverRows
+        heatmapLegend
+        if hasRefundDay {
+          Text("Daily squares ignore refunds; the total is net.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }
+    }
+    // Full-width like every sibling (the stack centres its children, and
+    // the fixed-size grid otherwise shrinks this card to a narrow island).
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding()
+    .background(
+      RoundedRectangle(cornerRadius: 12)
+        .fill(Color.denCard)
+    )
+  }
+
+  /// Visual grid (+ weekday header). VoiceOver rows ride along as the
+  /// grid's `accessibilityRepresentation` — navigable per-day stops for
+  /// assistive tech, zero visual footprint for sighted users, and the
+  /// future days of a live month are excluded from the rows entirely.
+  private var gridWithVoiceOverRows: some View {
+    HStack(alignment: .top, spacing: 6) {
+      // Weekday labels run down the left (GitHub-style): grid columns are
+      // weeks, rows are weekdays starting at the locale's first weekday.
+      VStack(spacing: Self.cellSpacing) {
+        ForEach(weekdayHeaderSymbols.indices, id: \.self) { index in
+          Text(weekdayHeaderSymbols[index])
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .frame(width: 14, height: Self.cellSize)
+        }
+      }
+      HStack(alignment: .top, spacing: Self.cellSpacing) {
+        ForEach(columns.indices, id: \.self) { week in
+          VStack(spacing: Self.cellSpacing) {
+            ForEach(0 ..< 7, id: \.self) { weekday in
+              if weekday < columns[week].count, let day = columns[week][weekday] {
+                RoundedRectangle(cornerRadius: 4)
+                  .fill(cellColor(level: day.level, isUpcoming: isUpcoming(day.day)))
+                  .frame(width: Self.cellSize, height: Self.cellSize)
+                  .shadow(
+                    color: glowColor(level: day.level, isUpcoming: isUpcoming(day.day)),
+                    radius: glowRadius(level: day.level, isUpcoming: isUpcoming(day.day)))
+              } else {
+                RoundedRectangle(cornerRadius: 4)
+                  .fill(Color.clear)
+                  .frame(width: Self.cellSize, height: Self.cellSize)
               }
             }
           }
         }
-        .accessibilityHidden(true)
-        // VoiceOver table: the same days as real rows.
-        VStack(alignment: .leading, spacing: 2) {
-          ForEach(days, id: \.day) { day in
-            Text("Day \(day.day): \(Money.string(cents: day.spend))")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .monospacedDigit()
-              .accessibilityLabel("Day \(day.day), spent \(Money.string(cents: day.spend))")
-          }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Daily spending table, \(monthTitle(monthKey)). \(days.count) days.")
       }
     }
-    .padding()
-    .background(
-      RoundedRectangle(cornerRadius: 12)
-        .fill(colorScheme == .dark ? Color.black : Color.secondary.opacity(0.12))
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: 12)
-        .stroke(
-          colorScheme == .dark ? Color.green.opacity(0.25) : Color.clear, lineWidth: 1)
-    )
+    .accessibilityRepresentation {
+      VStack(alignment: .leading, spacing: 2) {
+        ForEach(elapsedDays, id: \.day) { day in
+          Text(voiceOverDayLabel(day))
+            .accessibilityLabel(voiceOverDayLabel(day))
+        }
+      }
+    }
   }
 
+  /// Less→More scale with the busiest-day amount (levels are relative to
+  /// the month's biggest day, so the scale must say what "darkest" means).
+  /// Hidden from VoiceOver — the busiest line above carries the same facts.
+  private var heatmapLegend: some View {
+    HStack(spacing: 4) {
+      Text("Less")
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+      ForEach(0 ... 4, id: \.self) { level in
+        RoundedRectangle(cornerRadius: 2)
+          .fill(cellColor(level: level, isUpcoming: false))
+          .frame(width: 11, height: 11)
+      }
+      Text("More")
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+      if let busiestDay {
+        Text("· darkest = \(Money.string(cents: busiestDay.spend))")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+          .monospacedDigit()
+      }
+    }
+    .accessibilityHidden(true)
+  }
+
+  /// Visible summary line. Signature unchanged; the math behind it is the
+  /// net cumulative total (see `netTotalCents`), elapsed days only when live.
   private var heatmapSummary: String {
-    let total = days.reduce(0) { $0 + $1.spend }
-    let active = days.filter { $0.spend > 0 }.count
-    return "\(Money.string(cents: total)) across \(active) active day\(active == 1 ? "" : "s")"
+    let active = elapsedDays.filter { $0.spend > 0 }.count
+    let span = isLiveMonth ? "through today in \(monthTitle(monthKey))" : "in \(monthTitle(monthKey))"
+    return "\(Money.string(cents: netTotalCents)) \(span) · \(active) active day\(active == 1 ? "" : "s")"
   }
 
-  private func cellColor(level: Int) -> Color {
+  /// VoiceOver summary: the visible line plus busiest day and refund note,
+  /// so the headline insight lands before the per-day rows.
+  private var heatmapAccessibilitySummary: String {
+    var parts = [heatmapSummary + "."]
+    if let busiestDay {
+      parts.append("Busiest day: \(voiceOverDayLabel(busiestDay)).")
+    }
+    if hasRefundDay {
+      parts.append("Daily squares ignore refunds; the total is net.")
+    }
+    parts.append("\(elapsedDays.count) days of daily spending follow.")
+    return parts.joined(separator: " ")
+  }
+
+  private func busiestLine(_ day: HeatDay) -> String {
+    let amount = Money.string(cents: day.spend)
+    guard let when = weekdayDateLabel(day: day.day) else { return "Busiest: Day \(day.day) · \(amount)" }
+    return "Busiest: \(when) · \(amount)"
+  }
+
+  private func isUpcoming(_ day: Int) -> Bool { isLiveMonth && day > todayDay }
+
+  private func cellColor(level: Int, isUpcoming: Bool) -> Color {
+    // Level 0 is the semantic groove token in both schemes — visible on
+    // denCard, Increase-Contrast aware, and distinct from the clear
+    // padding blanks around the month. Upcoming days read as not-yet.
+    if isUpcoming || level == 0 { return Color.denCardSubtle }
     if colorScheme == .dark {
       switch level {
-      case 0: return Color.white.opacity(0.08)
       case 1: return Color.green.opacity(0.35)
       case 2: return Color.green.opacity(0.55)
       case 3: return Color.green.opacity(0.8)
@@ -590,25 +783,26 @@ public struct SpendHeatmapCard: View {
       }
     } else {
       switch level {
-      case 0: return Color.secondary.opacity(0.15)
-      case 1: return Color.green.opacity(0.3)
-      case 2: return Color.green.opacity(0.5)
-      case 3: return Color.green.opacity(0.7)
-      default: return Color.green.opacity(0.9)
+      case 1: return Color.green.opacity(0.35)
+      case 2: return Color.green.opacity(0.55)
+      case 3: return Color.green.opacity(0.75)
+      default: return Color.green.opacity(0.95)
       }
     }
   }
 
-  private func glowColor(level: Int) -> Color {
-    guard colorScheme == .dark, level >= 3 else { return Color.clear }
-    return Color.green.opacity(level >= 4 ? 0.8 : 0.45)
+  private func glowColor(level: Int, isUpcoming: Bool) -> Color {
+    guard colorScheme == .dark, !isUpcoming, level >= 3 else { return Color.clear }
+    return Color.green.opacity(level >= 4 ? 0.6 : 0.35)
   }
 
-  private func glowRadius(level: Int) -> CGFloat {
-    guard colorScheme == .dark else { return 0 }
+  /// Glow radius kept below the 4pt cell gap so hot cells emphasize
+  /// without bleeding into their neighbours (was 6pt over a 3pt gap).
+  private func glowRadius(level: Int, isUpcoming: Bool) -> CGFloat {
+    guard colorScheme == .dark, !isUpcoming else { return 0 }
     switch level {
-    case 4: return 6
-    case 3: return 3
+    case 4: return 2
+    case 3: return 1
     default: return 0
     }
   }
@@ -618,9 +812,9 @@ public struct SpendHeatmapCard: View {
 
 /// Month-end Finance Awareness Quiz: 3 questions, a score, and a
 /// Duolingo-style streak (UserDefaults, per device). A perfect score
-/// celebrates with a Reduce-Motion-gated confetti burst + success haptic;
-/// with Reduce Motion on the win path renders a static 🎉 and skips the
-/// haptic.
+/// celebrates with a Reduce-Motion-gated confetti burst (static 🎉 when
+/// Reduce Motion is on) + a success haptic (haptics are not motion, so
+/// the haptic fires regardless of the Reduce Motion setting).
 public struct AwarenessQuizCard: View {
   public var monthKey: String
   public var month: BudgetMonth
@@ -631,11 +825,20 @@ public struct AwarenessQuizCard: View {
   public var previewScore: Int?
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorScheme) private var colorScheme
   @State private var started = false
   @State private var answers: [Int?] = [nil, nil, nil]
   @State private var done = false
   @State private var streak = 0
   @State private var best = 0
+
+  // NOTE(focus): `@AccessibilityFocusState`/`accessibilityFocused` was
+  // tried here first, but in the CPU ImageRenderer the focused element
+  // (and, on a container, its whole subtree) renders blank — verified
+  // with the screenshot harness. Announcements (house pattern,
+  // DeviceEnrollmentView.announceToVoiceOver) orient VO users at the
+  // swap without touching rendering; traversal order puts Q1/result
+  // right where the activated button was.
 
   public init(
     monthKey: String, month: BudgetMonth, transactions: [BudgetTransaction],
@@ -654,6 +857,31 @@ public struct AwarenessQuizCard: View {
   private var correct: Int { AwarenessQuiz.score(questions: questions, answers: answers) }
   private var answered: Int { answers.compactMap { $0 }.count }
 
+  /// Viewed month is the current month ⇒ runs are labelled "so far".
+  private var isLiveMonth: Bool { monthKey == currentMonthKey() }
+
+  /// Same inputs as Q1: the perfect-score "under budget" line may only
+  /// claim that when the month actually is within plan.
+  private var isWithinPlan: Bool {
+    EnvelopeMath.totalSpentIncludingUnassigned(month, transactions: transactions)
+      <= EnvelopeMath.totalPlanned(month)
+  }
+
+  // Small-text accent colors: system green/orange/blue on the card are
+  // ≈2–3.4:1 in light mode (donut-amber precedent, InsightsView). Darker
+  // light-mode variants pass ≥4.5:1; dark mode keeps the system colors.
+  private var quizGreen: Color {
+    colorScheme == .dark ? .green : Color(red: 0.02, green: 0.42, blue: 0.16)
+  }
+
+  private var quizOrange: Color {
+    colorScheme == .dark ? .orange : Color(red: 0.72, green: 0.33, blue: 0.0)
+  }
+
+  private var quizBlue: Color {
+    colorScheme == .dark ? .blue : Color(red: 0.0, green: 0.32, blue: 0.75)
+  }
+
   public var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
@@ -662,40 +890,67 @@ public struct AwarenessQuizCard: View {
           .accessibilityAddTraits(.isHeader)
         Spacer()
         if best > 0 {
-          Text("🔥 \(streak)-month streak")
-            .font(.caption.bold())
-            .foregroundStyle(.orange)
-            .accessibilityLabel("Streak, \(streak) months. Best \(best).")
+          if streak > 0 {
+            Text("🔥 \(streak)-month streak")
+              .font(.caption.bold())
+              .foregroundStyle(quizOrange)
+              .accessibilityLabel("Streak, \(streak) months. Best \(best).")
+          } else {
+            // Reset streak: show the best-ever without a "0-month streak".
+            Text("Best streak: \(best) months")
+              .font(.caption.bold())
+              .foregroundStyle(quizOrange)
+              .accessibilityLabel("Best streak, \(best) months.")
+          }
         }
       }
       if let preview = previewScore {
         quizResult(score: preview, streak: 3)
       } else if !started {
-        Text("Three quick questions about your month — build the streak, Duolingo-style.")
+        Text(
+          isLiveMonth
+            ? "Three quick questions about your month so far — build the streak, Duolingo-style."
+            : "Three quick questions about your month — build the streak, Duolingo-style.")
           .font(.footnote)
           .foregroundStyle(.secondary)
-        Button("Start month-end quiz") { started = true }
-          .font(.footnote.bold())
-          .buttonStyle(.plain)
-          .foregroundStyle(.green)
-          .accessibilityHint("Starts the three-question quiz")
+        Button {
+          started = true
+          if let first = questions.first {
+            announceToVoiceOver("Quiz started. Question 1: \(first.prompt)")
+          }
+        } label: {
+          Text("Start month-end quiz")
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .font(.footnote.bold())
+        .buttonStyle(.plain)
+        .foregroundStyle(quizGreen)
+        .accessibilityHint("Starts the three-question quiz")
       } else if !done {
         ForEach(questions, id: \.id) { question in
           quizQuestion(question)
           if question.id != questions.last?.id { Divider() }
         }
-        Button("Check score") {
+        Button {
           done = true
           let result = AwarenessQuiz.recordCompletion(monthKey: monthKey, correct: correct)
           streak = result.streak
           best = result.best
-          if correct == questions.count, !reduceMotion {
+          // Haptic is not motion: fires on a perfect score even with
+          // Reduce Motion on (only the confetti burst is gated on it).
+          if correct == questions.count {
             BudgetHaptics.success()
           }
+          announceToVoiceOver(resultAccessibilityLabel(score: correct, streak: result.streak))
+        } label: {
+          Text("Check score")
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .font(.footnote.bold())
         .buttonStyle(.plain)
-        .foregroundStyle(answered == questions.count ? .green : .secondary)
+        .foregroundStyle(answered == questions.count ? quizGreen : .secondary)
         .disabled(answered < questions.count)
         .accessibilityLabel("Check score, \(answered) of \(questions.count) answered")
       } else {
@@ -705,7 +960,7 @@ public struct AwarenessQuizCard: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
     .onAppear {
       let loaded = AwarenessQuiz.loadStreak()
@@ -714,10 +969,19 @@ public struct AwarenessQuizCard: View {
     }
   }
 
+  /// One-shot VoiceOver announcement for the start/finish swaps (house
+  /// pattern, DeviceEnrollmentView). No-op off iOS / in the renderer.
+  private func announceToVoiceOver(_ message: String) {
+    #if canImport(UIKit)
+      UIAccessibility.post(notification: .announcement, argument: message)
+    #endif
+  }
+
   private func quizQuestion(_ question: QuizQuestion) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       Text(question.prompt)
         .font(.subheadline.bold())
+        .accessibilityAddTraits(.isHeader)
         .accessibilityLabel("Question \(question.id + 1): \(question.prompt)")
       ForEach(question.options.indices, id: \.self) { index in
         Button {
@@ -727,7 +991,7 @@ public struct AwarenessQuizCard: View {
             Image(
               systemName: answers[question.id] == index
                 ? "largecircle.fill.circle" : "circle")
-              .foregroundStyle(answers[question.id] == index ? .green : .secondary)
+              .foregroundStyle(answers[question.id] == index ? quizGreen : .secondary)
               .accessibilityHidden(true)
             Text(question.options[index])
               .font(.subheadline)
@@ -735,6 +999,7 @@ public struct AwarenessQuizCard: View {
               .monospacedDigit()
             Spacer()
           }
+          .frame(minHeight: 44)
           .padding(.vertical, 4)
           .contentShape(Rectangle())
         }
@@ -753,40 +1018,67 @@ public struct AwarenessQuizCard: View {
       if perfect, !reduceMotion {
         ConfettiBurst()
           .frame(height: 64)
+          .clipped()
           .accessibilityHidden(true)
       } else if perfect {
         Text("🎉")
           .font(.largeTitle)
           .accessibilityLabel("Celebration")
       }
-      Text("Score: \(score) of \(questions.count)")
-        .font(.headline)
-        .foregroundStyle(perfect ? .green : .primary)
-        .accessibilityLabel("Quiz score, \(score) out of \(questions.count)")
-      Text(resultCopy(score: score))
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-      if perfect {
-        Text("Under budget and aware — confetti earned. Streak: \(streak) month\(streak == 1 ? "" : "s").")
+      // Text sub-stack combines into one announcement; Retake stays a
+      // separate element below so VoiceOver can activate it (combining
+      // the whole stack would swallow the button — BudgetComponents
+      // hero precedent).
+      VStack(alignment: .leading, spacing: 6) {
+        Text("Score: \(score) of \(questions.count)")
+          .font(.headline)
+          .foregroundStyle(perfect ? quizGreen : .primary)
+        Text(resultCopy(score: score))
           .font(.footnote)
-          .foregroundStyle(.green)
-          .accessibilityLabel("Perfect score. Streak \(streak) months.")
+          .foregroundStyle(.secondary)
+        if perfect {
+          Text(perfectLine(streak: streak))
+            .font(.footnote)
+            .foregroundStyle(quizGreen)
+        }
       }
-      Button("Retake") {
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(resultAccessibilityLabel(score: score, streak: streak))
+      Button {
         answers = [nil, nil, nil]
         done = false
+      } label: {
+        Text("Retake")
+          .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+          .contentShape(Rectangle())
       }
       .font(.footnote.bold())
       .buttonStyle(.plain)
-      .foregroundStyle(.blue)
+      .foregroundStyle(quizBlue)
     }
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("Quiz score, \(score) out of \(questions.count). \(resultCopy(score: score))")
+  }
+
+  /// "Under budget" is only claimed when the month actually is within
+  /// plan (a perfect score can be earned while over plan — Q1's correct
+  /// answer is then "No, over plan").
+  private func perfectLine(streak: Int) -> String {
+    let streakText = "Streak: \(streak) month\(streak == 1 ? "" : "s")."
+    return isWithinPlan
+      ? "Perfect — and under budget, confetti earned. \(streakText)"
+      : "Perfect score — confetti earned. \(streakText)"
+  }
+
+  private func resultAccessibilityLabel(score: Int, streak: Int) -> String {
+    var label = "Quiz score, \(score) out of \(questions.count). \(resultCopy(score: score))"
+    if score == questions.count {
+      label += " Perfect score. \(perfectLine(streak: streak))"
+    }
+    return label
   }
 
   private func resultCopy(score: Int) -> String {
     switch score {
-    case 3: return "Perfect — you know exactly where the money went."
+    case 3: return "Perfect — you clearly kept an eye on this month."
     case 2: return "Solid — one more glance at the breakdown seals it."
     default: return "Worth a peek at Spend pace and Where it went, then retry."
     }
@@ -803,6 +1095,7 @@ public struct ConfettiBurst: View {
   // Belt-and-braces alongside the caller's gate: never animate (or scatter)
   // when Reduce Motion is on — the burst stays a static cluster.
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorScheme) private var colorScheme
   @State private var scattered = false
 
   public init(seed: Int = 42) {
@@ -811,7 +1104,7 @@ public struct ConfettiBurst: View {
 
   public var body: some View {
     GeometryReader { proxy in
-      let pieces = ConfettiBurst.pieces(seed: seed, count: 24)
+      let pieces = ConfettiBurst.pieces(seed: seed, count: 24, palette: palette)
       ZStack {
         ForEach(pieces.indices, id: \.self) { index in
           let piece = pieces[index]
@@ -819,18 +1112,38 @@ public struct ConfettiBurst: View {
             .fill(piece.color)
             .frame(width: 7, height: 10)
             .rotationEffect(.degrees(piece.rotation + (scattered ? 180 : 0)))
+            // Scatter stays inside the burst frame (was ±0.45w/±0.9h from
+            // centre, spilling over the card header and score text).
             .offset(
-              x: scattered ? piece.dx * proxy.size.width * 0.45 : 0,
-              y: scattered ? piece.dy * proxy.size.height * 0.9 + 12 : 0)
+              x: scattered ? piece.dx * proxy.size.width * 0.38 : 0,
+              y: scattered ? piece.dy * proxy.size.height * 0.38 : 0)
             .opacity(scattered ? 0.9 : 1)
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .clipped()
       .onAppear {
         guard !reduceMotion else { return }
         withAnimation(.easeOut(duration: 0.9)) { scattered = true }
       }
     }
+    .clipped()
+  }
+
+  /// Light mode drops the near-invisible-on-white yellows/pastels for
+  /// saturated equivalents; dark mode keeps the bright palette.
+  private var palette: [Color] {
+    if colorScheme == .dark {
+      return [.green, .blue, .orange, .pink, .purple, .yellow]
+    }
+    return [
+      Color(red: 0.05, green: 0.45, blue: 0.18),
+      Color(red: 0.0, green: 0.35, blue: 0.85),
+      Color(red: 0.85, green: 0.4, blue: 0.0),
+      Color(red: 0.8, green: 0.1, blue: 0.45),
+      Color(red: 0.45, green: 0.2, blue: 0.85),
+      Color(red: 0.72, green: 0.45, blue: 0.0),
+    ]
   }
 
   struct Piece {
@@ -842,13 +1155,16 @@ public struct ConfettiBurst: View {
 
   /// Deterministic pseudo-random pieces (LCG off the seed) — tests pin the
   /// count + bounds, screenshots get a stable frame.
-  static func pieces(seed: Int, count: Int) -> [Piece] {
+  static func pieces(
+    seed: Int, count: Int,
+    palette: [Color] = [.green, .blue, .orange, .pink, .purple, .yellow]
+  ) -> [Piece] {
     var state = UInt64(bitPattern: Int64(seed &* 0x9E3779B1 &+ 0x85EBCA6B))
     func next() -> Double {
       state = state &* 6364136223846793005 &+ 1442695040888963407
       return Double((state >> 33) & 0xFFFF) / Double(0xFFFF)
     }
-    let palette: [Color] = [.green, .blue, .orange, .pink, .purple, .yellow]
+    let palette = palette.isEmpty ? [Color.green] : palette
     return (0 ..< count).map { i in
       Piece(
         dx: next() * 2 - 1, dy: next() * 2 - 1,

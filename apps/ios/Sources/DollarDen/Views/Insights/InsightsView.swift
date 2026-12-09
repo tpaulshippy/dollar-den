@@ -148,12 +148,13 @@ public struct InsightsView: View {
     let spentTotal = points.last?.spentCumulative ?? 0
     return VStack(spacing: 16) {
       paceCard(points: points)
-      forecastCard(points: points)
-      donutCard(rows: donut)
       // Trust · Delight (plan 03 lane G): additive playful layer. All three
       // cards read the same derived selectors (paceCurve read-only) — no
-      // new store math, no new loads.
+      // new store math, no new loads. Work-hours hugs paceCard (it reframes
+      // pace's spent/planned totals); forecast/donut stay above the heatmap.
       WorkHoursCard(spent: spentTotal, planned: EnvelopeMath.totalPlanned(store.month))
+      forecastCard(points: points)
+      donutCard(rows: donut)
       SpendHeatmapCard(monthKey: store.month.monthKey, points: points)
       breakdownCard(income: income, expense: expense)
       incomeSpendCard
