@@ -15,8 +15,14 @@ export const MIGRATION_SQL_0001_V2 = readFileSync(
   join(root, 'migrations', '0001_v2.sql'),
   'utf8',
 );
-// All migrations in order (v2-only fresh install: a single migration).
-export const MIGRATION_SQL = MIGRATION_SQL_0001_V2;
+export const MIGRATION_SQL_0002_GUARDRAILS = readFileSync(
+  join(root, 'migrations', '0002_guardrail_indexes.sql'),
+  'utf8',
+);
+// All migrations in order (v2-only fresh install + idempotent guardrail
+// indexes). The deploy job replays every file: the FakeD1 constructor must
+// do the same so replay-idempotency regressions fail loudly in tests.
+export const MIGRATION_SQL = MIGRATION_SQL_0001_V2 + '\n' + MIGRATION_SQL_0002_GUARDRAILS;
 
 function normalizeValue(v) {
   // node:sqlite may return BigInt for INTEGER; D1 returns numbers.
