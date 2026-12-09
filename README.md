@@ -23,6 +23,7 @@ devices.
     binds openly; later joins consume a single-use invite)
   - `POST /devices/:id/revoke` — signed self-revocation
   - `POST /sync/:hash/invites` — mint a 24h invite (signed, bound device)
+  - `GET /sync/:hash/devices` — list enrolled devices (signed, bound device)
   - `GET /sync/:hash` — read envelopes (hash is the capability)
   - `PUT /sync/:hash` — LWW upsert, signed + household-bound device only
   - `DELETE /sync/:hash` — gone (`410`); tombstone via `PUT` instead

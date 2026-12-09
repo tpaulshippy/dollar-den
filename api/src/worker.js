@@ -6,6 +6,7 @@
 //   POST /devices
 //   POST /devices/:id/revoke
 //   POST /sync/:hash/invites
+//   GET  /sync/:hash/devices
 //   GET  /sync/:hash
 //   PUT  /sync/:hash
 // DELETE /sync/:hash is gone (410: tombstone via PUT instead).
@@ -14,7 +15,7 @@
 // no R2 bindings, no JWT/session secrets. Zero dependencies.
 
 import { authenticateDevice } from './deviceAuth.js';
-import { createInvite, enrollDevice, getBinding, revokeDevice } from './devices.js';
+import { createInvite, enrollDevice, getBinding, listDevices, revokeDevice } from './devices.js';
 import { E2E_HASH_RE, validateE2EPushBatch } from './e2e.js';
 
 export const VERSION = '0.1.0';
@@ -70,11 +71,12 @@ const err = (reason, status = 400, extra) =>
 // writes require a device signature AND a household binding: enrollment
 // records device_households.household_hash and PUT rejects a signed
 // device whose binding != the :hash path param (403). DELETE is gone (410).
-// Invites are
-// single-use server codes minted by a bound device
+// Invites are single-use server codes minted by a bound device
 // (POST /sync/:hash/invites); the first device claims a household openly
-// and later joins/switches consume an invite. There are no other routes:
-// Actual-compat /account/* and /email/* were deleted.
+// and later joins/switches consume an invite. A bound device can also
+// list the household's enrolled devices (signed GET /sync/:hash/devices).
+// There are no other routes: Actual-compat /account/* and /email/* were
+// deleted.
 
 // Declared-length pre-check for v2 write handlers: reject an oversized
 // Content-Length with 413 BEFORE authenticateDevice reads the body. An
@@ -340,7 +342,24 @@ export async function handleRequest(req, env) {
     }
   }
   const syncMatch = /^\/sync\/([^/]+)$/.exec(path);
+  const devicesMatch = /^\/sync\/([^/]+)\/devices$/.exec(path);
   const inviteMatch = /^\/sync\/([^/]+)\/invites$/.exec(path);
+  if (devicesMatch) {
+    // Enrolled-device list: validate the hash shape before auth (same
+    // order as the invite routes below).
+    if (method !== 'GET') {
+      return withCors(err('method-not-allowed', 405));
+    }
+    if (!E2E_HASH_RE.test(devicesMatch[1])) {
+      return withCors(err('invalid-household-hash', 400));
+    }
+    try {
+      return withCors(await listDevices(req, env, devicesMatch[1]));
+    } catch (e) {
+      logUnhandled('devices-list', e);
+      return withCors(json({ status: 'error', reason: 'internal-error' }, 500));
+    }
+  }
   if (inviteMatch) {
     // Invite minting is a sub-route of the sync bucket: validate the hash
     // shape before auth (same order as the bucket routes below).
@@ -393,7 +412,7 @@ export async function handleRequest(req, env) {
   }
   const knownPaths = ['/health', '/metrics', '/devices'];
   const pathExists =
-    knownPaths.includes(path) || syncMatch !== null || inviteMatch !== null || revokeMatch !== null;
+    knownPaths.includes(path) || syncMatch !== null || devicesMatch !== null || inviteMatch !== null || revokeMatch !== null;
   return withCors(
     err(pathExists ? 'method-not-allowed' : 'not-found', pathExists ? 405 : 404),
   );

@@ -53,6 +53,7 @@
 		E140ABE84B3281B85B6588D6 /* ReportsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 541DBAC2596D7FAD2FD00E42 /* ReportsView.swift */; };
 		E87231C6F0FD4EBD96DC7E7B /* MoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 308515E4E9E974FA3708F267 /* MoreView.swift */; };
 		EDE3F9608541585D553F8B84 /* InsightsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C56D40AE0C4CD4D4FF24B4E4 /* InsightsView.swift */; };
+		0D4C511F3D47442C8395D4A2 /* DeviceInviteSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE0A518110BE4247AA7401BF /* DeviceInviteSupport.swift */; };
 		EE130D46F1C37E30E167F5F9 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = F59854105274734B8D83C89A /* Models.swift */; };
 		EFDCB685AA2BEC49E134DF2A /* BudgetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15A0210BE547681A9C6193E5 /* BudgetStore.swift */; };
 		F308AA559A121BF08D842411 /* DenA11y.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1FDF90E35971CCABEF4D8B5 /* DenA11y.swift */; };
@@ -86,6 +87,7 @@
 		6E8D92D8591DB977C66A60BA /* HouseholdIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HouseholdIdentity.swift; sourceTree = "<group>"; };
 		70682B0F0949A73B9293FC6F /* ImportKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportKit.swift; sourceTree = "<group>"; };
 		7192B3FB702E12616739912D /* EntrySheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntrySheets.swift; sourceTree = "<group>"; };
+		AE0A518110BE4247AA7401BF /* DeviceInviteSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceInviteSupport.swift; sourceTree = "<group>"; };
 		7221616EB29F1F300D48962A /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		73EC10D91D0BA56939DE6E67 /* QuickActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickActions.swift; sourceTree = "<group>"; };
 		751F4A08D7996DCA1932F87E /* AutomationUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationUI.swift; sourceTree = "<group>"; };
@@ -263,6 +265,7 @@
 		AA4586DABC25B7856456A36A /* Auth */ = {
 			isa = PBXGroup;
 			children = (
+				AE0A518110BE4247AA7401BF /* DeviceInviteSupport.swift */,
 				6E8D92D8591DB977C66A60BA /* HouseholdIdentity.swift */,
 				04567069782A14C36E42E583 /* HouseholdPaths.swift */,
 				30BDED4DA297D89BDF5138DA /* SessionManager.swift */,
@@ -444,6 +447,7 @@
 				B794446F2F885AF7084DA429 /* DenWidgets.swift in Sources */,
 				FBBB95301959302FB3FC5297 /* DeviceAuth.swift in Sources */,
 				B0A22418068677031836EA2A /* DeviceEnrollmentView.swift in Sources */,
+				0D4C511F3D47442C8395D4A2 /* DeviceInviteSupport.swift in Sources */,
 				3D1E56D7C594ECDF3A09B0CC /* DollarDenApp.swift in Sources */,
 				6340592E9C8454CCA18CD4A9 /* E2EKeyManager.swift in Sources */,
 				8B4753B543A6A1A94CC4E05E /* EntrySheets.swift in Sources */,
