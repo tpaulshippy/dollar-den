@@ -13,10 +13,15 @@ import Foundation
 // - Snapshot: the group container URL (falls back to the caller's directory
 //   when the group is unavailable).
 //
-// Provisioning: `Config/DollarDen.entitlements` declares
-// `group.app.dollarden` (bundle id `app.dollarden`); `project.yml` points
-// the app target at it. When the widget extension target lands, it must use
-// the same group identifier.
+// Provisioning: the App Group is NOT yet declared (no `CODE_SIGN_ENTITLEMENTS`
+// — an unregistered `group.app.dollarden` fails the App Store export, so the
+// entitlement was removed until the group is registered in the Developer
+// portal and assigned to the `app.dollarden` App ID). Until then
+// `sharedDefaults` is `.standard` and `sharedContainerURL` is nil on device,
+// and every caller runs on its fallback: in-app quick-add and the snapshot
+// file keep working; out-of-process Siri sharing lights up once the group +
+// entitlement land. When the widget extension target lands, it must use the
+// same group identifier.
 public enum DollarDenGroups {
   /// App Group identifier (matches `Config/DollarDen.entitlements`).
   public static let identifier = "group.app.dollarden"

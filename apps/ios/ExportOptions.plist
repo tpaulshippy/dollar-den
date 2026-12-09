@@ -4,20 +4,15 @@
 <dict>
 	<!-- TestFlight / App Store export. Upload set is the single DollarDen
 	     app target ONLY (app.dollarden) — no extensions, no watch.
-	     Xcode Cloud uses cloud-managed signing. -->
+	     Xcode Cloud uses cloud-managed signing: with signingStyle
+	     automatic there must be NO provisioningProfiles dict (a stale
+	     placeholder profile name here fails the export). -->
 	<key>method</key>
 	<string>app-store</string>
 	<key>teamID</key>
 	<string>KRF39C6NC9</string>
 	<key>signingStyle</key>
 	<string>automatic</string>
-	<key>provisioningProfiles</key>
-	<dict>
-		<!-- TODO: replace the value with the real App Store provisioning
-		     profile name from the portal (requires portal access). -->
-		<key>app.dollarden</key>
-		<string>DollarDen App Store</string>
-	</dict>
 	<key>uploadSymbols</key>
 	<true/>
 	<key>uploadBitcode</key>

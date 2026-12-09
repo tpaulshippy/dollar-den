@@ -79,12 +79,30 @@ targets:
         # DOLLAR_DEN_SHIM_URL build setting for local dev.
         DollarDenShimURL: $(DOLLAR_DEN_SHIM_URL)
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: app.dollarden
-      TARGETED_DEVICE_FAMILY: '1,2'
-      # App Group for the Siri intent inbox + widget snapshot (P0-3):
-      # `Config/DollarDen.entitlements` declares `group.app.dollarden`.
-      # The future widget extension target must use the same group.
-      CODE_SIGN_ENTITLEMENTS: Config/DollarDen.entitlements
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.dollarden
+        TARGETED_DEVICE_FAMILY: '1,2'
+      configs:
+        Debug:
+          # Development identity for local runs.
+          CODE_SIGN_IDENTITY: Apple Development
+        Release:
+          # Distribution identity: the Release archive must be signed for
+          # App Store distribution, otherwise the TestFlight export fails
+          # at the code-signing step. (The legacy "iPhone Developer" pin
+          # broke the export once the toolchain moved past Xcode 16.)
+          CODE_SIGN_IDENTITY: Apple Distribution
+      # NOTE: no CODE_SIGN_ENTITLEMENTS. The shared App Group
+      # (`group.app.dollarden` for the Siri inbox + widget snapshot) is NOT
+      # declared until the group is registered in the Developer portal AND
+      # assigned to the `app.dollarden` App ID — an unregistered group fails
+      # the App Store export ("Exporting for App Store Distribution failed").
+      # Runtime code (`DollarDenGroups`) already falls back to
+      # `.standard` / the caller's directory when the group is unavailable,
+      # so in-app quick-add + snapshot still work. When the widget extension
+      # lands: register the group, re-add
+      # `CODE_SIGN_ENTITLEMENTS: Config/DollarDen.entitlements` here, and
+      # restore `apps/ios/Config/DollarDen.entitlements`.
 
 # Scheme is explicit and shared (committed under
 # DollarDen.xcodeproj/xcshareddata/xcschemes/) so every clone and Xcode Cloud
