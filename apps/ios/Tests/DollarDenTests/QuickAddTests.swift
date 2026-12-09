@@ -71,25 +71,25 @@ final class QuickAddTests: XCTestCase {
   }
 
   func testInboxSingleClaim() {
-    QuickAddInbox.resetForTesting()
-    XCTAssertNil(QuickAddInbox.claim())
-    QuickAddInbox.post(LogCoffeeRequest(payee: "Coffee", cents: 450))
-    let first = QuickAddInbox.claim()
+    QuickAddLaunchInbox.resetForTesting()
+    XCTAssertNil(QuickAddLaunchInbox.claim())
+    QuickAddLaunchInbox.post(LogCoffeeRequest(payee: "Coffee", cents: 450))
+    let first = QuickAddLaunchInbox.claim()
     XCTAssertEqual(first?.payee, "Coffee")
     XCTAssertEqual(first?.cents, 450)
     // Exactly-once: the second claim finds nothing (no fan-out).
-    XCTAssertNil(QuickAddInbox.claim())
-    QuickAddInbox.resetForTesting()
+    XCTAssertNil(QuickAddLaunchInbox.claim())
+    QuickAddLaunchInbox.resetForTesting()
   }
 
   func testInboxLatestPostWins() {
-    QuickAddInbox.resetForTesting()
-    QuickAddInbox.post(LogCoffeeRequest(payee: "First", cents: 100))
-    QuickAddInbox.post(LogCoffeeRequest(payee: "Second", cents: 200))
-    let claimed = QuickAddInbox.claim()
+    QuickAddLaunchInbox.resetForTesting()
+    QuickAddLaunchInbox.post(LogCoffeeRequest(payee: "First", cents: 100))
+    QuickAddLaunchInbox.post(LogCoffeeRequest(payee: "Second", cents: 200))
+    let claimed = QuickAddLaunchInbox.claim()
     XCTAssertEqual(claimed?.payee, "Second")
     XCTAssertEqual(claimed?.cents, 200)
-    XCTAssertNil(QuickAddInbox.claim())
-    QuickAddInbox.resetForTesting()
+    XCTAssertNil(QuickAddLaunchInbox.claim())
+    QuickAddLaunchInbox.resetForTesting()
   }
 }

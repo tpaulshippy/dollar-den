@@ -753,8 +753,35 @@ public struct QuickAddSheet: View {
   /// an instant red "Pick a category." would scold on open).
   @State private var interacted = false
 
+  /// Optional escape hatch to the full entry form (PR 12 bridge): transfers,
+  /// splits, and edits stay in `TransactionEntrySheet`.
+  public var onMoreOptions: (() -> Void)?
+
   public init(store: BudgetStore) {
     self.store = store
+  }
+
+  /// Prefill init for quick-action / Siri launches (PR 12): maps the launch
+  /// payload onto the amount + what fields. Without presets the sheet keeps
+  /// the standard live path (`seed()` prefills the last amount on appear).
+  /// Seeds in init (not only onAppear) so presets apply deterministically —
+  /// including in the screenshot renderer, which never fires onAppear.
+  public init(
+    store: BudgetStore, presetPayee: String = "", presetCents: Int? = nil,
+    onMoreOptions: (() -> Void)? = nil
+  ) {
+    self.store = store
+    self.onMoreOptions = onMoreOptions
+    if !presetPayee.isEmpty {
+      _what = State(initialValue: presetPayee)
+    }
+    if let presetCents, presetCents > 0 {
+      _amountText = State(initialValue: dollarsText(cents: presetCents))
+    }
+    if !presetPayee.isEmpty || (presetCents ?? 0) > 0 {
+      _accountID = State(initialValue: store.defaultAccountID())
+      _seeded = State(initialValue: true)
+    }
   }
 
   /// Harness/preview seeding (mirrors `preloadedTrend` in InsightsView):
@@ -858,6 +885,18 @@ public struct QuickAddSheet: View {
       QuickAmountKeypad(text: $amountText, onKey: { interacted = true })
       categoryGrid
       whatField
+      if onMoreOptions != nil {
+        Button("More options (transfer, split, check…)") {
+          dismiss()
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            onMoreOptions?()
+          }
+        }
+        .font(.footnote)
+        .foregroundStyle(.blue)
+        .buttonStyle(.plain)
+        .accessibilityHint("Open the full entry form")
+      }
       if let notice = inboxNotice {
         Text(notice)
           .font(.footnote)

@@ -4,9 +4,9 @@ import Foundation
 //
 // Pure parsing lives here so `QuickAddTests` covers it on every platform; the
 // `AppIntent` itself compiles only where AppIntents exists (iOS 16+). The
-// intent opens the app when run, then posts `.logCoffeeRequested` with a
-// `LogCoffeeRequest` — every quick-add host observes it and presents the same
-// amount-first sheet prefilled. No Budget-math changes.
+// intent opens the app when run, then stages a `LogCoffeeRequest` in the
+// `QuickAddLaunchInbox` — the visible-tab host claims it and presents the
+// same amount-first sheet prefilled. No Budget-math changes.
 
 /// Parse a spoken/typed amount ("4.50", "$4.50", "4 dollars 50") into cents.
 /// Currency symbols and the word "dollars" are stripped before delegating to
@@ -67,7 +67,7 @@ public func parseLogCoffeeAmount(_ text: String) -> Int? {
         } ?? "Coffee",
         cents: cents)
       await MainActor.run {
-        QuickAddInbox.post(request)
+        QuickAddLaunchInbox.post(request)
       }
       if let cents {
         return .result(

@@ -558,10 +558,10 @@ public struct TransactionsView: View {
   private func claimQuickAdd() {
     guard router.tab == .track else { return }
     guard !showingQuickAdd else {
-      _ = QuickAddInbox.claim()
+      _ = QuickAddLaunchInbox.claim()
       return
     }
-    guard let req = QuickAddInbox.claim() else { return }
+    guard let req = QuickAddLaunchInbox.claim() else { return }
     quickAddPayee = req.payee
     quickAddCents = req.cents
     showingQuickAdd = true

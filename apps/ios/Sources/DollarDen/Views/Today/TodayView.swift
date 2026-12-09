@@ -368,9 +368,7 @@ public struct TodayView: View {
         }
       }
       .sheet(isPresented: $showingQuickAdd) {
-        QuickAddSheet(
-          store: store, presetPayee: quickAddPayee, presetCents: quickAddCents,
-          onMoreOptions: nil)
+        QuickAddSheet(store: store, presetPayee: quickAddPayee, presetCents: quickAddCents)
       }
       .onReceive(NotificationCenter.default.publisher(for: .quickAddRequested)) { _ in
         claimQuickAdd()
@@ -405,11 +403,29 @@ public struct TodayView: View {
     }
   }
 
+  /// Claim a staged quick-add launch: an armed router one-shot opens the
+  /// sheet blank, while a home-quick-action / Siri coffee payload (P1-3)
+  /// prefills it — but only when Today is the visible tab, so hidden tabs
+  /// never arm stale sheets. Cold-start requests staged before hosts existed
+  /// are picked up on appear. An already-open sheet claims-and-drops (the
+  /// user is mid-add; nothing goes stale).
   private func claimQuickAdd() {
     if router.quickAddRequested {
       _ = router.consumeQuickAdd()
+      quickAddPayee = ""
+      quickAddCents = nil
       showingQuickAdd = true
+      return
     }
+    guard router.tab == .today else { return }
+    guard !showingQuickAdd else {
+      _ = QuickAddLaunchInbox.claim()
+      return
+    }
+    guard let req = QuickAddLaunchInbox.claim() else { return }
+    quickAddPayee = req.payee
+    quickAddCents = req.cents
+    showingQuickAdd = true
   }
 
   /// Best-effort widget handoff (plan 03 design-first): no store changes,
@@ -441,18 +457,6 @@ public struct TodayView: View {
   /// Claim a staged quick-add launch (P1-3): only when Today is the visible
   /// tab, so hidden tabs never arm stale sheets. Cold-start requests staged
   /// before hosts existed are picked up on appear.
-  private func claimQuickAdd() {
-    guard router.tab == .today else { return }
-    guard !showingQuickAdd else {
-      _ = QuickAddInbox.claim()
-      return
-    }
-    guard let req = QuickAddInbox.claim() else { return }
-    quickAddPayee = req.payee
-    quickAddCents = req.cents
-    showingQuickAdd = true
-  }
-
   /// Digest column without navigation/scroll chrome, for the screenshot
   /// harness. Public for the harness only.
   public var contentStack: some View {

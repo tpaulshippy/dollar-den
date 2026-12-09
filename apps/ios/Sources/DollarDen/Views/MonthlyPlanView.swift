@@ -191,10 +191,10 @@ public struct BudgetHomeView: View {
   private func claimQuickAdd() {
     guard router.tab == .budget, !isLocked else { return }
     guard !showingQuickAdd else {
-      _ = QuickAddInbox.claim()
+      _ = QuickAddLaunchInbox.claim()
       return
     }
-    guard let req = QuickAddInbox.claim() else { return }
+    guard let req = QuickAddLaunchInbox.claim() else { return }
     quickAddPayee = req.payee
     quickAddCents = req.cents
     showingQuickAdd = true
@@ -263,9 +263,7 @@ public struct BudgetHomeView: View {
       }
       .onChange(of: syncErrorMessage) { _, _ in errorBannerDismissed = false }
       .sheet(isPresented: $showingQuickAdd) {
-        QuickAddSheet(
-          store: store, presetPayee: quickAddPayee, presetCents: quickAddCents,
-          onMoreOptions: nil)
+        QuickAddSheet(store: store, presetPayee: quickAddPayee, presetCents: quickAddCents)
       }
       .onReceive(NotificationCenter.default.publisher(for: .quickAddRequested)) { _ in
         claimQuickAdd()

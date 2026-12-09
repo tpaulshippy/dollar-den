@@ -36,9 +36,9 @@ import Foundation
     public static func handle(_ item: UIApplicationShortcutItem) {
       switch item.type {
       case logCoffeeType:
-        QuickAddInbox.post(LogCoffeeRequest(payee: "Coffee"))
+        QuickAddLaunchInbox.post(LogCoffeeRequest(payee: "Coffee"))
       default:
-        QuickAddInbox.post(LogCoffeeRequest(payee: ""))
+        QuickAddLaunchInbox.post(LogCoffeeRequest(payee: ""))
       }
     }
   }
