@@ -301,8 +301,21 @@ public struct AccountDetailView: View {
       ).allItems.filter { !$0.isOpeningBalance }
       ExportCSVShareSheet(
         csv: ImportExport.csv(transactions: txs, accountNickname: account.nickname),
-        filename: "\(account.nickname)-export.csv")
+        filename: "\(Self.exportSafeName(account.nickname))-export.csv")
     }
+  }
+
+  /// Export filename guard (plan 02 §5 review P2-6): nicknames are
+  /// user-typed and may contain slashes or control characters — flatten
+  /// separators and cap the length so the ShareSheet temp write never
+  /// escapes its directory or fails on an empty name.
+  static func exportSafeName(_ nickname: String) -> String {
+    let flat = nickname
+      .replacingOccurrences(of: "/", with: "-")
+      .replacingOccurrences(of: "\\", with: "-")
+      .trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
+    if flat.isEmpty { return "account" }
+    return String(flat.prefix(64))
   }
 
   /// Default close receiver (plan 13 review P2-10): the smart default

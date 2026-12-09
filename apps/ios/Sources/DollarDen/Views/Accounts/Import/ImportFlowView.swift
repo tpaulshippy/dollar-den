@@ -32,7 +32,12 @@ public struct ImportFlowView: View {
   @State private var rows: [ImportedRow] = []
   @State private var decisions: [ImportDecision] = []
   @State private var skippedInfo: String? = nil
-  @State private var excludedIDs: Set<UUID> = []
+  /// Rows the user excluded from this import. Keyed by STABLE identity
+  /// (bank fid, else day + amount + payee + memo) — never `ImportedRow.id`,
+  /// which is a fresh UUID per parse, so mapper tweaks (reparse) keep
+  /// exclusions instead of evaporating them. Content-keyed rows that are
+  /// full duplicates share one key (both exclude together — documented).
+  @State private var excludedKeys: Set<String> = []
   @State private var allowReimportDeleted = false
   @State private var committedCount: Int? = nil
   @State private var parseError: String? = nil
@@ -202,10 +207,29 @@ public struct ImportFlowView: View {
 
   // MARK: - Preview
 
+  /// Stable exclusion identity (P1-4): bank fid when the file carries one,
+  /// else the content tuple. Both survive reparse (new UUIDs per parse),
+  /// so exclusions carry across mapper tweaks.
+  private func exclusionKey(for row: ImportedRow) -> String {
+    if let fid = row.financialID, !fid.isEmpty { return "fid:\(fid)" }
+    let day = CSVParser.dayNumber(for: row.date)
+    return "row:\(day):\(row.amountCents):\(row.payee)|\(row.memo)"
+  }
+
+  private func isExcluded(_ row: ImportedRow) -> Bool {
+    excludedKeys.contains(exclusionKey(for: row))
+  }
+
+  private func toggleExcluded(_ row: ImportedRow) {
+    let key = exclusionKey(for: row)
+    if excludedKeys.contains(key) { excludedKeys.remove(key) }
+    else { excludedKeys.insert(key) }
+  }
+
   private var freshCount: Int {
     decisions.filter {
       switch $0 {
-      case .fresh(let r), .reimportable(let r): return !excludedIDs.contains(r.id)
+      case .fresh(let r), .reimportable(let r): return !isExcluded(r)
       case .duplicate: return false
       }
     }.count
@@ -250,12 +274,11 @@ public struct ImportFlowView: View {
   func previewDecisionView(_ decision: ImportDecision) -> some View {
     switch decision {
     case .fresh(let r), .reimportable(let r):
-      let excluded = excludedIDs.contains(r.id)
+      let excluded = isExcluded(r)
       let inflow = r.amountCents < 0
       HStack {
         Button {
-          if excluded { excludedIDs.remove(r.id) }
-          else { excludedIDs.insert(r.id) }
+          toggleExcluded(r)
         } label: {
           Image(systemName: excluded ? "square" : "checkmark.square.fill")
             .foregroundStyle(excluded ? Color.secondary : Color.green)
@@ -368,7 +391,7 @@ public struct ImportFlowView: View {
     let fresh = decisions.compactMap { d -> ImportedRow? in
       switch d {
       case .fresh(let r), .reimportable(let r):
-        return excludedIDs.contains(r.id) ? nil : r
+        return isExcluded(r) ? nil : r
       case .duplicate: return nil
       }
     }
@@ -384,7 +407,7 @@ public struct ImportFlowView: View {
     rows = []
     decisions = []
     skippedInfo = nil
-    excludedIDs = []
+    excludedKeys = []
     sniffedGrid = []
     rawText = ""
     parseError = nil

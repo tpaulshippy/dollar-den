@@ -544,8 +544,9 @@ public final class BudgetStore: ObservableObject {
   /// Replace the transaction with `tx.id`, adjusting category `spent` by the
   /// old→new delta (split parents fan out per child; both legs guard missing
   /// categories, like `addTransaction`).
-  /// Unknown ids, negative amounts, and split-invariant violations are a
-  /// no-op. Bumps `updatedAt` so the edit wins LWW against concurrent remote
+  /// Unknown ids and split-invariant violations are a no-op (negative
+  /// amounts are ordinary income rows — plan 02 §5 — and stay editable).
+  /// Bumps `updatedAt` so the edit wins LWW against concurrent remote
   /// versions, and enqueues the full row (plan 01: check-number edits ride
   /// the existing transaction envelope).
   ///
@@ -2004,7 +2005,7 @@ public final class BudgetStore: ObservableObject {
   }
 
   /// Derived balance (plan 04 §3): `startingBalance − Σ month spend` over
-  /// linked rows, with transfer legs signed (out negative, in positive).
+  /// linked rows, with transfer legs signed (out positive, in negative).
   /// Opening entries are markers, never deltas. `nil` for unknown or deleted
   /// accounts. Never stored — same rule as category leftovers.
   public func currentBalance(accountID: UUID) -> Int? {

@@ -291,7 +291,7 @@ public enum CSVParser {
   static let headerSynonymsAmount = ["amount", "value", "net"]
   static let headerSynonymsDebit = ["debit", "withdrawal", "paid out", "out"]
   static let headerSynonymsCredit = ["credit", "deposit", "paid in", "in"]
-  static let headerSynonymsFID = ["id", "fitid", "reference", "ref", "transaction id"]
+  static let headerSynonymsFID = ["id", "fid", "fitid", "reference", "ref", "transaction id"]
   static let headerSynonymsNote = ["notes", "note", "details", "memo", "memo line"]
   static let headerSynonymsCheck = ["check", "check number", "cheque", "check #"]
 
@@ -646,6 +646,15 @@ public enum QIFParser {
   /// Minimal QIF (!Type:Bank): D date, T amount, P payee, M memo, N check,
   /// ^ end. `C` (cleared status) is deliberately ignored — it carries no
   /// identity, so it must never become a `financialID`.
+  ///
+  /// Sign convention: QIF `T` follows the Quicken credit-positive read
+  /// (deposits positive, withdrawals negative — e.g. `T-42.17` is $42.17
+  /// OUT at Trader Joe's), the same family as OFX `TRNAMT` (see
+  /// `OFXParser`, which keys off `TRNTYPE` and negates otherwise) and CAMT
+  /// `CdtDbtInd` (DBIT = out). `ImportedRow` is outflow-positive, so `T`
+  /// is negated on the way in — no per-account flip profile exists for QIF
+  /// (unlike CSV `flipSigns`); a bank emitting outflow-positive QIF needs
+  /// the parser revisited, not a silent pass-through.
   public static func parse(_ text: String) -> [ImportedRow] {
     var out: [ImportedRow] = []
     var date: Date?; var amount: Int?; var payee = ""; var memo = ""; var check: String?
@@ -667,7 +676,7 @@ public enum QIFParser {
       let val = String(line.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
       switch code {
       case "D": date = CSVParser.parseDate(val, format: "auto")
-      case "T": amount = CSVParser.moneyCell(val)
+      case "T": amount = CSVParser.moneyCell(val).map { -$0 } // credit-positive → outflow-positive
       case "P": payee = val
       case "M": memo = memo.isEmpty ? val : memo + " " + val
       case "N": check = val
@@ -702,8 +711,10 @@ public enum OFXParser {
     for b in blocks {
       let rawAmt = tagValue("TRNAMT", in: b).flatMap(CSVParser.moneyCell) ?? 0
       if rawAmt == 0 { continue }
-      let dateRaw = tagValue("DTPOSTED", in: b) ?? ""
-      let date = ofxDate(dateRaw) ?? Date()
+      // Undated rows are skipped, never stamped as today (same leniency as
+      // CSV `badDate`): a missing DTPOSTED carries no statement day, and
+      // stamping `Date()` would scatter dedupe windows and balances.
+      guard let dateRaw = tagValue("DTPOSTED", in: b), let date = ofxDate(dateRaw) else { continue }
       var payee = tagValue("NAME", in: b) ?? ""
       let memo = tagValue("MEMO", in: b) ?? ""
       if payee.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { payee = memo }
@@ -759,7 +770,9 @@ public enum CAMTParser {
   /// Pulls every <Ntry>: <Amt Ccy>, <CdtDbtInd> (DBIT = out), <BookgDt>,
   /// <AddtlNtryInf>/<Ustrd> for payee, <AcctSvcrRef>/<TxId> for fid.
   public static func parse(_ text: String) -> [ImportedRow] {
-    guard text.contains("<Ntry") || text.contains("<NTR") else { return [] }
+    // Case-insensitive gate: some banks emit lowercase `<ntry>`.
+    let upper = text.uppercased()
+    guard upper.contains("<NTRY") || upper.contains("<NTR") else { return [] }
     var out: [ImportedRow] = []
     guard let re = try? NSRegularExpression(
       pattern: "<Ntry[\\s>](.*?)</Ntry>",
@@ -772,15 +785,17 @@ public enum CAMTParser {
       guard var cents = CSVParser.moneyCell(amtStr), cents != 0 else { continue }
       let ind = (firstGroup("<CdtDbtInd>([^<]+)</CdtDbtInd>", in: b) ?? "").uppercased()
       if ind == "CRDT" { cents = -abs(cents) } else { cents = abs(cents) }
-      let dateRaw = firstGroup("<BookgDt>.*?<Dt>([^<]+)</Dt>", in: b)
-        ?? firstGroup("<ValDt>.*?<Dt>([^<]+)</Dt>", in: b) ?? ""
-      let date = CSVParser.parseDate(dateRaw, format: "auto") ?? Date()
+      // Undated entries are skipped, never stamped as today (same leniency
+      // as CSV `badDate` — see the OFX `DTPOSTED` guard above).
+      guard let dateRaw = firstGroup("<BookgDt>.*?<Dt>([^<]+)</Dt>", in: b)
+        ?? firstGroup("<ValDt>.*?<Dt>([^<]+)</Dt>", in: b),
+        let date = CSVParser.parseDate(dateRaw, format: "auto")
+      else { continue }
       let info = firstGroup("<AddtlNtryInf>([^<]+)</AddtlNtryInf>", in: b)
         ?? firstGroup("<Ustrd>([^<]+)</Ustrd>", in: b) ?? ""
       let fid = firstGroup("<AcctSvcrRef>([^<]+)</AcctSvcrRef>", in: b)
         ?? firstGroup("<TxId>([^<]+)</TxId>", in: b)
         ?? firstGroup("<EndToEndId>([^<]+)</EndToEndId>", in: b)
-      if info.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, cents == 0 { continue }
       out.append(ImportedRow(
         date: date,
         payee: info.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Bank entry" : info.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -861,6 +876,11 @@ public enum ImportDedupe {
     windowDays: Int = 7
   ) -> [ImportDecision] {
     let liveFIDs = Set(existing.filter { $0.deletedAt == nil }.compactMap { fidTag(in: $0) })
+    // Soft-trash reservation: a trashed fid-tagged row still owns its fid,
+    // so re-importing the same statement classifies duplicate (restore from
+    // Trash) instead of resurrecting it as a fresh row. Expunged rows are
+    // gone from `existing` — the deleted-FID ledger below covers those.
+    let trashedFIDs = Set(existing.filter { $0.deletedAt != nil }.compactMap { fidTag(in: $0) })
     var seenInBatch = Set<String>()
     // Day numbers once per import: the fuzzy loop below is O(rows ×
     // history), so per-pair Calendar math would blow the <2s budget —
@@ -872,6 +892,9 @@ public enum ImportDedupe {
       if let fid = row.financialID {
         if liveFIDs.contains(fid) || !seenInBatch.insert(fid).inserted {
           return .duplicate(row, reason: "Already imported")
+        }
+        if trashedFIDs.contains(fid) {
+          return .duplicate(row, reason: "In trash — restore it instead of re-importing")
         }
         if deletedFIDs.contains(fid) {
           return allowReimportDeleted ? .reimportable(row) : .duplicate(row, reason: "Deleted earlier — enable Re-import deleted to restore")

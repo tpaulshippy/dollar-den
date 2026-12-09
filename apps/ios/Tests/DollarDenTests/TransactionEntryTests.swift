@@ -217,6 +217,25 @@ final class TransactionEntryTests: XCTestCase {
     XCTAssertNil(resolvedCategoryID(picked: nil, payeeDefault: nil, first: nil))
   }
 
+  func testPreservedSignRoundTripsImportedAndManualIncome() {
+    // P0-1: the sheet edits the magnitude; save re-applies the stored sign.
+    // Imported income (-$2600) survives a rename-size edit as -$2600;
+    // manual positive income stays positive.
+    XCTAssertEqual(preservedSignAmount(magnitudeCents: 260_000, originalAmountCents: -260_000), -260_000)
+    XCTAssertEqual(preservedSignAmount(magnitudeCents: 260_000, originalAmountCents: 260_000), 260_000)
+    XCTAssertEqual(preservedSignAmount(magnitudeCents: 8_210, originalAmountCents: 8_210), 8_210)
+    // Splits inherit the parent sign so `validatedSplits` still passes.
+    let rows = [
+      SplitDraft(categoryID: groceryID, amountText: "6.00"),
+      SplitDraft(categoryID: salaryID, amountText: "4.00"),
+    ]
+    let negKids = preservedSignSplits(rows, originalAmountCents: -1_000)
+    XCTAssertEqual(negKids.map(\.amountCents), [-600, -400])
+    XCTAssertEqual(negKids.map(\.amountCents).reduce(0, +), -1_000)
+    let posKids = preservedSignSplits(rows, originalAmountCents: 1_000)
+    XCTAssertEqual(posKids.map(\.amountCents), [600, 400])
+  }
+
   func testTransferEditEndpoints() async throws {
     // Edit-sheet transfer endpoints: direction derives from the signed pair —
     // the positive leg leaves toward the partner, the negative leg arrives

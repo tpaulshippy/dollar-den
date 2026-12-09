@@ -133,12 +133,16 @@ final class ImportKitTests: XCTestCase {
   // MARK: - QIF / OFX / CAMT
 
   func testQIFParse() {
-    let text = "!Type:Bank\nD11/01/2026\nT-42.17\nPTrader Joes\nMGroceries\n^\nD11/02/26\nT25.00\nPShell\n^\n"
+    // QIF T is credit-positive (Quicken family, like OFX TRNAMT): T-42.17
+    // is $42.17 OUT (groceries → outflow-positive), T2500.00 is a deposit
+    // (inflow-negative). See `QIFParser` convention note.
+    let text = "!Type:Bank\nD11/01/2026\nT-42.17\nPTrader Joes\nMGroceries\n^\nD11/02/26\nT2500.00\nPEmployer\nMPaycheck\n^\n"
     let rows = QIFParser.parse(text)
     XCTAssertEqual(rows.count, 2)
-    XCTAssertEqual(rows[0].amountCents, -4217)
+    XCTAssertEqual(rows[0].amountCents, 4217)
     XCTAssertEqual(rows[0].payee, "Trader Joes")
-    XCTAssertEqual(rows[1].amountCents, 2500)
+    XCTAssertEqual(rows[1].amountCents, -250000)
+    XCTAssertEqual(rows[1].payee, "Employer")
   }
 
   func testOFXParseNegatesCreditConvention() {
@@ -334,8 +338,26 @@ final class ImportKitTests: XCTestCase {
   }
 
   @MainActor
-  func testExpungeRecordsDeletedFID() throws {
-    // P2 hygiene: stash the shared ledger, start clean, restore after.
+  func testTrashedFIDStaysDuplicateUntilRestored() throws {
+    // Soft-trash reserves the fid: re-import while trashed classifies
+    // duplicate (restore path), not fresh (resurrection).
+    let store = try makeStore()
+    let acct = store.addAccount(kind: .banking, nickname: "Checking", startingBalance: 0)!
+    let rows = [ImportedRow(date: Date(), payee: "Gone", amountCents: 500, financialID: "TRASH-1")]
+    XCTAssertEqual(store.commitImportedTransactions(rows, accountID: acct), 1)
+    let id = try XCTUnwrap(store.transactions.first(where: { ImportDedupe.fidTag(in: $0) == "TRASH-1" })?.id)
+    store.trashTransaction(id: id)
+    let whileTrashed = ImportDedupe.classify(rows, existing: store.transactions)
+    if case .duplicate(_, let reason) = whileTrashed[0] {
+      XCTAssertTrue(reason.lowercased().contains("trash"), "got: \(reason)")
+    } else { XCTFail("trashed fid must stay duplicate, not resurrect as fresh") }
+    store.restoreTransaction(id: id)
+    let afterRestore = ImportDedupe.classify(rows, existing: store.transactions)
+    if case .duplicate = afterRestore[0] {} else { XCTFail("restored live fid must stay duplicate") }
+  }
+
+  @MainActor
+  func testExpungeRecordsDeletedFID() throws {    // P2 hygiene: stash the shared ledger, start clean, restore after.
     let key = "dd.deletedFIDs.default"
     let stash = UserDefaults.standard.stringArray(forKey: key)
     defer {
@@ -503,8 +525,26 @@ final class ImportKitTests: XCTestCase {
     XCTAssertEqual(rows.map(\.amountCents), [1200, -3400, 5600])
   }
 
-  func testMoneyCellDecimalComma() {
-    XCTAssertEqual(CSVParser.moneyCell("1.234,56"), 123456)
+  func testUndatedOFXAndCAMTRowsAreSkipped() {
+    // Undated rows carry no statement day: skipped, never stamped as today
+    // (same leniency as CSV badDate).
+    let ofx = """
+      <OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKTRANLIST>
+      <STMTTRN><TRNTYPE>DEBIT<MEMO>A<NAME>A<TRNAMT>12.00<FITID>1</STMTTRN>
+      </BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>
+      """
+    XCTAssertTrue(OFXParser.parse(ofx).isEmpty)
+    let camt = """
+      <?xml version="1.0"?><Document><BkToCstmrStmt><Stmt><Ntry>
+      <Amt Ccy="EUR">42.17</Amt><CdtDbtInd>DBIT</CdtDbtInd>
+      <AddtlNtryInf>No date here</AddtlNtryInf>
+      <AcctSvcrRef>REF-X</AcctSvcrRef></Ntry>
+      </Stmt></BkToCstmrStmt></Document>
+      """
+    XCTAssertTrue(CAMTParser.parse(camt).isEmpty)
+  }
+
+  func testMoneyCellDecimalComma() {    XCTAssertEqual(CSVParser.moneyCell("1.234,56"), 123456)
     XCTAssertEqual(CSVParser.moneyCell("1234,56"), 123456)
     XCTAssertEqual(CSVParser.moneyCell("1,234"), 123400) // US thousands preserved
     XCTAssertEqual(CSVParser.moneyCell("1,234.56"), 123456)
