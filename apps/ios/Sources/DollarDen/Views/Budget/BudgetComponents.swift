@@ -87,12 +87,14 @@ public struct LeftToAssignHero: View {
       .accessibilityLabel(
         "Ready to place, \(Money.string(cents: left)). \(heroMessage)")
       if state == .empty || state == .over {
-        Button(state == .empty ? "Add planned income" : "Fix overspending") {
+        Button(state == .empty ? "Add income" : "Fix overspending") {
           if state == .empty { onAddIncome() } else { onFixOverspend() }
         }
         .font(.footnote.bold())
         .buttonStyle(.plain)
         .foregroundStyle(state == .empty ? .green : .red)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
         .padding(.top, 2)
         .accessibilityHint(
           state == .empty
@@ -110,7 +112,7 @@ public struct LeftToAssignHero: View {
 
   private var heroColor: Color {
     switch state {
-    case .empty: return .orange
+    case .empty: return .secondary
     case .assigned: return .green
     case .unassigned: return .orange
     case .over: return .red

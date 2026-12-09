@@ -26,9 +26,11 @@ extension View {
 /// EveryDollar-style zero-based monthly plan:
 /// income → place every dollar → track → cover overspending.
 ///
-/// The tab bar stays small: Budget (hero home) / Track / Settings.
-/// Covering overspending happens inline on the Budget tab via a
-/// "Cover the gap" sheet instead of a separate tab.
+/// The tab bar stays at five single-word peers (Today / Budget / Track /
+/// Accounts / More): Debts + Insights live inside More as pushes, and the
+/// bottom of More is the existing Settings content. Covering overspending
+/// happens inline on the Budget tab via a "Cover the gap" sheet instead of
+/// a separate tab.
 public struct MonthlyPlanView: View {
   @ObservedObject var store: BudgetStore
   @ObservedObject var outbox: OutboxStore
@@ -39,7 +41,7 @@ public struct MonthlyPlanView: View {
   var coordinator: MonthStore?
   var onSelectMonth: ((String) -> Void)?
   /// Screenshot harness (plan 04 §2): the seed path opens straight on the
-  /// Debts tab. Defaults to Today — normal launches are unaffected.
+  /// More tab. Defaults to Today — normal launches are unaffected.
   var initialTab: DenTab
   @StateObject private var router: DenRouter
 
@@ -58,13 +60,13 @@ public struct MonthlyPlanView: View {
   }
 
   public var body: some View {
-    // Tab audit (SE/AX5): 7 short labels ("Today/Budget/Track/Accounts/
-    // Debts/Insights/Settings") fit the 320pt SE width and scale to AX5
-    // without truncation — verified in the screenshot harness. No "More"
-    // overflow needed while labels stay single-word.
+    // Tab audit (SE/AX5): 5 single-word labels (Today/Budget/Track/Accounts/
+    // More) fit the 320pt SE width and scale to AX5 without truncation —
+    // verified in the screenshot harness. Labels stay single-word so the
+    // five peers never truncate.
     TabView(selection: $router.tab) {
       TodayView(store: store, coordinator: coordinator, router: router)
-        .tabItem { Label("Today", systemImage: "sunrise") }
+        .tabItem { Label("Today", systemImage: "calendar.circle") }
         .tag(DenTab.today)
       BudgetHomeView(
         store: store, outbox: outbox, coordinator: coordinator,
@@ -78,15 +80,12 @@ public struct MonthlyPlanView: View {
       AccountListView(store: store)
         .tabItem { Label("Accounts", systemImage: "banknote") }
         .tag(DenTab.accounts)
-      DebtView(store: store, router: router)
-        .tabItem { Label("Debts", systemImage: "creditcard") }
-        .tag(DenTab.debts)
-      InsightsView(store: store, coordinator: coordinator, router: router)
-        .tabItem { Label("Insights", systemImage: "chart.line.uptrend.xyaxis") }
-        .tag(DenTab.insights)
-      SettingsView(store: store, outbox: outbox, session: session)
-        .tabItem { Label("Settings", systemImage: "gear") }
-        .tag(DenTab.settings)
+      MoreView(
+        store: store, outbox: outbox, session: session,
+        coordinator: coordinator, router: router
+      )
+      .tabItem { Label("More", systemImage: "ellipsis.circle") }
+      .tag(DenTab.more)
     }
     .onChange(of: router.monthKey) { _, _ in
       // Month jump from Insights trends / Today rollover drafts (plan 14):
@@ -163,7 +162,14 @@ public struct BudgetHomeView: View {
     deleteConfirms(
       NavigationStack {
         homeStack
-        .navigationTitle(monthTitle(store.month.monthKey))
+        // No giant nav title when the switcher is present (P1-4): the
+        // MonthSwitcher row already shows the month + state, so a large
+        // title would duplicate it. Single-month contexts (no coordinator,
+        // no switcher) keep the large month title.
+        .navigationTitle(coordinator == nil ? monthTitle(store.month.monthKey) : "")
+        #if os(iOS)
+          .navigationBarTitleDisplayMode(coordinator == nil ? .large : .inline)
+        #endif
         .toolbar {
         ToolbarItem(placement: .primaryAction) {
           Menu {
@@ -180,9 +186,9 @@ public struct BudgetHomeView: View {
               Label("Add income", systemImage: "dollarsign.circle")
             }
           } label: {
-            Image(systemName: "plus")
+            Label("Add to budget", systemImage: "plus")
           }
-          .accessibilityLabel("Add to budget")
+          .accessibilityLabel("Add to budget: add a group, category, or income")
           .disabled(isLocked)
         }
         ToolbarItem(placement: .secondaryAction) {
@@ -869,7 +875,7 @@ public struct BudgetHomeView: View {
         Divider().padding(.horizontal)
         Button { showingAddIncome = true } label: {
           HStack {
-            Label("Add Income", systemImage: "plus.circle")
+            Label("Add income", systemImage: "plus.circle")
               .foregroundStyle(.green)
             Spacer()
           }
@@ -1477,12 +1483,16 @@ public struct BudgetHomeView: View {
           showingAddIncome = true
         } label: {
           Label("Add income", systemImage: "plus.circle")
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .disabled(isLocked)
         Button {
           showingAddGroup = true
         } label: {
           Label("Add group", systemImage: "folder.badge.plus")
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .disabled(isLocked)
       }

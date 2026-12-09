@@ -16,6 +16,9 @@ import SwiftUI
 public struct DebtView: View {
   @ObservedObject var store: BudgetStore
   @ObservedObject var router: DenRouter
+  /// Pushed-destination mode (More tab): the host NavigationStack owns the
+  /// chrome, so this skips its own. Defaults to standalone tab use.
+  var embedded = false
 
   @State private var strategy: DebtStrategy = .avalanche
   /// What-if extra payment, dollars (slider-friendly; converted to cents).
@@ -36,9 +39,10 @@ public struct DebtView: View {
   @AppStorage("debt.assetsText") private var assetsText: String = ""
   @AppStorage("debt.investText") private var investText: String = ""
 
-  public init(store: BudgetStore, router: DenRouter) {
+  public init(store: BudgetStore, router: DenRouter, embedded: Bool = false) {
     self.store = store
     self.router = router
+    self.embedded = embedded
   }
 
   private var extraCents: Int { Int(extraDollars * 100) }
@@ -53,8 +57,20 @@ public struct DebtView: View {
   }
 
   public var body: some View {
-    NavigationStack {
-      ScrollViewReader { proxy in
+    if embedded {
+      // Pushed from More: the host stack owns navigation chrome (a nested
+      // NavigationStack would break the back button + title).
+      debtChrome
+    } else {
+      NavigationStack {
+        debtChrome
+      }
+    }
+  }
+
+  /// Debt scroll + title + toolbar + sheets without the NavigationStack.
+  private var debtChrome: some View {
+    ScrollViewReader { proxy in
         ScrollView {
           contentVStack
             .onAppear {
@@ -90,7 +106,6 @@ public struct DebtView: View {
       .sheet(isPresented: $celebrating) {
         debtFreeSheet
       }
-    }
   }
 
   /// Debts column: strategy/what-if/timeline (when debts exist), the debt

@@ -61,8 +61,22 @@ public struct SettingsView: View {
 
   public var body: some View {
     NavigationStack {
-      List {
-        Section("Sync") {
+      enrollmentSheet(
+        List {
+          settingsSections
+        }
+        .navigationTitle("Settings")
+      )
+    }
+  }
+
+  /// Sync / Devices / About / Account sections without list/navigation
+  /// chrome. Single source of truth for the standalone Settings surface and
+  /// the bottom of the More tab (`embeddedContent`) — the content is
+  /// unchanged in both places.
+  @ViewBuilder
+  private var settingsSections: some View {
+    Section("Sync") {
           LabeledContent("Pending changes", value: "\(outbox.pending.count)")
           Button {
             guard !syncing else { return }
@@ -199,14 +213,28 @@ public struct SettingsView: View {
             }
           }
         }
+  }
+
+  /// Settings sections + enrollment sheet for hosts that own the List
+  /// and NavigationStack (the More tab). One view, so the sheet binding
+  /// and the rows share state.
+  var embeddedContent: some View {
+    enrollmentSheet(
+      Group {
+        settingsSections
       }
-      .navigationTitle("Settings")
-      // Hosted on the NavigationStack — NOT on the Devices Section/List row.
-      // A sheet anchored to list content takes the row's identity: the first
-      // body pass after `showingEnrollment` flips tears the presenter down
-      // and the panel flashes then vanishes (second tap survives because the
-      // row identity has settled). The stack-level host is stable, and the
-      // snapshot `enrollmentFileID` keeps content identity stable too.
+    )
+  }
+
+  /// Hosts the enrollment sheet on stable chrome — NOT on the Devices
+  /// Section/List row. A sheet anchored to list content takes the row's
+  /// identity: the first body pass after `showingEnrollment` flips tears
+  /// the presenter down and the panel flashes then vanishes (second tap
+  /// survives because the row identity has settled). The stack-level
+  /// host is stable, and the snapshot `enrollmentFileID` keeps content
+  /// identity stable too.
+  func enrollmentSheet<T: View>(_ content: T) -> some View {
+    content
       .sheet(isPresented: $showingEnrollment) {
         NavigationStack {
           DeviceEnrollmentView(
@@ -219,7 +247,6 @@ public struct SettingsView: View {
           }
         }
       }
-    }
   }
 
   // MARK: - v2 sync helpers

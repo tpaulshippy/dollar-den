@@ -58,12 +58,19 @@ public struct MonthSwitcherView: View {
 
   public var body: some View {
     HStack(spacing: 12) {
+      // At the bounds the chevron hides instead of sitting disabled
+      // (P1-5): a visible-but-dead control reads as broken. Hidden chevrons
+      // leave layout alone (opacity, not removal) and drop from VoiceOver.
       Button {
         select(MonthKeys.previous(monthKey))
       } label: {
         Image(systemName: "chevron.left")
+          .frame(minWidth: 44, minHeight: 44)
+          .contentShape(Rectangle())
       }
       .disabled(!canGoPrevious)
+      .opacity(canGoPrevious ? 1 : 0)
+      .accessibilityHidden(!canGoPrevious)
       .accessibilityLabel("Previous month")
       Spacer()
       Menu {
@@ -104,15 +111,19 @@ public struct MonthSwitcherView: View {
           stateBadge
         }
       }
-      .accessibilityLabel("Month, \(monthTitle(monthKey)), \(stateText)")
+      .accessibilityLabel(monthAccessibilityLabel)
       .accessibilityHint("Change month or start the next one")
       Spacer()
       Button {
         select(MonthKeys.next(monthKey))
       } label: {
         Image(systemName: "chevron.right")
+          .frame(minWidth: 44, minHeight: 44)
+          .contentShape(Rectangle())
       }
       .disabled(!canGoNext)
+      .opacity(canGoNext ? 1 : 0)
+      .accessibilityHidden(!canGoNext)
       .accessibilityLabel("Next month")
     }
     .padding(.horizontal)
@@ -151,6 +162,9 @@ public struct MonthSwitcherView: View {
 
   @ViewBuilder
   private var stateBadge: some View {
+    // Normal months show no badge (P1-4): the switcher label already names
+    // the month, so an "Open" pill is noise. Only Draft and Locked carry
+    // extra state worth surfacing.
     switch state {
     case .draft:
       Text("Draft")
@@ -163,17 +177,20 @@ public struct MonthSwitcherView: View {
         .foregroundStyle(.secondary)
         .accessibilityLabel("Closed month, locked")
     default:
-      Text("Open")
-        .font(.caption)
-        .foregroundStyle(.secondary)
+      EmptyView()
     }
+  }
+
+  private var monthAccessibilityLabel: String {
+    stateText.isEmpty
+      ? "Month, \(monthTitle(monthKey))" : "Month, \(monthTitle(monthKey)), \(stateText)"
   }
 
   private var stateText: String {
     switch state {
     case .draft: return "draft"
     case .closed: return "closed, locked"
-    default: return "open"
+    default: return ""
     }
   }
 }

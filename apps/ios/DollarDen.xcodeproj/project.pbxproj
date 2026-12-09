@@ -38,6 +38,7 @@
 		D3947A316B9D9983352936B4 /* TransactionDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 962C0379F3C882C0361E4A4F /* TransactionDetailView.swift */; };
 		D9C91BE4EE6E93E5D635D0AE /* HouseholdIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E8D92D8591DB977C66A60BA /* HouseholdIdentity.swift */; };
 		E140ABE84B3281B85B6588D6 /* ReportsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 541DBAC2596D7FAD2FD00E42 /* ReportsView.swift */; };
+		E87231C6F0FD4EBD96DC7E7B /* MoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 308515E4E9E974FA3708F267 /* MoreView.swift */; };
 		EDE3F9608541585D553F8B84 /* InsightsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C56D40AE0C4CD4D4FF24B4E4 /* InsightsView.swift */; };
 		EE130D46F1C37E30E167F5F9 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = F59854105274734B8D83C89A /* Models.swift */; };
 		EFDCB685AA2BEC49E134DF2A /* BudgetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15A0210BE547681A9C6193E5 /* BudgetStore.swift */; };
@@ -56,6 +57,7 @@
 		17C00FF2085708B133A18B11 /* DenWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DenWidgets.swift; sourceTree = "<group>"; };
 		1BACB4F2DAB1E885ABFBE121 /* LogExpenseIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogExpenseIntent.swift; sourceTree = "<group>"; };
 		25D4EA72A2F320DB01032FD0 /* DebtView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebtView.swift; sourceTree = "<group>"; };
+		308515E4E9E974FA3708F267 /* MoreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoreView.swift; sourceTree = "<group>"; };
 		30BDED4DA297D89BDF5138DA /* SessionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionManager.swift; sourceTree = "<group>"; };
 		3F13B555A7343F59B1044440 /* MonthStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonthStore.swift; sourceTree = "<group>"; };
 		41936B5EFE958FEE567F8A26 /* AccountListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountListView.swift; sourceTree = "<group>"; };
@@ -222,6 +224,7 @@
 				D341FAADC8608AB57CACE4AD /* DeviceEnrollmentView.swift */,
 				ECA5B58EDF9AE74AB29F0936 /* MonthlyPlanView.swift */,
 				05A540C7A422AC26E1AD3C25 /* MonthSwitcherView.swift */,
+				308515E4E9E974FA3708F267 /* MoreView.swift */,
 				7221616EB29F1F300D48962A /* SettingsView.swift */,
 				DF0E60D8D5D9ED0A63274391 /* TransactionsView.swift */,
 				F0E34C2B7F851B494DD16F09 /* Accounts */,
@@ -375,6 +378,7 @@
 				C88B2D6E9D1B82D07E884022 /* MonthStore.swift in Sources */,
 				8DCBE177A35820C4CA89F421 /* MonthSwitcherView.swift in Sources */,
 				53868118ECDF9AAB301477D3 /* MonthlyPlanView.swift in Sources */,
+				E87231C6F0FD4EBD96DC7E7B /* MoreView.swift in Sources */,
 				E140ABE84B3281B85B6588D6 /* ReportsView.swift in Sources */,
 				4D99F838BAD6014658A7E116 /* SessionManager.swift in Sources */,
 				ACA74596A07FBB146CA68392 /* SettingsView.swift in Sources */,

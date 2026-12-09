@@ -3,14 +3,19 @@ import SwiftUI
 
 // MARK: - Cross-tab router (plan 14 §2)
 //
-// Today + Insights are glanceable, not dead cards: every number links to
+// Today + Budget are glanceable, not dead cards: every number links to
 // its backing surface. One shared router (owned by `MonthlyPlanView`)
 // carries the selected tab, a one-shot transaction-edit request, a
 // one-shot Track filter, and a one-shot month jump.
+//
+// The tab bar stays at five peer tabs (Today / Budget / Track / Accounts /
+// More). Debts + Insights live inside More as pushes; the bottom of More
+// is the existing Settings content (Sync / Devices / About / Account).
 
-/// Top-level tabs.
+/// Top-level tabs (five peers — Debts/Insights/Settings content lives
+/// inside More, not as extra tabs).
 public enum DenTab: Hashable {
-  case today, budget, track, accounts, debts, insights, settings
+  case today, budget, track, accounts, more
 }
 
 public final class DenRouter: ObservableObject {
