@@ -5,8 +5,12 @@ import UniformTypeIdentifiers
 // MARK: - Custom reports (plan 04 §1)
 //
 // Mode Total/Time × Category/Group/Payee/Account/Month × Payment/Deposit/Net
-// over the local register, CSV export, and reports saved to the dashboard.
-// Read-only: every row taps through to a filtered Track list. Charts are
+// over this month's local register (current month only — the register rows
+// come from the live `BudgetStore`, like the Insights saved-report totals),
+// CSV export, and reports saved to the dashboard.
+// Read-only: every resolvable row taps through to a filtered Track list
+// (unresolvable fallbacks render without tap affordance); unresolvable
+// payee/group rows fall back to a text search. Charts are
 // custom static shapes with VoiceOver data tables and no animation
 // (reduced-motion safe by construction, same as the Insights cards).
 
@@ -15,24 +19,37 @@ import UniformTypeIdentifiers
 /// `Store/Insights.swift`.
 public final class ReportLibrary: ObservableObject {
   @Published public private(set) var reports: [SavedReport] = []
+  /// True once `load()` has run without hitting corrupt data. `persist()`
+  /// refuses to write while false so a decode failure can never clobber the
+  /// on-disk blob on the next add/remove. Internal for tests.
+  private(set) var loadSucceeded = false
 
   private let defaults: UserDefaults
   private let key: String
 
-  public init(defaults: UserDefaults = .standard, key: String = "dollar-den.saved-reports") {
+  public init(defaults: UserDefaults = .standard, key: String = "dollar-den.saved-reports.v1") {
     self.defaults = defaults
     self.key = key
     load()
   }
 
   private func load() {
-    guard let data = defaults.data(forKey: key),
-      let decoded = try? JSONDecoder().decode([SavedReport].self, from: data)
-    else { return }
+    guard let data = defaults.data(forKey: key) else {
+      // No blob yet — empty library, safe to persist later.
+      loadSucceeded = true
+      return
+    }
+    guard let decoded = try? JSONDecoder().decode([SavedReport].self, from: data) else {
+      // Corrupt blob: keep [] in memory but refuse to persist over it.
+      loadSucceeded = false
+      return
+    }
     reports = decoded.sorted(by: { $0.createdAt > $1.createdAt })
+    loadSucceeded = true
   }
 
   private func persist() {
+    guard loadSucceeded else { return }
     if let data = try? JSONEncoder().encode(reports) {
       defaults.set(data, forKey: key)
     }
@@ -174,6 +191,10 @@ public struct ReportsView: View {
     "\(spec.mode.rawValue) × \(spec.split.rawValue) × \(spec.flow.rawValue)"
   }
 
+  private var isOverTimeMonthCombo: Bool {
+    spec.mode == .overTime && spec.split == .month
+  }
+
   public var body: some View {
     NavigationStack {
       ScrollView {
@@ -211,9 +232,14 @@ public struct ReportsView: View {
       SegmentedOptions(title: "Mode", selection: $spec.mode, values: ReportMode.allCases, columns: 2)
       SegmentedOptions(title: "Split", selection: $spec.split, values: ReportSplit.allCases, columns: 3)
       SegmentedOptions(title: "Flow", selection: $spec.flow, values: ReportFlow.allCases, columns: 3)
-      Text("Over the on-device register. Transfers and opening balances never count.")
+      Text("Over this month's on-device register (current month only). Transfers and opening balances never count.")
         .font(.caption)
         .foregroundStyle(.secondary)
+      if spec.mode == .overTime {
+        Text("Over-time here breaks the current month into its monthly bucket — see Insights for multi-month trends across history.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
     }
     .padding()
     .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.12)))
@@ -247,7 +273,11 @@ public struct ReportsView: View {
           .font(.footnote)
           .foregroundStyle(.red)
       }
-      if rows.isEmpty {
+      if isOverTimeMonthCombo {
+        Text("Month split needs more than one month of history — reports cover the current month only. Try Total mode or a different split; multi-month trends live in Insights.")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+      } else if rows.isEmpty {
         Text("Nothing matches this combination yet — log spending to fill it in.")
           .font(.footnote)
           .foregroundStyle(.secondary)
@@ -272,62 +302,127 @@ public struct ReportsView: View {
   }
 
   private func reportRowButton(_ row: ReportRow) -> some View {
-    Button {
-      openRow(row)
-    } label: {
-      VStack(alignment: .leading, spacing: 4) {
-        HStack {
-          Text(row.label)
-            .font(.subheadline)
-            .foregroundStyle(.primary)
-          Spacer()
-          Text(Money.string(cents: row.total))
-            .font(.subheadline)
-            .monospacedDigit()
-            .foregroundStyle(row.total < 0 && spec.flow == .net ? .red : .primary)
+    Group {
+      if let query = query(for: row) {
+        if spec.split == .month {
+          Button {
+            router.monthKey = row.key
+            router.tab = .budget
+          } label: { rowInnerContent(row) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+              "\(row.label), \(Money.string(cents: row.total)) across \(row.count) transactions. Show transactions."
+            )
+        } else {
+          Button {
+            router.showTransactions(query)
+          } label: { rowInnerContent(row) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+              "\(row.label), \(Money.string(cents: row.total)) across \(row.count) transactions. Show transactions."
+            )
         }
-        Text("\(row.count) transaction\(row.count == 1 ? "" : "s")")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        if spec.mode == .overTime, !row.monthly.isEmpty {
-          ReportSpark(values: row.monthly.map(\.total))
-            .frame(height: 28)
-            .accessibilityHidden(true)
-        }
+      } else {
+        // Unresolvable rows (nil-account, unknown group) render without tap
+        // affordance — a dead button is worse than none.
+        rowInnerContent(row)
+          .accessibilityElement(children: .combine)
+          .accessibilityLabel(
+            "\(row.label), \(Money.string(cents: row.total)) across \(row.count) transactions."
+          )
       }
-      .padding(.vertical, 2)
-      .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
-    .accessibilityLabel(
-      "\(row.label), \(Money.string(cents: row.total)) across \(row.count) transactions. Show transactions."
-    )
+  }
+
+  private func rowInnerContent(_ row: ReportRow) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      HStack {
+        Text(row.label)
+          .font(.subheadline)
+          .foregroundStyle(.primary)
+        Spacer()
+        Text(Money.string(cents: row.total))
+          .font(.subheadline)
+          .monospacedDigit()
+          .foregroundStyle(row.total < 0 && spec.flow == .net ? .red : .primary)
+      }
+      Text("\(row.count) transaction\(row.count == 1 ? "" : "s")")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      if spec.mode == .overTime, !row.monthly.isEmpty {
+        ReportSpark(values: row.monthly.map(\.total))
+          .frame(height: 28)
+          .accessibilityHidden(true)
+      }
+    }
+    .padding(.vertical, 2)
+    .contentShape(Rectangle())
+  }
+
+  /// Deep-link query for a report row, or `nil` when no meaningful filter
+  /// exists (rendered without tap affordance). Category UUIDs (including
+  /// deleted/"Unknown" ids) filter by id; `group:*` resolves through the
+  /// live month's groups to its category ids; `payee:*` falls back to a
+  /// text search; nil-account rows (`unassigned`/`No account`) have no
+  /// query-engine lane for "no account", so they stay static.
+  func query(for row: ReportRow) -> TransactionQuery? {
+    switch spec.split {
+    case .category:
+      if let id = UUID(uuidString: row.key) {
+        return TransactionQuery(categoryIDs: [id], includeUnassigned: false)
+      }
+      if row.key == "unassigned" {
+        return TransactionQuery(text: "", categoryIDs: nil, includeUnassigned: true)
+      }
+      return nil
+    case .group:
+      if let id = UUID(uuidString: row.key) {
+        return TransactionQuery(categoryIDs: [id], includeUnassigned: false)
+      }
+      if row.key.hasPrefix("group:") {
+        let name = String(row.key.dropFirst("group:".count))
+        if name == "unassigned" || name == "unknown" { return nil }
+        var ids = Set<UUID>()
+        for group in store.month.groups where group.name == name {
+          ids.formUnion(group.categories.map(\.id))
+        }
+        if !ids.isEmpty {
+          return TransactionQuery(categoryIDs: ids, includeUnassigned: false)
+        }
+        // Group renamed/deleted since the report ran — text fallback.
+        return TransactionQuery(text: row.label)
+      }
+      return nil
+    case .payee:
+      if let id = UUID(uuidString: row.key) {
+        return TransactionQuery(payeeIDs: [id])
+      }
+      if row.key.hasPrefix("payee:") {
+        let name = String(row.key.dropFirst("payee:".count))
+        if !name.isEmpty { return TransactionQuery(text: name) }
+      }
+      if !row.label.isEmpty { return TransactionQuery(text: row.label) }
+      return nil
+    case .account:
+      if let id = UUID(uuidString: row.key) {
+        return TransactionQuery(accountIDs: [id])
+      }
+      // Nil-account rows have no engine lane — stay static.
+      return nil
+    case .month:
+      return TransactionQuery()
+    }
   }
 
   private func openRow(_ row: ReportRow) {
     switch spec.split {
-    case .category, .group:
-      if let id = UUID(uuidString: row.key) {
-        router.showTransactions(
-          TransactionQuery(categoryIDs: [id], includeUnassigned: false))
-      } else if row.key == "unassigned" {
-        router.showTransactions(TransactionQuery(includeUnassigned: true))
-      }
-    case .payee:
-      if let id = UUID(uuidString: row.key) {
-        router.showTransactions(TransactionQuery(payeeIDs: [id]))
-      } else {
-        router.showTransactions(TransactionQuery())
-      }
-    case .account:
-      if let id = UUID(uuidString: row.key) {
-        router.showTransactions(TransactionQuery(accountIDs: [id]))
-      } else {
-        router.showTransactions(TransactionQuery())
-      }
     case .month:
       router.monthKey = row.key
       router.tab = .budget
+    default:
+      if let query = query(for: row) {
+        router.showTransactions(query)
+      }
     }
   }
 

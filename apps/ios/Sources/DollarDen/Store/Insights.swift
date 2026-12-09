@@ -316,19 +316,17 @@ public func insightsTrendKeys(sortedKeys: [String], liveKey: String) -> [String]
 // selectors — no persistence, no envelopes.
 
 /// Cash outflows eligible for Age-of-Money (plan 04 §3): alive,
-/// non-opening, non-transfer rows with positive amounts, outside income
-/// categories (money IN never ages), and outside credit-card spend accounts
-/// (swiping plastic is not cash leaving; the later card PAYMENT — a
-/// transfer leg — counts, because cash really left). Transfer legs count
-/// ONLY when the leg or its counterparty is a credit-card account
-/// (`accountID`/`transferAccountID` in `creditSpendAccountIDs`): a card
-/// payment (checking → card) ages as cash spent, while a savings transfer
-/// (checking → savings, neither side a card) does not. Split parents count by
-/// their eligible (non-income) children — never the parent total, which
-/// would double-count an income share as spent. Split + transfer parents are
-/// dropped (early-return `false`): a split card-payment therefore does not
-/// age — a documented limitation that keeps the selector strict rather than
-/// guessing which child paid the card.
+/// non-opening rows with positive amounts, outside income categories
+/// (money IN never ages), and outside credit-card spend accounts
+/// (swiping plastic is not cash leaving — split or not; the later card
+/// PAYMENT — a transfer leg — counts, because cash really left).
+/// Transfer legs count ONLY when the leg or its counterparty is a
+/// credit-card account (`accountID`/`transferAccountID` in
+/// `creditSpendAccountIDs`): a card payment (checking → card) ages as
+/// cash spent, whether or not the leg carries splits, while a savings
+/// transfer (checking → savings, neither side a card) does not.
+/// Split parents count by their eligible (non-income) children — never
+/// the parent total, which would double-count an income share as spent.
 public func cashOutflowsForAoM(
   transactions: [BudgetTransaction],
   incomeCategoryIDs: Set<UUID>,
@@ -341,9 +339,9 @@ public func cashOutflowsForAoM(
     // Transfer legs: only card payments age. Either side being a card
     // marks the cash movement as a payment toward card debt; any other
     // transfer (savings, checking-to-checking) is movement, never spend.
+    // Split + transfer is no exception: card-involved, it is a payment and
+    // counts; otherwise it is movement and does not.
     if tx.transferID != nil {
-      // Split + transfer: dropped (see docstring) — never guess.
-      if let splits = tx.splits, !splits.isEmpty { return false }
       let legIsCard =
         (tx.accountID.map { creditSpendAccountIDs.contains($0) } ?? false)
       let counterpartyIsCard =
@@ -353,8 +351,13 @@ public func cashOutflowsForAoM(
     // Split parents fan out like the pace curve: a split counts when any
     // cash-expense share exists (conservative inclusion — the cash did
     // leave); the aged dollars come from the children (see
-    // `outflowCashCents`), never the parent total.
+    // `outflowCashCents`), never the parent total. A split on a
+    // credit-card account is card spend (plastic, not cash leaving) and is
+    // excluded exactly like an ordinary swipe.
     if let splits = tx.splits, !splits.isEmpty {
+      if let account = tx.accountID, creditSpendAccountIDs.contains(account) {
+        return false
+      }
       return outflowCashCents(tx, incomeCategoryIDs: incomeCategoryIDs) > 0
     }
     if let cid = tx.categoryID, incomeCategoryIDs.contains(cid) { return false }
@@ -1027,6 +1030,7 @@ public func runReport(
     row.months[monthKey, default: 0] += amount
     row.monthTxIDs[monthKey, default: []].insert(txID)
     row.txIDs.insert(txID)
+    // Keep the first-seen label for a stable key→label mapping.
     amounts[key] = row
   }
   func flowAmount(income: Int, expense: Int, flow: ReportFlow) -> Int {
@@ -1110,11 +1114,19 @@ public func runReport(
 }
 
 /// CSV export for a report (plan 04 §1): cents-exact integers, quoted labels.
-/// Over-time mode emits one line per (label, month); total mode one line per
-/// label. Pure.
+/// Over-time mode emits one line per (label, month) with that month's
+/// transaction count; total mode one line per label. Labels are
+/// formula-injection hardened: a leading `= + - @ | %` (after trimming
+/// leading spaces/tabs) is prefixed with `'` so spreadsheets never execute
+/// cell content. Pure.
 public func reportCSV(title: String, spec: ReportSpec, rows: [ReportRow]) -> String {
   func quote(_ s: String) -> String {
-    "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    var v = s
+    let trimmed = v.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+    if let first = trimmed.first, "=+-@|%".contains(first) {
+      v = "'" + v
+    }
+    return "\"" + v.replacingOccurrences(of: "\"", with: "\"\"") + "\""
   }
   var lines = ["# \(title) — \(spec.mode.rawValue) × \(spec.split.rawValue) × \(spec.flow.rawValue)"]
   if spec.mode == .overTime {
@@ -1375,35 +1387,54 @@ public func assembleReflectDashboard(
   if yearRows.isEmpty {
     yearReview = nil
   } else {
-    var categoryTotals: [String: (display: String, total: Int)] = [:]
+    // Category totals bucket by `reflectNameKey` (same rule as the donut),
+    // so renames/case drift never split a category; the display name comes
+    // from the largest single-month contributor.
+    var catTotals: [String: Int] = [:]
+    var catDisplay: [String: String] = [:]
+    var catBest: [String: Int] = [:]
     for row in yearRows {
       for group in row.month.groups where !group.isIncomeGroup {
         for cat in group.categories {
           let key = reflectNameKey(cat.name)
-          var entry = categoryTotals[key] ?? (cat.name, 0)
-          entry.total += cat.spent
-          categoryTotals[key] = entry
+          catTotals[key, default: 0] += cat.spent
+          if cat.spent > catBest[key, default: -1] {
+            catBest[key] = cat.spent
+            catDisplay[key] = cat.name
+          }
         }
       }
     }
-    var payeeTotals: [String: (display: String, total: Int)] = [:]
+    // Payee totals bucket by payee ID when linked (merge/rename-safe), else
+    // by normalized name; display falls back to the largest contributor's
+    // register spelling.
+    var payTotals: [String: Int] = [:]
+    var payDisplay: [String: String] = [:]
+    var payBest: [String: Int] = [:]
     for row in yearRows {
       let incomeIDs = incomeCategoryIDs(in: row.month)
       for tx in row.transactions {
         let (_, expense) = registerSliceAmounts(tx, incomeCategoryIDs: incomeIDs)
-        if expense > 0 {
-          let key = reflectNameKey(tx.payee)
-          var entry = payeeTotals[key] ?? (tx.payee, 0)
-          entry.total += expense
-          payeeTotals[key] = entry
+        guard expense > 0 else { continue }
+        let fallback = tx.payee.isEmpty ? "Unknown" : tx.payee
+        let bucket: String
+        if let pid = tx.payeeID {
+          bucket = "id:" + pid.uuidString
+        } else {
+          bucket = "name:" + reflectNameKey(fallback)
+        }
+        payTotals[bucket, default: 0] += expense
+        if expense > payBest[bucket, default: -1] {
+          payBest[bucket] = expense
+          payDisplay[bucket] = fallback
         }
       }
     }
     yearReview = yearInReview(
       year: year,
       months: incomeSpend,
-      categoryTotals: categoryTotals.map { (name: $0.value.display, total: $0.value.total) },
-      payeeTotals: payeeTotals.map { (name: $0.value.display, total: $0.value.total) })
+      categoryTotals: catTotals.map { (name: catDisplay[$0.key] ?? $0.key, total: $0.value) },
+      payeeTotals: payTotals.map { (name: payDisplay[$0.key] ?? $0.key, total: $0.value) })
   }
   // Fund goal: largest carryover fund in the live month. `saved` is the
   // unspent planned (an estimate — prior rollover folds into planned);
