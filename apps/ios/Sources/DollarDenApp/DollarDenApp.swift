@@ -58,6 +58,9 @@ public struct DollarDenApp: App {
   @State private var store: BudgetStore
   @State private var engine: SyncEngine
   @State private var coordinator: MonthStore
+  /// Lane-F opt-in app lock (default OFF). Owned here so the gate wraps the
+  /// whole UI and the same instance reaches Settings.
+  @StateObject private var appLock: AppLock.Store
   @Environment(\.scenePhase) private var scenePhase
 
   /// UserDefaults key for the local household identifier. Canonical key lives
@@ -169,6 +172,10 @@ public struct DollarDenApp: App {
       directory: directory, outbox: box, engine: freshEngine)
     freshCoordinator.registerSyncEntities(on: freshEngine)
     _coordinator = State(initialValue: freshCoordinator)
+    // Lane-F app lock: default OFF, UI gate only (Keychain untouched).
+    _appLock = StateObject(
+      wrappedValue: AppLock.Store(
+        authenticator: AppLock.makeDefaultAuthenticator()))
   }
 
   /// Account-scoped container (single source of truth:
@@ -270,6 +277,11 @@ public struct DollarDenApp: App {
   /// replay deferred, and mark ready. A first-mint failure throws: the UI
   /// stays unready with a retry instead of opening `__signedOut` for edits.
   @MainActor private func boot() async {
+    // Lane F reminders reconcile first (idempotent, identity-independent):
+    // a failed identity mint below must not skip re-arming/cancelling the
+    // daily nudge. Off stays off: a disabled setting cancels strays.
+    ReminderSettings.reconcile(
+      scheduler: ReminderSettings.makeDefaultScheduler())
     do {
       let id = try Self.ensureLocalIdentity()
       identityError = nil
@@ -280,6 +292,11 @@ public struct DollarDenApp: App {
           Self.seedScreenshotMonth(store: store)
         }
       #endif
+      // Lane F cold-start lock BEFORE any intent claim: with the gate shut
+      // the claim is deferred to the unlock transition below (the claim
+      // WRITES transactions — it must not materialize data behind a lock
+      // the user never unlocked).
+      appLock.reconcile()
       // Launch claim: the scene is usually already `.active` by the time
       // boot finishes, so the `scenePhase` observer below would never fire
       // for intents queued while the app was terminated (the primary Siri
@@ -287,7 +304,9 @@ public struct DollarDenApp: App {
       // activates. (Fresh boot never defers its rebuild — the engine starts
       // idle — so `store` is already the rebuilt one here.) Only on success:
       // a failed boot leaves the queue untouched for the retry.
-      _ = claimQuickAddInbox(into: store)
+      if !appLock.isLocked {
+        _ = claimQuickAddInbox(into: store)
+      }
       ready = true
     } catch {
       identityError = error.localizedDescription
@@ -313,6 +332,17 @@ public struct DollarDenApp: App {
     UserDefaults.standard.removeObject(forKey: "dollar-den.saved-reports")
     for key in UserDefaults.standard.dictionaryRepresentation().keys
     where key.hasPrefix("debt.") {
+      UserDefaults.standard.removeObject(forKey: key)
+    }
+    // Lane-F harness hygiene: a simulator whose defaults already opted
+    // into the app lock would land harness launches on the LockScreen.
+    for key in [
+      AppLock.enabledKey,
+      ReminderSettings.enabledKey,
+      ReminderSettings.hourKey,
+      ReminderSettings.minuteKey,
+      ReminderSettings.softAskedKey,
+    ] {
       UserDefaults.standard.removeObject(forKey: key)
     }
     func day(_ d: Int) -> Date {
@@ -378,19 +408,22 @@ public struct DollarDenApp: App {
             ProgressView("Preparing your Den…")
           }
         } else {
-          MonthlyPlanView(
-            store: store, outbox: outbox, session: session,
-            coordinator: coordinator,
-            onSelectMonth: { key in
-              Task { @MainActor in await selectMonth(key) }
-            },
-            // Screenshot harness (plan 04 §2): the seed launch opens
-            // straight on More (Debts is one tap in); add
-            // `dd-more-push=debts|insights` to open the detail directly
-            // (combine with `dd-scroll=` to pre-scroll a card).
-            initialTab: ProcessInfo.processInfo.arguments.contains(
-              "dd-screenshot-seed") ? .more : .today
-          )
+          AppLockGate(store: appLock) {
+            MonthlyPlanView(
+              store: store, outbox: outbox, session: session,
+              coordinator: coordinator,
+              onSelectMonth: { key in
+                Task { @MainActor in await selectMonth(key) }
+              },
+              // Screenshot harness (plan 04 §2): the seed launch opens
+              // straight on More (Debts is one tap in); add
+              // `dd-more-push=debts|insights` to open the detail directly
+              // (combine with `dd-scroll=` to pre-scroll a card).
+              initialTab: ProcessInfo.processInfo.arguments.contains(
+                "dd-screenshot-seed") ? .more : .today,
+              appLock: appLock
+            )
+          }
         }
       }
       .environment(\.syncEngine, engine)
@@ -398,9 +431,21 @@ public struct DollarDenApp: App {
         await boot()
       }
       .onChange(of: scenePhase) { _, newPhase in
+        // Lane F: backgrounding engages the opt-in lock; foregrounding
+        // only SYNCs persisted state (refresh) — never force-locks, or a
+        // transient Control Center/banner/LA-prompt .inactive→.active
+        // cycle would re-lock an app the user just unlocked. Cold-start
+        // locking lives in boot()'s reconcile().
+        if newPhase == .background {
+          appLock.lockOnBackground()
+          return
+        }
         // Month rollover: recompute the key when the scene becomes active
         // and rebuild the budget store if the month changed.
         guard newPhase == .active else { return }
+        appLock.refresh()
+        ReminderSettings.reconcile(
+          scheduler: ReminderSettings.makeDefaultScheduler())
         let current = MonthKey.current
         if current != monthKey {
           rebuild(accountID: householdID.isEmpty ? nil : householdID, monthKey: current)
@@ -413,7 +458,17 @@ public struct DollarDenApp: App {
         // doubled (the claim is atomic, and the QuickAddSheet-appear path
         // no-ops when the inbox is already empty). Unresolvable names are
         // reported, not guessed: the sheet surfaces them as a banner.
-        _ = claimQuickAddInbox(into: store)
+        // Skipped while locked — the unlock transition claims instead.
+        if !appLock.isLocked {
+          _ = claimQuickAddInbox(into: store)
+        }
+      }
+      .onChange(of: appLock.isLocked) { _, locked in
+        // Lane F: deferred quick-add claim lands on unlock (boot/foreground
+        // claims skipped while the gate was shut — see boot()).
+        if !locked && ready {
+          _ = claimQuickAddInbox(into: store)
+        }
       }
       .onChange(of: householdID) { _, newID in
         // QR join switches households — swap in fresh stores for the new

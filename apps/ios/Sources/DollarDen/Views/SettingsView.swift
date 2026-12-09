@@ -20,6 +20,7 @@ public struct SettingsView: View {
   @ObservedObject var store: BudgetStore
   @ObservedObject var outbox: OutboxStore
   @ObservedObject var session: SessionManager
+  @StateObject private var appLock: AppLock.Store
   @Environment(\.syncEngine) private var sharedEngine
   // Lane E live badges: these follow the system — the rows below read
   // them live (Squirrel-style) so XXXL / dark / reduce-motion users see
@@ -55,12 +56,16 @@ public struct SettingsView: View {
 
   public init(
     store: BudgetStore, outbox: OutboxStore, session: SessionManager,
-    embedded: Bool = false
+    embedded: Bool = false,
+    appLock: AppLock.Store? = nil
   ) {
     self.store = store
     self.outbox = outbox
     self.session = session
     self.embedded = embedded
+    _appLock = StateObject(
+      wrappedValue: appLock
+        ?? AppLock.Store(authenticator: AppLock.makeDefaultAuthenticator()))
   }
 
   /// Local household file identifier: the canonical `HouseholdIdentity` id,
@@ -239,6 +244,13 @@ public struct SettingsView: View {
             .font(.footnote)
             .foregroundStyle(.secondary)
         }
+        // Lane F trust: daily log-expenses nudge (default OFF, soft-ask) and
+        // the opt-in Face ID / passcode app lock (default OFF). Clustered
+        // with Sync/Devices above Export/About: these protect and describe
+        // this device, so they belong with the device sections, not after
+        // the About footer.
+        RemindersSection()
+        AppLockSection(store: appLock)
         // On-device CSV safety valve: the ledger + envelope plan as plain
         // files via the share sheet. Nothing uploads — staging writes temp
         // files only.

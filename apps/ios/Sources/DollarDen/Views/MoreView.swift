@@ -23,17 +23,22 @@ public struct MoreView: View {
   @ObservedObject var session: SessionManager
   var coordinator: MonthStore?
   @ObservedObject var router: DenRouter
+  /// Lane-F app lock store shared from the app root (nil in previews —
+  /// Settings then falls back to its own store).
+  var appLock: AppLock.Store?
   @State private var path = NavigationPath()
 
   public init(
     store: BudgetStore, outbox: OutboxStore, session: SessionManager,
-    coordinator: MonthStore? = nil, router: DenRouter
+    coordinator: MonthStore? = nil, router: DenRouter,
+    appLock: AppLock.Store? = nil
   ) {
     self.store = store
     self.outbox = outbox
     self.session = session
     self.coordinator = coordinator
     self.router = router
+    self.appLock = appLock
   }
 
   public var body: some View {
@@ -74,7 +79,9 @@ public struct MoreView: View {
         // Real view node (not extracted subviews from a manual instance):
         // Settings' @State/@Environment/.task only stay live when SwiftUI
         // evaluates its body in the graph (PR #17 harness finding).
-        SettingsView(store: store, outbox: outbox, session: session, embedded: true)
+        SettingsView(
+          store: store, outbox: outbox, session: session, embedded: true,
+          appLock: appLock)
       }
       .navigationTitle("More")
       .navigationDestination(for: MoreDestination.self) { destination in

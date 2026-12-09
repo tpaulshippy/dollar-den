@@ -61,6 +61,9 @@
 		FB65B738809427B7797BACA5 /* LogExpenseIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BACB4F2DAB1E885ABFBE121 /* LogExpenseIntent.swift */; };
 		FBBB95301959302FB3FC5297 /* DeviceAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = D03877ECCE6975AD6316D972 /* DeviceAuth.swift */; };
 		FC4B923075E77F2FE5100180 /* TransactionQuery.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED334285FE5BDECEDA278186 /* TransactionQuery.swift */; };
+		9BA73BC489ED40448A5A3559 /* AppLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 688BC34FBF7942A3BAA8C8D0 /* AppLock.swift */; };
+		B57A0216D97E4E53812A67D5 /* ReminderSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2230E84437F64ED99CF7A39C /* ReminderSettings.swift */; };
+		823FB3D21880436C84E58F50 /* TrustSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DDFD34BCFDB498495877109 /* TrustSettings.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -119,6 +122,9 @@
 		F59854105274734B8D83C89A /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		FB951EC97AD7A39912A0B1C1 /* E2EKeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = E2EKeyManager.swift; sourceTree = "<group>"; };
 		FF95A5FFA478EF1B55FADB4C /* AccountDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountDetailView.swift; sourceTree = "<group>"; };
+		688BC34FBF7942A3BAA8C8D0 /* AppLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLock.swift; sourceTree = "<group>"; };
+		2230E84437F64ED99CF7A39C /* ReminderSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReminderSettings.swift; sourceTree = "<group>"; };
+		6DDFD34BCFDB498495877109 /* TrustSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrustSettings.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -229,6 +235,7 @@
 				E548BE864EA572C6CCC65D26 /* Services */,
 				62F4317D65023C328CEA891C /* Store */,
 				6591B585F1CA4EC2539342C3 /* Sync */,
+				C1BF8E33FD7F458493AEA643 /* Trust */,
 				B4D190BABB67298AF3A90B5D /* Views */,
 				950D6030B89B4DC9F83A456A /* Widgets */,
 			);
@@ -284,6 +291,7 @@
 				05A540C7A422AC26E1AD3C25 /* MonthSwitcherView.swift */,
 				308515E4E9E974FA3708F267 /* MoreView.swift */,
 				7221616EB29F1F300D48962A /* SettingsView.swift */,
+				6DDFD34BCFDB498495877109 /* TrustSettings.swift */,
 				DF0E60D8D5D9ED0A63274391 /* TransactionsView.swift */,
 				F0E34C2B7F851B494DD16F09 /* Accounts */,
 				09C8DA1B48C8AD5046225469 /* Budget */,
@@ -294,6 +302,15 @@
 				3C91052A6CC550919B504BD0 /* Trust */,
 			);
 			path = Views;
+			sourceTree = "<group>";
+		};
+		C1BF8E33FD7F458493AEA643 /* Trust */ = {
+			isa = PBXGroup;
+			children = (
+				688BC34FBF7942A3BAA8C8D0 /* AppLock.swift */,
+				2230E84437F64ED99CF7A39C /* ReminderSettings.swift */,
+			);
+			path = Trust;
 			sourceTree = "<group>";
 		};
 		C55A9C9960C572B06A59723E /* Debt */ = {
@@ -449,6 +466,9 @@
 				B0A22418068677031836EA2A /* DeviceEnrollmentView.swift in Sources */,
 				0D4C511F3D47442C8395D4A2 /* DeviceInviteSupport.swift in Sources */,
 				3D1E56D7C594ECDF3A09B0CC /* DollarDenApp.swift in Sources */,
+				9BA73BC489ED40448A5A3559 /* AppLock.swift in Sources */,
+				B57A0216D97E4E53812A67D5 /* ReminderSettings.swift in Sources */,
+				823FB3D21880436C84E58F50 /* TrustSettings.swift in Sources */,
 				6340592E9C8454CCA18CD4A9 /* E2EKeyManager.swift in Sources */,
 				8B4753B543A6A1A94CC4E05E /* EntrySheets.swift in Sources */,
 				D9C91BE4EE6E93E5D635D0AE /* HouseholdIdentity.swift in Sources */,

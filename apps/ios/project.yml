@@ -70,6 +70,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
+        # Lane F: opt-in app lock (Face ID with passcode fallback).
+        NSFaceIDUsageDescription: DollarDen uses Face ID (or your device passcode) to unlock the app when you turn on App lock.
         # Launch screen (App Store visuals durability).
         UILaunchScreen: {}
         # Full-screen iPhone (silences the "all orientations must be

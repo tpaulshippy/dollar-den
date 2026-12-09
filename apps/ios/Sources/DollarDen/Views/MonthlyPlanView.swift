@@ -53,6 +53,9 @@ public struct MonthlyPlanView: View {
   /// month store via `onSelectMonth`.
   var coordinator: MonthStore?
   var onSelectMonth: ((String) -> Void)?
+  /// Lane-F app lock store, owned by the app root and shared with Settings.
+  /// Nil in previews — Settings then falls back to its own store.
+  var appLock: AppLock.Store?
   /// Screenshot harness (plan 04 §2): the seed path opens straight on the
   /// More tab. Defaults to Today — normal launches are unaffected.
   var initialTab: DenTab
@@ -61,7 +64,8 @@ public struct MonthlyPlanView: View {
   public init(
     store: BudgetStore, outbox: OutboxStore, session: SessionManager,
     coordinator: MonthStore? = nil, onSelectMonth: ((String) -> Void)? = nil,
-    initialTab: DenTab = .today
+    initialTab: DenTab = .today,
+    appLock: AppLock.Store? = nil
   ) {
     self.store = store
     self.outbox = outbox
@@ -69,6 +73,7 @@ public struct MonthlyPlanView: View {
     self.coordinator = coordinator
     self.onSelectMonth = onSelectMonth
     self.initialTab = initialTab
+    self.appLock = appLock
     _router = StateObject(wrappedValue: DenRouter(tab: initialTab))
   }
 
@@ -97,7 +102,7 @@ public struct MonthlyPlanView: View {
       // main's five-tab bar, so the sync dot + badge ride the More tab.
       MoreTabContent(
         engine: sharedEngine, store: store, outbox: outbox, session: session,
-        coordinator: coordinator, router: router)
+        coordinator: coordinator, router: router, appLock: appLock)
     }
     .onChange(of: router.monthKey) { _, _ in
       // Month jump from Insights trends / Today rollover drafts (plan 14):
@@ -2677,17 +2682,18 @@ private struct MoreTabContent: View {
   @ObservedObject var session: SessionManager
   var coordinator: MonthStore?
   @ObservedObject var router: DenRouter
+  var appLock: AppLock.Store?
 
   var body: some View {
     Group {
       if let engine {
         ObservedMoreTab(
           engine: engine, store: store, outbox: outbox, session: session,
-          coordinator: coordinator, router: router)
+          coordinator: coordinator, router: router, appLock: appLock)
       } else {
         MoreView(
           store: store, outbox: outbox, session: session,
-          coordinator: coordinator, router: router
+          coordinator: coordinator, router: router, appLock: appLock
         )
         .tabItem { Label("More", systemImage: "ellipsis.circle") }
         .tag(DenTab.more)
@@ -2703,11 +2709,12 @@ private struct ObservedMoreTab: View {
   @ObservedObject var session: SessionManager
   var coordinator: MonthStore?
   @ObservedObject var router: DenRouter
+  var appLock: AppLock.Store?
 
   var body: some View {
     MoreView(
       store: store, outbox: outbox, session: session,
-      coordinator: coordinator, router: router
+      coordinator: coordinator, router: router, appLock: appLock
     )
     .tabItem {
       Label(
