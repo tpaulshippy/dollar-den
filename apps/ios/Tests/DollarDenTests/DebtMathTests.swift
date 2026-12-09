@@ -4,7 +4,7 @@ import XCTest
 @testable import DollarDen
 
 /// Plan 04 §2–§3 validation: debt payoff math (Avalanche vs Snowball +
-/// what-if), Baby Steps / net-worth / retirement, Age-of-Money + Buffer,
+/// what-if), Milestones / net-worth / retirement, Age-of-Money + Buffer,
 /// and the month-scoped `loan` store lane (CRUD + LWW + snapshot).
 @MainActor
 final class DebtMathTests: XCTestCase {
@@ -155,41 +155,41 @@ final class DebtMathTests: XCTestCase {
     XCTAssertEqual(plan.totalInterest, 0)
   }
 
-  // MARK: - Baby Steps + net worth + retirement
+  // MARK: - Milestones + net worth + retirement
 
   func testSuggestedStepLadder() {
     XCTAssertEqual(
-      BabyStepMath.suggestedStep(
+      MilestoneMath.suggestedStep(
         starterSaved: false, nonMortgageDebtCents: 0, emergencyMonths: 6,
         investing: true, collegeSaving: true, mortgageOwedCents: 0),
       .one)
     XCTAssertEqual(
-      BabyStepMath.suggestedStep(
+      MilestoneMath.suggestedStep(
         starterSaved: true, nonMortgageDebtCents: 50_000, emergencyMonths: 6,
         investing: true, collegeSaving: true, mortgageOwedCents: 0),
       .two)
     XCTAssertEqual(
-      BabyStepMath.suggestedStep(
+      MilestoneMath.suggestedStep(
         starterSaved: true, nonMortgageDebtCents: 0, emergencyMonths: 1,
         investing: false, collegeSaving: false, mortgageOwedCents: 100_000),
       .three)
     XCTAssertEqual(
-      BabyStepMath.suggestedStep(
+      MilestoneMath.suggestedStep(
         starterSaved: true, nonMortgageDebtCents: 0, emergencyMonths: 6,
         investing: false, collegeSaving: false, mortgageOwedCents: 0),
       .four)
     XCTAssertEqual(
-      BabyStepMath.suggestedStep(
+      MilestoneMath.suggestedStep(
         starterSaved: true, nonMortgageDebtCents: 0, emergencyMonths: 6,
         investing: true, collegeSaving: false, mortgageOwedCents: 0),
       .five)
     XCTAssertEqual(
-      BabyStepMath.suggestedStep(
+      MilestoneMath.suggestedStep(
         starterSaved: true, nonMortgageDebtCents: 0, emergencyMonths: 6,
         investing: true, collegeSaving: true, mortgageOwedCents: 100_000),
       .six)
     XCTAssertEqual(
-      BabyStepMath.suggestedStep(
+      MilestoneMath.suggestedStep(
         starterSaved: true, nonMortgageDebtCents: 0, emergencyMonths: 6,
         investing: true, collegeSaving: true, mortgageOwedCents: 0),
       .seven)
@@ -197,22 +197,22 @@ final class DebtMathTests: XCTestCase {
 
   func testNetWorth() {
     XCTAssertEqual(
-      BabyStepMath.netWorth(assetsCents: 500_000, debtsCents: 200_000), 300_000)
+      MilestoneMath.netWorth(assetsCents: 500_000, debtsCents: 200_000), 300_000)
     XCTAssertEqual(
-      BabyStepMath.netWorth(assetsCents: 0, debtsCents: 200_000), -200_000)
+      MilestoneMath.netWorth(assetsCents: 0, debtsCents: 200_000), -200_000)
   }
 
   func testRetirementFVZeroReturnIsLinear() {
     // No growth: current + monthly × months, exactly.
     XCTAssertEqual(
-      BabyStepMath.retirementFV(
+      MilestoneMath.retirementFV(
         currentCents: 100_000, monthlyCents: 10_000,
         annualReturnPercent: 0, years: 10),
       100_000 + 10_000 * 120, accuracy: 0.5)
   }
 
   func testRetirementFVGrowsAboveContributions() {
-    let fv = BabyStepMath.retirementFV(
+    let fv = MilestoneMath.retirementFV(
       currentCents: 0, monthlyCents: 100_000,
       annualReturnPercent: 7, years: 30)
     XCTAssertGreaterThan(fv, Double(100_000 * 360))
@@ -440,5 +440,105 @@ final class DebtMathTests: XCTestCase {
     let decoded = try JSONDecoder().decode(Loan.self, from: raw)
     XCTAssertEqual(decoded.dueDay, 28)
     XCTAssertTrue(decoded.isAlive)
+  }
+
+  // MARK: - Review pins (PR 21: P1-1 tie, P1-3 savings transfer, P1-4 closed, P1-5 future)
+
+  func testInterestSavedTieIsZeroHidden() {
+    // A single loan costs the same under both strategies — the delta is
+    // exactly $0 and the card hides the tie (no "saves $0.00" copy).
+    let a = loan(name: "A", balance: 120_000, apr: 12, minPayment: 10_000)
+    let avalanche = DebtMath.payoff(loans: [a], strategy: .avalanche)
+    let snowball = DebtMath.payoff(loans: [a], strategy: .snowball)
+    XCTAssertEqual(DebtMath.interestSaved(preferred: avalanche, baseline: snowball), 0)
+  }
+
+  func testInterestSavedNegativeWhenPreferredExpensive() {
+    // Avalanche is cheaper here, so preferring Snowball yields a negative
+    // delta — the card must hide it (never "saves -$…").
+    let a = loan(name: "A", balance: 500_000, apr: 24, minPayment: 10_000)
+    let b = loan(name: "B", balance: 200_000, apr: 10, minPayment: 5_000)
+    let avalanche = DebtMath.payoff(loans: [a, b], strategy: .avalanche)
+    let snowball = DebtMath.payoff(loans: [a, b], strategy: .snowball)
+    XCTAssertGreaterThan(snowball.totalInterest, avalanche.totalInterest)
+    let saved = DebtMath.interestSaved(preferred: snowball, baseline: avalanche)
+    XCTAssertNotNil(saved)
+    XCTAssertLessThan(saved ?? 0, 0)
+  }
+
+  func testAoMSavingsTransferDoesNotAge() {
+    // A $500 checking → savings transfer (neither side a card) is movement,
+    // never spend: income + transfer alone ages nothing.
+    let (_, incomeID) = incomeCat()
+    let checking = UUID(), savings = UUID()
+    let outLeg = BudgetTransaction(
+      date: dec(11), payee: "Move", amountCents: 50_000, cleared: true,
+      accountID: checking, transferID: UUID(), transferAccountID: savings)
+    let inLeg = BudgetTransaction(
+      date: dec(11), payee: "Move", amountCents: -50_000, cleared: true,
+      accountID: savings, transferID: outLeg.transferID,
+      transferAccountID: checking)
+    XCTAssertNil(
+      ageOfMoneyDays(
+        transactions: [
+          BudgetTransaction(
+            date: dec(1), payee: "Employer", categoryID: incomeID,
+            amountCents: 300_000, cleared: true),
+          outLeg, inLeg,
+        ], incomeCategoryIDs: [incomeID], creditSpendAccountIDs: [],
+        asOf: dec(15)))
+    // Adding a real $100 cash spend ages 10d — the transfer adds nothing.
+    let age = ageOfMoneyDays(
+      transactions: [
+        BudgetTransaction(
+          date: dec(1), payee: "Employer", categoryID: incomeID,
+          amountCents: 300_000, cleared: true),
+        BudgetTransaction(
+          date: dec(11), payee: "Store", amountCents: 10_000, cleared: true),
+        outLeg, inLeg,
+      ], incomeCategoryIDs: [incomeID], creditSpendAccountIDs: [],
+      asOf: dec(15))
+    XCTAssertEqual(age ?? -1, 10.0, accuracy: 0.01)
+  }
+
+  func testClosedMonthRefusesLoanMutations() throws {
+    let (store, dir) = try makeStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    _ = store.addLoan(name: "Card", balance: 100_000, apr: 10, minPayment: 5_000)
+    // Reopen from the snapshot, then close: all three loan mutators no-op.
+    let reopened = BudgetStore(
+      monthKey: "2026-12", directory: dir, outbox: OutboxStore(directory: dir))
+    XCTAssertEqual(reopened.liveLoans.count, 1)
+    reopened.setClosedFlag(true)
+    XCTAssertNil(
+      reopened.addLoan(name: "Late", balance: 1_000, apr: 5, minPayment: 100))
+    var edited = try XCTUnwrap(reopened.liveLoans.first)
+    edited.balance = 1
+    reopened.updateLoan(edited)
+    XCTAssertEqual(reopened.totalDebtCents, 100_000)
+    reopened.deleteLoan(id: edited.id)
+    XCTAssertEqual(reopened.liveLoans.count, 1)
+    XCTAssertEqual(reopened.totalDebtCents, 100_000)
+  }
+
+  func testFutureDatedTransactionsExcluded() {
+    // Dec-20 outflow is in the future as of Dec-15 — nothing to age yet;
+    // as of Dec-25 it ages 19d against the Dec-1 income.
+    let (_, incomeID) = incomeCat()
+    let txs = [
+      BudgetTransaction(
+        date: dec(1), payee: "Employer", categoryID: incomeID,
+        amountCents: 300_000, cleared: true),
+      BudgetTransaction(
+        date: dec(20), payee: "Store", amountCents: 50_000, cleared: true),
+    ]
+    XCTAssertNil(
+      ageOfMoneyDays(
+        transactions: txs, incomeCategoryIDs: [incomeID],
+        creditSpendAccountIDs: [], asOf: dec(15)))
+    XCTAssertEqual(
+      ageOfMoneyDays(
+        transactions: txs, incomeCategoryIDs: [incomeID],
+        creditSpendAccountIDs: [], asOf: dec(25)) ?? -1, 19.0, accuracy: 0.01)
   }
 }

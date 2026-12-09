@@ -2789,7 +2789,7 @@ public final class BudgetStore: ObservableObject {
   public var liveLoans: [Loan] {
     loans.filter(\.isAlive).sorted {
       if $0.order != $1.order { return $0.order < $1.order }
-      return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedSame
+      return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
     }
   }
 

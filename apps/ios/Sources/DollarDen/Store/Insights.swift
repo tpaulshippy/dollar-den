@@ -308,6 +308,175 @@ public func insightsTrendKeys(sortedKeys: [String], liveKey: String) -> [String]
   return keys.sorted()
 }
 
+// MARK: - Age-of-Money + Buffer Score (plan 04 §3)
+//
+// Gamified Rule-4 health: FIFO age of the last-10 *cash* outflows
+// (credit-card spend excluded, card PAYMENTS included) plus the
+// Next-Month Funded % (held-for-next-month ÷ next month need). Pure
+// selectors — no persistence, no envelopes.
+
+/// Cash outflows eligible for Age-of-Money (plan 04 §3): alive,
+/// non-opening, non-transfer rows with positive amounts, outside income
+/// categories (money IN never ages), and outside credit-card spend accounts
+/// (swiping plastic is not cash leaving; the later card PAYMENT — a
+/// transfer leg — counts, because cash really left). Transfer legs count
+/// ONLY when the leg or its counterparty is a credit-card account
+/// (`accountID`/`transferAccountID` in `creditSpendAccountIDs`): a card
+/// payment (checking → card) ages as cash spent, while a savings transfer
+/// (checking → savings, neither side a card) does not. Split parents count by
+/// their eligible (non-income) children — never the parent total, which
+/// would double-count an income share as spent. Split + transfer parents are
+/// dropped (early-return `false`): a split card-payment therefore does not
+/// age — a documented limitation that keeps the selector strict rather than
+/// guessing which child paid the card.
+public func cashOutflowsForAoM(
+  transactions: [BudgetTransaction],
+  incomeCategoryIDs: Set<UUID>,
+  creditSpendAccountIDs: Set<UUID>
+) -> [BudgetTransaction] {
+  transactions.filter { tx in
+    guard tx.isAlive, !tx.isOpeningBalance, tx.amountCents > 0 else {
+      return false
+    }
+    // Transfer legs: only card payments age. Either side being a card
+    // marks the cash movement as a payment toward card debt; any other
+    // transfer (savings, checking-to-checking) is movement, never spend.
+    if tx.transferID != nil {
+      // Split + transfer: dropped (see docstring) — never guess.
+      if let splits = tx.splits, !splits.isEmpty { return false }
+      let legIsCard =
+        (tx.accountID.map { creditSpendAccountIDs.contains($0) } ?? false)
+      let counterpartyIsCard =
+        (tx.transferAccountID.map { creditSpendAccountIDs.contains($0) } ?? false)
+      return legIsCard || counterpartyIsCard
+    }
+    // Split parents fan out like the pace curve: a split counts when any
+    // cash-expense share exists (conservative inclusion — the cash did
+    // leave); the aged dollars come from the children (see
+    // `outflowCashCents`), never the parent total.
+    if let splits = tx.splits, !splits.isEmpty {
+      return outflowCashCents(tx, incomeCategoryIDs: incomeCategoryIDs) > 0
+    }
+    if let cid = tx.categoryID, incomeCategoryIDs.contains(cid) { return false }
+    // Ordinary card spend is excluded (swiping plastic is not cash leaving).
+    // Transfer legs already returned above — card payments count there.
+    if let account = tx.accountID, creditSpendAccountIDs.contains(account) {
+      return false
+    }
+    return true
+  }
+}
+
+/// Spendable cash dollars in one outflow row (plan 04 §2 P2): split parents
+/// contribute only their eligible (positive, non-income) children — the
+/// parent total would double-count an income share as if it were spent.
+/// Ordinary rows contribute their whole amount.
+private func outflowCashCents(
+  _ tx: BudgetTransaction, incomeCategoryIDs: Set<UUID>
+) -> Int {
+  guard let splits = tx.splits, !splits.isEmpty else { return tx.amountCents }
+  return splits.reduce(0) { sum, child in
+    guard child.amountCents > 0 else { return sum }
+    guard let cid = child.categoryID else { return sum + child.amountCents }
+    return incomeCategoryIDs.contains(cid) ? sum : sum + child.amountCents
+  }
+}
+
+/// Income dollars in one inflow row: split parents contribute only their
+/// eligible (positive, income-category) children, mirroring
+/// `outflowCashCents`. Ordinary rows contribute their whole amount.
+private func inflowCashCents(
+  _ tx: BudgetTransaction, incomeCategoryIDs: Set<UUID>
+) -> Int {
+  guard let splits = tx.splits, !splits.isEmpty else { return tx.amountCents }
+  return splits.reduce(0) { sum, child in
+    guard let cid = child.categoryID, child.amountCents > 0,
+      incomeCategoryIDs.contains(cid)
+    else { return sum }
+    return sum + child.amountCents
+  }
+}
+
+/// FIFO Age-of-Money in days (plan 04 §3): match the most recent `limit`
+/// cash outflows against prior inflows (income-category receipts, oldest
+/// dollars spent first); each outflow dollar's age is
+/// `outflowDate − inflowDate`. Returns the dollar-weighted mean age, or
+/// `nil` when there is nothing to age (no outflows, or no prior inflows —
+/// brand-new budgets read "not enough history" instead of 0d).
+///
+/// Inflows = alive, non-opening, non-transfer, positive-amount rows in
+/// income categories. Unmatched outflow dollars (spent before any recorded
+/// income) are ignored, not zero-aged.
+public func ageOfMoneyDays(
+  transactions: [BudgetTransaction],
+  incomeCategoryIDs: Set<UUID>,
+  creditSpendAccountIDs: Set<UUID>,
+  asOf: Date = Date(),
+  limit: Int = 10
+) -> Double? {
+  let inflows = transactions.filter { tx in
+    guard tx.isAlive, !tx.isOpeningBalance, tx.transferID == nil,
+      tx.amountCents > 0, tx.date <= asOf
+    else { return false }
+    if let splits = tx.splits, !splits.isEmpty {
+      return inflowCashCents(tx, incomeCategoryIDs: incomeCategoryIDs) > 0
+    }
+    guard let cid = tx.categoryID else { return false }
+    return incomeCategoryIDs.contains(cid)
+  }.map { (date: $0.date, cents: Double(inflowCashCents($0, incomeCategoryIDs: incomeCategoryIDs))) }
+    .sorted(by: { $0.date < $1.date })
+  let outflows = cashOutflowsForAoM(
+    transactions: transactions, incomeCategoryIDs: incomeCategoryIDs,
+    creditSpendAccountIDs: creditSpendAccountIDs
+  ).filter { $0.date <= asOf }
+    .sorted(by: { $0.date > $1.date })
+    .prefix(max(limit, 0))
+  guard !outflows.isEmpty, !inflows.isEmpty else { return nil }
+  // FIFO from the OLDEST inflow: walk outflows oldest-first so early
+  // spending matches early income (standard queue discipline).
+  var queue = inflows
+  var head = 0
+  var agedCents = 0.0
+  var weightedDays = 0.0
+  for outflow in outflows.sorted(by: { $0.date < $1.date }) {
+    // Split parents age only their eligible children (see above) — the
+    // parent total would double-count an income share as spent.
+    var need = Double(outflowCashCents(outflow, incomeCategoryIDs: incomeCategoryIDs))
+    while need > 0, head < queue.count {
+      if queue[head].cents <= 0 { head += 1; continue }
+      let take = min(need, queue[head].cents)
+      let days = outflow.date.timeIntervalSince(queue[head].date) / 86_400.0
+      weightedDays += take * max(days, 0)
+      agedCents += take
+      queue[head].cents -= take
+      need -= take
+      if queue[head].cents <= 0 { head += 1 }
+    }
+  }
+  guard agedCents > 0 else { return nil }
+  return weightedDays / agedCents
+}
+
+/// Next-Month Funded % (plan 04 §3): held-for-next-month ÷ next month need,
+/// clamped to 0...1. `needCents <= 0` reads as fully funded when anything is
+/// held, else 0 (no need, no progress).
+public func nextMonthFundedPercent(heldCents: Int, needCents: Int) -> Double {
+  guard needCents > 0 else { return heldCents > 0 ? 1.0 : 0.0 }
+  return min(max(Double(heldCents) / Double(needCents), 0), 1)
+}
+
+/// Streak-nudge copy (plan 04 §3): the local notification encourages the
+/// next logged day. Pure so tests pin the wording.
+public func streakNudgeBody(streakDays: Int) -> String {
+  if streakDays <= 0 {
+    return "Log today's spending to start your streak — small steps, funded months."
+  }
+  if streakDays == 1 {
+    return "1 day logged! Keep it going — tomorrow makes it a streak."
+  }
+  return "\(streakDays) days in a row! Log today to keep the streak alive."
+}
+
 /// Current month key (`YYYY-MM`) off the device clock. The pace card reads
 /// "today" only for this month; other months pin to the final day.
 public func currentMonthKey(now: Date = Date(), calendar: Calendar = .current) -> String {
@@ -1269,165 +1438,6 @@ public func assembleReflectDashboard(
     yearReview: yearReview,
     averageDaily: averageDaily,
     fundGoal: fundGoal)
-}
-
-// MARK: - Age-of-Money + Buffer Score (plan 04 §3)
-//
-// Gamified Rule-4 health: FIFO age of the last-10 *cash* outflows
-// (credit-card spend excluded, card PAYMENTS included) plus the
-// Next-Month Funded % (held-for-next-month ÷ next month need). Pure
-// selectors — no persistence, no envelopes.
-
-/// Cash outflows eligible for Age-of-Money (plan 04 §3): alive,
-/// non-opening, non-transfer rows with positive amounts, outside income
-/// categories (money IN never ages), and outside credit-card spend accounts
-/// (swiping plastic is not cash leaving; the later card PAYMENT — a
-/// transfer leg — counts, because cash really left). Split parents count by
-/// their eligible (non-income) children — never the parent total, which
-/// would double-count an income share as spent.
-public func cashOutflowsForAoM(
-  transactions: [BudgetTransaction],
-  incomeCategoryIDs: Set<UUID>,
-  creditSpendAccountIDs: Set<UUID>
-) -> [BudgetTransaction] {
-  transactions.filter { tx in
-    guard tx.isAlive, !tx.isOpeningBalance, tx.amountCents > 0 else {
-      return false
-    }
-    // Split parents fan out like the pace curve: a split counts when any
-    // cash-expense share exists (conservative inclusion — the cash did
-    // leave); the aged dollars come from the children (see
-    // `outflowCashCents`), never the parent total. Same card rule as
-    // ordinary rows below: swipes on credit-spend accounts are excluded,
-    // but transfer legs (card payments) count.
-    if let splits = tx.splits, !splits.isEmpty {
-      if let account = tx.accountID, creditSpendAccountIDs.contains(account),
-        tx.transferID == nil
-      {
-        return false
-      }
-      return outflowCashCents(tx, incomeCategoryIDs: incomeCategoryIDs) > 0
-    }
-    if let cid = tx.categoryID, incomeCategoryIDs.contains(cid) { return false }
-    // Card spend excluded — unless it is a transfer leg (a payment from
-    // cash toward the card balance), which counts.
-    if let account = tx.accountID, creditSpendAccountIDs.contains(account),
-      tx.transferID == nil
-    {
-      return false
-    }
-    return true
-  }
-}
-
-/// Spendable cash dollars in one outflow row (plan 04 §2 P2): split parents
-/// contribute only their eligible (positive, non-income) children — the
-/// parent total would double-count an income share as if it were spent.
-/// Ordinary rows contribute their whole amount.
-private func outflowCashCents(
-  _ tx: BudgetTransaction, incomeCategoryIDs: Set<UUID>
-) -> Int {
-  guard let splits = tx.splits, !splits.isEmpty else { return tx.amountCents }
-  return splits.reduce(0) { sum, child in
-    guard child.amountCents > 0 else { return sum }
-    guard let cid = child.categoryID else { return sum + child.amountCents }
-    return incomeCategoryIDs.contains(cid) ? sum : sum + child.amountCents
-  }
-}
-
-/// Income dollars in one inflow row: split parents contribute only their
-/// eligible (positive, income-category) children, mirroring
-/// `outflowCashCents`. Ordinary rows contribute their whole amount.
-private func inflowCashCents(
-  _ tx: BudgetTransaction, incomeCategoryIDs: Set<UUID>
-) -> Int {
-  guard let splits = tx.splits, !splits.isEmpty else { return tx.amountCents }
-  return splits.reduce(0) { sum, child in
-    guard let cid = child.categoryID, child.amountCents > 0,
-      incomeCategoryIDs.contains(cid)
-    else { return sum }
-    return sum + child.amountCents
-  }
-}
-
-/// FIFO Age-of-Money in days (plan 04 §3): match the most recent `limit`
-/// cash outflows against prior inflows (income-category receipts, oldest
-/// dollars spent first); each outflow dollar's age is
-/// `outflowDate − inflowDate`. Returns the dollar-weighted mean age, or
-/// `nil` when there is nothing to age (no outflows, or no prior inflows —
-/// brand-new budgets read "not enough history" instead of 0d).
-///
-/// Inflows = alive, non-opening, non-transfer, positive-amount rows in
-/// income categories. Unmatched outflow dollars (spent before any recorded
-/// income) are ignored, not zero-aged.
-public func ageOfMoneyDays(
-  transactions: [BudgetTransaction],
-  incomeCategoryIDs: Set<UUID>,
-  creditSpendAccountIDs: Set<UUID>,
-  asOf: Date = Date(),
-  limit: Int = 10
-) -> Double? {
-  var inflows = transactions.filter { tx in
-    guard tx.isAlive, !tx.isOpeningBalance, tx.transferID == nil,
-      tx.amountCents > 0, tx.date <= asOf
-    else { return false }
-    if let splits = tx.splits, !splits.isEmpty {
-      return inflowCashCents(tx, incomeCategoryIDs: incomeCategoryIDs) > 0
-    }
-    guard let cid = tx.categoryID else { return false }
-    return incomeCategoryIDs.contains(cid)
-  }.map { (date: $0.date, cents: Double(inflowCashCents($0, incomeCategoryIDs: incomeCategoryIDs))) }
-    .sorted(by: { $0.date < $1.date })
-  let outflows = cashOutflowsForAoM(
-    transactions: transactions, incomeCategoryIDs: incomeCategoryIDs,
-    creditSpendAccountIDs: creditSpendAccountIDs
-  ).filter { $0.date <= asOf }
-    .sorted(by: { $0.date > $1.date })
-    .prefix(max(limit, 0))
-  guard !outflows.isEmpty, !inflows.isEmpty else { return nil }
-  // FIFO from the OLDEST inflow: walk outflows oldest-first so early
-  // spending matches early income (standard queue discipline).
-  var queue = inflows
-  var head = 0
-  var agedCents = 0.0
-  var weightedDays = 0.0
-  for outflow in outflows.sorted(by: { $0.date < $1.date }) {
-    // Split parents age only their eligible children (see above) — the
-    // parent total would double-count an income share as spent.
-    var need = Double(outflowCashCents(outflow, incomeCategoryIDs: incomeCategoryIDs))
-    while need > 0, head < queue.count {
-      if queue[head].cents <= 0 { head += 1; continue }
-      let take = min(need, queue[head].cents)
-      let days = outflow.date.timeIntervalSince(queue[head].date) / 86_400.0
-      weightedDays += take * max(days, 0)
-      agedCents += take
-      queue[head].cents -= take
-      need -= take
-      if queue[head].cents <= 0 { head += 1 }
-    }
-  }
-  guard agedCents > 0 else { return nil }
-  return weightedDays / agedCents
-}
-
-/// Next-Month Funded % (plan 04 §3): held-for-next-month ÷ next month need,
-/// clamped to 0...1. `needCents <= 0` reads as fully funded when anything is
-/// held, else 0 (no need, no progress).
-public func nextMonthFundedPercent(heldCents: Int, needCents: Int) -> Double {
-  guard needCents > 0 else { return heldCents > 0 ? 1.0 : 0.0 }
-  return min(max(Double(heldCents) / Double(needCents), 0), 1)
-}
-
-/// Streak-nudge copy (plan 04 §3): the local notification encourages the
-/// next logged day. Pure so tests pin the wording.
-public func streakNudgeBody(streakDays: Int) -> String {
-  if streakDays <= 0 {
-    return "Log today's spending to start your streak — small steps, funded months."
-  }
-  if streakDays == 1 {
-    return "1 day logged! Keep it going — tomorrow makes it a streak."
-  }
-  return "\(streakDays) days in a row! Log today to keep the streak alive."
 }
 
 /// Per-category planned-vs-actual variance (plan 02 reporting): positive =
