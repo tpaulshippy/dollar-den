@@ -460,6 +460,12 @@ public final class BudgetStore: ObservableObject {
     guard (tx.splits ?? []).isEmpty || (!tx.isOpeningBalance && tx.transferID == nil) else {
       return
     }
+    // The entry's original day: the same-month gate below only fires when a
+    // rule-rewritten date LEAVES this month (plan 02 `setDate`). Manual or
+    // imported rows carrying another month's day stay accepted — the ledger
+    // has always allowed cross-month days, and the entry UI clamps dates
+    // separately.
+    let enteredDate = tx.date
     var next = tx
     // Rules `pre` run on the raw entered/imported text (plan 02 §2), before
     // payee resolution — `imported_payee` conditions name the import-time
@@ -499,11 +505,13 @@ public final class BudgetStore: ObservableObject {
     if next.payeeID == nil, !next.payee.isEmpty {
       relinkSidecars = preparePayeeLink(for: &next, fillCategory: false, clock: Date())
     }
-    // Same-month gate (plan 02): a `setDate` action that pushes the row out
-    // of this month refuses the whole write — month files own their month
-    // (cross-month payloads belong to the engine's deferred queue). Rolls
-    // back payee rows synthesized above; nothing was enqueued or persisted.
-    guard Self.monthKey(of: next.date) == month.monthKey else {
+    // Same-month gate (plan 02): ONLY a `setDate` action that pushes the row
+    // out of this month refuses the whole write — month files own their
+    // month (cross-month payloads belong to the engine's deferred queue).
+    // A row entered with another month's day (no rule rewrote the date)
+    // stays accepted, preserving the pre-rules ledger contract. Rolls back
+    // payee rows synthesized above; nothing was enqueued or persisted.
+    if Self.monthKey(of: next.date) != month.monthKey, next.date != enteredDate {
       payees.removeLast(payees.count - payeeCountBefore)
       aliases.removeLast(aliases.count - aliasCountBefore)
       bumpPayeeLedgerVersion()
