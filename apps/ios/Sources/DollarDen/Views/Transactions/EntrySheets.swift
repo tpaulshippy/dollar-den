@@ -753,8 +753,45 @@ public struct QuickAddSheet: View {
   /// an instant red "Pick a category." would scold on open).
   @State private var interacted = false
 
+  /// Dynamic-Type-scaled amount size (not a fixed 44pt font): grows with
+  /// larger text sizes instead of clipping at AX sizes.
+  @ScaledMetric private var amountSize: CGFloat = 44
+
+  /// Optional escape hatch to the full entry form (PR 12 bridge): transfers,
+  /// splits, and edits stay in `TransactionEntrySheet`.
+  public var onMoreOptions: (() -> Void)?
+
+  /// Empty-grid escape hatch: the category grid dead-ends with no categories,
+  /// so this 44pt button dismisses and hands the host a chance to route to
+  /// Budget (hosts pass a `router.tab = .budget` flip; nil just dismisses).
+  public var onOpenBudget: (() -> Void)?
+
   public init(store: BudgetStore) {
     self.store = store
+  }
+
+  /// Prefill init for quick-action / Siri launches (PR 12): maps the launch
+  /// payload onto the amount + what fields. Without presets the sheet keeps
+  /// the standard live path (`seed()` prefills the last amount on appear).
+  /// Seeds in init (not only onAppear) so presets apply deterministically —
+  /// including in the screenshot renderer, which never fires onAppear.
+  public init(
+    store: BudgetStore, presetPayee: String = "", presetCents: Int? = nil,
+    onMoreOptions: (() -> Void)? = nil, onOpenBudget: (() -> Void)? = nil
+  ) {
+    self.store = store
+    self.onMoreOptions = onMoreOptions
+    self.onOpenBudget = onOpenBudget
+    if !presetPayee.isEmpty {
+      _what = State(initialValue: presetPayee)
+    }
+    if let presetCents, presetCents > 0 {
+      _amountText = State(initialValue: dollarsText(cents: presetCents))
+    }
+    if !presetPayee.isEmpty || (presetCents ?? 0) > 0 {
+      _accountID = State(initialValue: store.defaultAccountID())
+      _seeded = State(initialValue: true)
+    }
   }
 
   /// Harness/preview seeding (mirrors `preloadedTrend` in InsightsView):
@@ -858,6 +895,23 @@ public struct QuickAddSheet: View {
       QuickAmountKeypad(text: $amountText, onKey: { interacted = true })
       categoryGrid
       whatField
+      if onMoreOptions != nil {
+        Button("More options (transfer, split, check…)") {
+          dismiss()
+          // Timed re-present (not same-runloop): the dismiss animation must
+          // finish or the host's second sheet is dropped. VoiceOver focus
+          // lands on the new sheet's title when it presents.
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            onMoreOptions?()
+          }
+        }
+        .font(.footnote)
+        .foregroundStyle(.blue)
+        .buttonStyle(.plain)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityHint("Open the full entry form")
+      }
       if let notice = inboxNotice {
         Text(notice)
           .font(.footnote)
@@ -870,6 +924,7 @@ public struct QuickAddSheet: View {
         if reduceMotion {
           Button("Done") { dismiss() }
             .buttonStyle(.borderedProminent)
+            .frame(minHeight: 44)
             .accessibilityHint("Close the quick-add sheet")
         }
       } else if let firstError {
@@ -887,7 +942,7 @@ public struct QuickAddSheet: View {
   private var amountDisplay: some View {
     VStack(spacing: 2) {
       Text(amountText.isEmpty ? Money.string(cents: 0) : formattedAmount)
-        .font(.system(size: 44, weight: .bold, design: .rounded))
+        .font(.system(size: amountSize, weight: .bold, design: .rounded))
         .monospacedDigit()
         .minimumScaleFactor(0.5)
         .lineLimit(1)
@@ -939,22 +994,28 @@ public struct QuickAddSheet: View {
           .font(.footnote)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
+        Button("Open Budget") {
+          dismiss()
+          onOpenBudget?()
+        }
+        .buttonStyle(.borderedProminent)
+        .frame(minHeight: 44)
+        .accessibilityHint("Close this sheet and open the Budget tab")
       } else {
         LazyVGrid(
           columns: [GridItem(.adaptive(minimum: 104), spacing: 10)], spacing: 10
         ) {
           ForEach(visibleCategories) { category in
-            QuickCategoryCard(
-              category: category, selected: category.id == categoryID,
-              discreet: discreet
-            )
-            .onTapGesture {
-              pick(category)
+            Button { pick(category) } label: {
+              QuickCategoryCard(
+                category: category, selected: category.id == categoryID,
+                discreet: discreet
+              )
             }
+            .buttonStyle(.plain)
             .accessibilityAddTraits(category.id == categoryID ? .isSelected : [])
             .accessibilityLabel(
               "\(category.name), \(discreet ? "amount hidden" : "\(Money.string(cents: category.remaining)) left"). Pick category.")
-            .accessibilityHint("Double tap to pick \(category.name)")
           }
         }
         if !showAllCategories, hiddenCategoryCount > 0 {
@@ -964,6 +1025,8 @@ public struct QuickAddSheet: View {
             Text("Show all \(allOrderedCategories.count) categories (+\(hiddenCategoryCount) more)")
               .font(.footnote.bold())
               .foregroundStyle(.blue)
+              .frame(minHeight: 44)
+              .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
           .accessibilityLabel("Show all \(allOrderedCategories.count) categories")
@@ -996,7 +1059,7 @@ public struct QuickAddSheet: View {
         .foregroundStyle(win ? .green : .orange)
         .accessibilityHidden(true)
       Text(
-        win ? "Under budget 🎉 — nicely paced."
+        win ? "Under budget — nicely paced."
           : "Saved. Over plan — adjust or roll over when ready.")
         .font(.footnote)
         .foregroundStyle(win ? .green : .primary)
@@ -1087,7 +1150,13 @@ public struct QuickAddSheet: View {
     // with an explicit Done button (see `formContent`) so VoiceOver and
     // low-vision users get the confirmation before leaving.
     guard !reduceMotion else { return }
-    BudgetHaptics.success()
+    // Success haptic only on a win; a neutral tap otherwise (an over-plan
+    // save is not a celebration).
+    if savedWin == true {
+      BudgetHaptics.success()
+    } else {
+      BudgetHaptics.light()
+    }
     // Let the win banner land for a beat, then close.
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
       dismiss()
@@ -1117,6 +1186,10 @@ private struct QuickAmountKeypad: View {
 
   var body: some View {
     VStack(spacing: 8) {
+      Text("Amount keypad")
+        .font(.headline)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityAddTraits(.isHeader)
       ForEach(rows, id: \.self) { row in
         HStack(spacing: 8) {
           ForEach(row, id: \.self) { key in
@@ -1139,7 +1212,9 @@ private struct QuickAmountKeypad: View {
         }
       }
     }
-    .accessibilityLabel("Amount keypad")
+    // Container (not label): every key stays individually reachable and the
+    // header above names the group.
+    .accessibilityElement(children: .contain)
   }
 
   private func press(_ key: String) {

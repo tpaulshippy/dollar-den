@@ -172,6 +172,12 @@ public func claimQuickAddInbox(
   /// Siri: "Log coffee in Dollar Den". Amount + category name; the request
   /// lands in `QuickAddInbox` and the app materializes it on next activate
   /// (no store access from the intent process — one creation path only).
+  ///
+  /// Two Siri surfaces: this iOS 17+ intent files SILENTLY (rows appear on
+  /// next launch, unresolvable names surface via the sheet's inbox notice);
+  /// the iOS 16+ `LogCoffeeIntent` instead PREFILLS the visible amount-first
+  /// sheet for on-screen confirm. They coexist (independent transports) —
+  /// see the precedence note on `LogCoffeeIntent`.
   @available(iOS 17, *)
   public struct LogExpenseIntent: AppIntent {
     public static var title: LocalizedStringResource = "Log expense"
@@ -196,7 +202,9 @@ public func claimQuickAddInbox(
     }
 
     public func perform() async throws -> some IntentResult & ProvidesDialog {
-      let cents = Int((amount * 100).rounded())
+      // Half-up (`.toNearestOrAwayFromZero`, same as `Money.parseCents` /
+      // `centsFromCanonical`) so $x.xx5 rounds the way the register does.
+      let cents = Int((amount * 100).rounded(.toNearestOrAwayFromZero))
       let request = QuickAddRequest(
         amountCents: cents,
         categoryName: category.trimmingCharacters(in: .whitespacesAndNewlines),

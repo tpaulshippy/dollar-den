@@ -11,6 +11,10 @@ public struct TransactionsView: View {
   /// Defaults to a fresh router for previews and legacy call sites.
   @ObservedObject var router: DenRouter
   @State private var showingAdd = false
+  @State private var showingQuickAdd = false
+  @State private var quickAddPayee = ""
+  @State private var quickAddCents: Int? = nil
+  @State private var singleUndo: (id: UUID, payee: String)? = nil
   @State private var searchText = ""
   @State private var debouncedSearch = ""
   @State private var recents = RecentSearches()
@@ -220,6 +224,18 @@ public struct TransactionsView: View {
                   .contentMargins(.bottom, 88, for: .scrollContent)
                 }
               }
+              if singleUndo != nil, !selectMode {
+                SingleUndoBanner(
+                  message: singleUndo.map { "Trashed \($0.payee)" } ?? "Trashed",
+                  onUndo: {
+                    if let undone = singleUndo { store.restoreTransaction(id: undone.id) }
+                    singleUndo = nil
+                  },
+                  onDismiss: { singleUndo = nil }
+                )
+                .padding(.horizontal)
+                .padding(.bottom, 4)
+              }
               if let lastUndo {
                 BulkUndoBanner(
                   appliedCount: lastUndo.undo.appliedCount,
@@ -239,6 +255,9 @@ public struct TransactionsView: View {
                   onDelete: {
                     let undo = store.bulkDelete(ids: Array(selection.ids))
                     selection.removeAll()
+                    // A bulk op supersedes any pending single-row undo so
+                    // both banners never stack.
+                    singleUndo = nil
                     // Empty selections apply nothing — no banner, or "0
                     // transactions updated" would read as a real result.
                     if undo.appliedCount > 0 { lastUndo = (undo, "trashed") }
@@ -246,16 +265,19 @@ public struct TransactionsView: View {
                   onClear: { cleared in
                     let undo = store.bulkSetCleared(ids: Array(selection.ids), cleared: cleared)
                     selection.removeAll()
+                    singleUndo = nil
                     if undo.appliedCount > 0 { lastUndo = (undo, cleared ? "cleared" : "uncleared") }
                   },
                   onRecategorize: { categoryID in
                     let undo = store.bulkRecategorize(ids: Array(selection.ids), categoryID: categoryID)
                     selection.removeAll()
+                    singleUndo = nil
                     if undo.appliedCount > 0 { lastUndo = (undo, "recategorized") }
                   },
                   onReassign: { accountID in
                     let undo = store.bulkReassignAccount(ids: Array(selection.ids), accountID: accountID)
                     selection.removeAll()
+                    singleUndo = nil
                     if undo.appliedCount > 0 { lastUndo = (undo, "reassigned") }
                   }
                 )
@@ -263,9 +285,17 @@ public struct TransactionsView: View {
             }
           }
         }
-        if !selectMode, lastUndo == nil, !store.aliveTransactions.isEmpty {
+        // Amount-first quick-add (plan 03): the FAB is one-thumb away — but
+        // never over the empty register (the inline Add button owns that
+        // state) and never over an undo banner.
+        // It yields while an undo banner is up (banners sit below the List
+        // in normal flow, outside scroll content, so the content margin
+        // can't protect them).
+        if !selectMode, lastUndo == nil, singleUndo == nil, !store.aliveTransactions.isEmpty {
           Button {
-            showingAdd = true
+            quickAddPayee = ""
+            quickAddCents = nil
+            showingQuickAdd = true
           } label: {
             Image(systemName: "plus")
               .font(.title2.bold())
@@ -281,7 +311,7 @@ public struct TransactionsView: View {
           // List in normal flow, outside scroll content, so the 88pt
           // content margin can't protect it).
           .accessibilityLabel("Add transaction")
-          .accessibilityHint("Log spending, income, or a transfer")
+          .accessibilityHint("Log spending quickly. More options for transfer, split, check.")
         }
       }
       // Search stays attached at the top level (not on the List branch), so the
@@ -309,11 +339,15 @@ public struct TransactionsView: View {
               }
             }
           } else {
-            Button { showingAdd = true } label: {
+            Button {
+              quickAddPayee = ""
+              quickAddCents = nil
+              showingQuickAdd = true
+            } label: {
               Label("Add transaction", systemImage: "plus")
             }
             .accessibilityLabel("Add transaction")
-            .accessibilityHint("Log spending, income, or a transfer")
+            .accessibilityHint("Log spending quickly. More options for transfer, split, check.")
           }
         }
         ToolbarItem(placement: .automatic) {
@@ -321,11 +355,22 @@ public struct TransactionsView: View {
           // the Trash pill did). Trash itself moved to the list footer.
           if !selectMode, !store.aliveTransactions.isEmpty {
             Button("Select") {
+              // Entering select mode clears any pending single-row undo so
+              // both banners never render together.
+              singleUndo = nil
               selectMode = true
               selection.removeAll()
             }
           }
         }
+      }
+      .sheet(isPresented: $showingQuickAdd) {
+        QuickAddSheet(
+          store: store, presetPayee: quickAddPayee, presetCents: quickAddCents,
+          onMoreOptions: { showingAdd = true },
+          onOpenBudget: {
+            DispatchQueue.main.async { router.tab = .budget }
+          })
       }
       .sheet(isPresented: $showingAdd) {
         TransactionEntrySheet(
@@ -351,6 +396,11 @@ public struct TransactionsView: View {
         }
       }
       .onAppear(perform: consumeEditRequest)
+      .onAppear {
+        // Cold-start launches (P1-3): a request staged before hosts existed
+        // is claimed by the visible tab on appear.
+        claimQuickAdd()
+      }
       .onChange(of: router.editTransactionID) { _, _ in consumeEditRequest() }
       .sheet(item: $detailTransaction) { tx in
         NavigationStack {
@@ -382,6 +432,9 @@ public struct TransactionsView: View {
           selectMode = false
           selection.removeAll()
         }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .quickAddRequested)) { _ in
+        claimQuickAdd()
       }
     }
   }
@@ -422,7 +475,13 @@ public struct TransactionsView: View {
         )
         .accessibilityHint("Show transaction details")
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-          Button(role: .destructive) { store.trashTransaction(id: tx.id) } label: {
+          Button(role: .destructive) {
+            // Replace semantics: a second swipe-to-delete while a banner is
+            // pending overwrites `singleUndo` — the older row stays
+            // recoverable via Trash; only its one-tap banner is gone.
+            singleUndo = (tx.id, tx.payee)
+            store.trashTransaction(id: tx.id)
+          } label: {
             Label("Trash", systemImage: "trash")
           }
           Button { editingTransaction = tx } label: {
@@ -507,6 +566,18 @@ public struct TransactionsView: View {
     if let tx = store.transactions.first(where: { $0.id == id }) {
       editingTransaction = tx
     }
+  }
+
+  /// Claim a staged quick-add launch (P1-3): only the visible tab's host
+  /// claims, so hidden tabs never arm stale sheets. A sheet already open
+  /// PRESERVES the payload for the next open (never drain mid-add).
+  private func claimQuickAdd() {
+    guard router.tab == .track else { return }
+    guard !showingQuickAdd else { return }
+    guard let req = QuickAddLaunchInbox.claim() else { return }
+    quickAddPayee = req.payee
+    quickAddCents = req.cents
+    showingQuickAdd = true
   }
 
   /// Transient deep-link chip (plan 14 §2): explains which filter opened

@@ -80,7 +80,7 @@ public struct MonthlyPlanView: View {
         .tag(DenTab.today)
       BudgetHomeView(
         store: store, outbox: outbox, coordinator: coordinator,
-        onSelectMonth: onSelectMonth
+        onSelectMonth: onSelectMonth, router: router
       )
       .tabItem { Label("Budget", systemImage: "chart.pie") }
       .tag(DenTab.budget)
@@ -121,6 +121,10 @@ public struct BudgetHomeView: View {
   @ObservedObject var outbox: OutboxStore
   var coordinator: MonthStore?
   var onSelectMonth: ((String) -> Void)?
+  /// Shared tab router (plan 03 quick-add claim): optional so previews and
+  /// legacy call sites keep compiling; without it the Budget host never
+  /// claims staged launches (Today/Track still cover them).
+  @ObservedObject var router: DenRouter = DenRouter()
   @State private var editingIncome = false
   @State private var editingCategory: BudgetCategory?
   @State private var coveringCategory: BudgetCategory?
@@ -153,15 +157,23 @@ public struct BudgetHomeView: View {
   @State private var compactRows = false
   @State private var showBalancerPreview = false
   @State private var showCoverAllSheet = false
+  // Plan 03 quick-add (global +): amount-first entry without a tab switch.
+  @State private var showingQuickAdd = false
+  @State private var quickAddPayee = ""
+  @State private var quickAddCents: Int? = nil
+  /// Full entry escape hatch for the quick-add "More options" link (Track
+  /// parity): transfers, splits, and checks live in `TransactionEntrySheet`.
+  @State private var showingFullEntry = false
 
   public init(
     store: BudgetStore, outbox: OutboxStore, coordinator: MonthStore? = nil,
-    onSelectMonth: ((String) -> Void)? = nil
+    onSelectMonth: ((String) -> Void)? = nil, router: DenRouter = DenRouter()
   ) {
     self.store = store
     self.outbox = outbox
     self.coordinator = coordinator
     self.onSelectMonth = onSelectMonth
+    self.router = router
   }
 
   /// View-level undo payload (plan 11 §4.2): the last deleted group or
@@ -174,6 +186,19 @@ public struct BudgetHomeView: View {
   /// First unsettled failure across the snapshot and outbox stores, if any.
   private var syncErrorMessage: String? {
     store.lastLoadError ?? outbox.lastLoadError ?? outbox.lastPersistError
+  }
+
+  /// Claim a staged quick-add launch (P1-3): only when Budget is the
+  /// visible tab, so hidden tabs never arm stale sheets. Locked (closed)
+  /// months never claim — the sheet is read-only there. A sheet already
+  /// open PRESERVES the payload for the next open (never drain mid-add).
+  private func claimQuickAdd() {
+    guard router.tab == .budget, !isLocked else { return }
+    guard !showingQuickAdd else { return }
+    guard let req = QuickAddLaunchInbox.claim() else { return }
+    quickAddPayee = req.payee
+    quickAddCents = req.cents
+    showingQuickAdd = true
   }
 
   public var body: some View {
@@ -190,6 +215,22 @@ public struct BudgetHomeView: View {
         #endif
         .toolbar {
         ToolbarItem(placement: .primaryAction) {
+          // Global + (plan 03): amount-first quick-add without a tab switch.
+          Button {
+            quickAddPayee = ""
+            quickAddCents = nil
+            showingQuickAdd = true
+          } label: {
+            Label("Add transaction", systemImage: "plus")
+          }
+          .accessibilityLabel("Add transaction")
+          .accessibilityHint("Log spending quickly. More options for transfer, split, check.")
+          .disabled(isLocked)
+        }
+        // Single .primaryAction (P0): the budget-structure menu rides
+        // .secondaryAction alongside Reorder — two .primaryAction items
+        // collide on narrow widths.
+        ToolbarItem(placement: .secondaryAction) {
           Menu {
             Button { showingAddGroup = true } label: {
               Label("Add group", systemImage: "folder.badge.plus")
@@ -225,6 +266,25 @@ public struct BudgetHomeView: View {
         await loadDraftPreview()
       }
       .onChange(of: syncErrorMessage) { _, _ in errorBannerDismissed = false }
+      .sheet(isPresented: $showingQuickAdd) {
+        QuickAddSheet(
+          store: store, presetPayee: quickAddPayee, presetCents: quickAddCents,
+          onMoreOptions: { showingFullEntry = true })
+      }
+      .sheet(isPresented: $showingFullEntry) {
+        TransactionEntrySheet(
+          store: store,
+          onGoAccounts: {
+            showingFullEntry = false
+            DispatchQueue.main.async { router.tab = .accounts }
+          })
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .quickAddRequested)) { _ in
+        claimQuickAdd()
+      }
+      .onAppear {
+        claimQuickAdd()
+      }
       .sheet(isPresented: $editingIncome) {
         EditIncomeSheet(store: store)
       }

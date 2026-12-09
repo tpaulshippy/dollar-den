@@ -46,6 +46,9 @@ import SwiftUI
 ///   engine instead of minting one per tap.
 @main
 public struct DollarDenApp: App {
+  #if os(iOS)
+    @UIApplicationDelegateAdaptor(QuickActionDelegate.self) private var quickActionDelegate
+  #endif
   @StateObject private var session: SessionManager
   @State private var householdID: String
   @State private var ready = false
