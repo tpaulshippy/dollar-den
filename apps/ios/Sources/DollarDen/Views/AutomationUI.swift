@@ -919,7 +919,7 @@ public struct SchedulesRailCard: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12)))
+        .fill(Color.denCard))
     .sheet(isPresented: $showingNew) {
       NavigationStack {
         ScheduleEditorSheet(

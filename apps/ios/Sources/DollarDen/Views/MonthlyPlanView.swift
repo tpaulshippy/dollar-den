@@ -424,6 +424,7 @@ public struct BudgetHomeView: View {
           denScroll(proxy, to: "overspent", reduceMotion: reduceMotion)
         }
       }
+      .background(Color.denBase)
     }
   }
 
@@ -723,7 +724,7 @@ public struct BudgetHomeView: View {
       }
       .background(
         RoundedRectangle(cornerRadius: 12)
-          .fill(Color.denCardSubtle)
+          .fill(Color.denCard)
       )
     }
   }
@@ -904,7 +905,7 @@ public struct BudgetHomeView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 10)
-        .fill(Color.denCardSubtle)
+        .fill(Color.denCard)
     )
   }
 

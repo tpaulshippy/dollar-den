@@ -987,7 +987,7 @@ public struct PaycheckTimelineView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
     .accessibilityElement(children: .contain)
   }
@@ -1116,7 +1116,7 @@ public struct PaycheckTimelineView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 10)
-        .fill(Color.secondary.opacity(0.08))
+        .fill(Color.denCard)
     )
     .accessibilityLabel(
       "\(check.name), \(Money.string(cents: check.amountCents)), bills \(Money.string(cents: allocated)), safe to spend \(Money.string(cents: safe))")
@@ -1155,8 +1155,10 @@ public struct BalancerPreviewSheet: View {
 
   public var body: some View {
     NavigationStack {
-      previewContent
-        .navigationTitle("Auto-Assign preview")
+      ScrollView {
+        previewContent
+      }
+      .navigationTitle("Auto-Assign preview")
         .toolbar {
           ToolbarItem(placement: .cancellationAction) {
             Button("Close") { dismiss() }
@@ -1169,6 +1171,7 @@ public struct BalancerPreviewSheet: View {
           }
         }
     }
+    .denFullCard()
   }
 
   private func apply() {
@@ -1272,22 +1275,24 @@ public struct OverspendCoverSheet: View {
 
   public var body: some View {
     NavigationStack {
-      Group {
-        if overspent.isEmpty {
-          VStack(spacing: 8) {
-            Image(systemName: "checkmark.circle")
-              .font(.largeTitle)
-              .foregroundStyle(.green)
-            Text("Nothing overspent")
-              .font(.headline)
-            Text("Every dollar's spoken for 🎉")
-              .font(.footnote)
-              .foregroundStyle(.secondary)
+      ScrollView {
+        Group {
+          if overspent.isEmpty {
+            VStack(spacing: 8) {
+              Image(systemName: "checkmark.circle")
+                .font(.largeTitle)
+                .foregroundStyle(.green)
+              Text("Nothing overspent")
+                .font(.headline)
+              Text("Every dollar's spoken for 🎉")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 32)
+          } else {
+            coverContent
           }
-          .frame(maxWidth: .infinity)
-          .padding(.vertical, 32)
-        } else {
-          coverContent
         }
       }
       .navigationTitle("Cover the gap")
@@ -1297,6 +1302,7 @@ public struct OverspendCoverSheet: View {
         }
       }
     }
+    .denFullCard()
   }
 
   /// Sheet content without navigation chrome (screenshot harness renders

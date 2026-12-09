@@ -127,6 +127,7 @@ public struct InsightsView: View {
       // ("Budgeted vs spent" on a fresh household) must clear the tab bar /
       // home indicator instead of clipping at the edge.
       .contentMargins(.bottom, 24, for: .scrollContent)
+      .background(Color.denBase)
       .navigationTitle("Insights")
       .task(id: trendReloadKey) {
         await load()
@@ -395,7 +396,7 @@ public struct InsightsView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
     .accessibilityElement(children: .combine)
     .accessibilityLabel(
@@ -510,7 +511,7 @@ public struct InsightsView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -590,7 +591,7 @@ public struct InsightsView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -643,7 +644,7 @@ public struct InsightsView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -701,7 +702,7 @@ public struct InsightsView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -759,7 +760,7 @@ public struct InsightsView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 

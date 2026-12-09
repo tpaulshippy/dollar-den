@@ -274,20 +274,20 @@ public struct SettingsView: View {
             icon: "textformat.size", title: "Larger Text",
             active: sizeCategory.isAccessibilityCategory,
             activeText: "On",
-            hint: "Extra-large type is on — sheets expand full-card so nothing clips."
+            hint: "Accessibility text sizes are on — sheets are full-card so large text scrolls instead of clipping."
           )
           DisplayBadgeRow(
             icon: "moon.fill", title: "Dark Interface",
             active: colorScheme == .dark,
             activeText: "On",
-            hint: "True-black theme is active — pure-black base with elevated cards."
+            hint: "Your system is in Dark Mode — cards sit on a pure-black base."
           )
           DisplayBadgeRow(
             icon: "figure.stand", title: "Reduced Motion",
             active: reduceMotion,
             activeText: "On",
-            hint: "Animations are off — jumps replace scrolls and transitions.")
-          Text("These follow your system settings — change them in iOS Settings → Accessibility → Display.")
+            hint: "Reduce Motion is on — jumps replace scrolls and transitions in the app.")
+          Text("Text and motion follow iOS Settings → Accessibility; appearance follows Settings → Display & Brightness.")
             .font(.footnote)
             .foregroundStyle(.secondary)
         }

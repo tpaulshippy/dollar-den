@@ -99,7 +99,6 @@ public struct AccountDetailView: View {
       NavigationStack {
         BudgetItemDetailSheet(store: store, categoryID: categoryID)
       }
-      .denFullCard()
     }
   }
 

@@ -117,7 +117,7 @@ public struct MonthSwitcherView: View {
         .padding(.vertical, 8)
         .background(
           RoundedRectangle(cornerRadius: 10)
-            .fill(Color.secondary.opacity(0.12))
+            .fill(Color.denCard)
         )
         .contentShape(RoundedRectangle(cornerRadius: 10))
       }
@@ -243,9 +243,7 @@ public struct RolloverPreviewCard: View {
           .font(.subheadline)
           .accessibilityElement(children: .combine)
           .accessibilityLabel(
-            discreet
-              ? "\(row.name), carryover amount hidden"
-              : "\(row.name), carryover \(Money.string(cents: row.amount))")
+            "\(row.name), carryover \(Money.string(cents: row.amount))")
         }
       }
       Divider()
@@ -258,9 +256,7 @@ public struct RolloverPreviewCard: View {
       .font(.subheadline)
       .accessibilityElement(children: .combine)
       .accessibilityLabel(
-        discreet
-          ? "Held income moving in, amount hidden"
-          : "Held income moving in, \(Money.string(cents: preview.heldIncomeTotal))")
+        "Held income moving in, \(Money.string(cents: preview.heldIncomeTotal))")
       HStack {
         Text("New planned income")
         Spacer()
@@ -270,9 +266,7 @@ public struct RolloverPreviewCard: View {
       .font(.subheadline.bold())
       .accessibilityElement(children: .combine)
       .accessibilityLabel(
-        discreet
-          ? "New planned income, amount hidden"
-          : "New planned income, \(Money.string(cents: preview.newPlannedIncome))")
+        "New planned income, \(Money.string(cents: preview.newPlannedIncome))")
       Button {
         onConfirm()
       } label: {

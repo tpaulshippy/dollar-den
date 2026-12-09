@@ -344,6 +344,7 @@ public struct TodayView: View {
       ScrollView {
         contentStack
       }
+      .background(Color.denBase)
       .navigationTitle("Today")
       .toolbar {
         ToolbarItem(placement: .secondaryAction) {

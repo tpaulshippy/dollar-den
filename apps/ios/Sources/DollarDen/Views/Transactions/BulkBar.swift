@@ -143,7 +143,7 @@ public struct BulkUndoBanner: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.denCard)
+        .fill(Color.denCardSubtle)
     )
     // Not `.combine`: with `.contain` above, Undo and Dismiss stay
     // separately reachable for VoiceOver.

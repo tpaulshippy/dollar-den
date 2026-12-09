@@ -55,7 +55,6 @@ public struct AccountListView: View {
               detailAccountID = nil
             }
           }
-          .denFullCard()
         }
     }
   }
@@ -67,6 +66,7 @@ public struct AccountListView: View {
     ScrollView {
       listStack
     }
+    .background(Color.denBase)
   }
 
   /// The accounts column without scrolling chrome, for the harness
@@ -165,7 +165,7 @@ public struct AccountListView: View {
     }
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.denCardSubtle)
+        .fill(Color.denCard)
     )
   }
 
@@ -445,7 +445,7 @@ public struct AccountDifferenceCard: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 10)
-        .fill(Color.denCardSubtle)
+        .fill(Color.denCard)
     )
     .sheet(isPresented: $assigning) {
       AssignFundsSheet(store: store, accountID: account.id)
@@ -454,7 +454,6 @@ public struct AccountDifferenceCard: View {
       NavigationStack {
         BudgetItemDetailSheet(store: store, categoryID: categoryID)
       }
-      .denFullCard()
     }
   }
 
