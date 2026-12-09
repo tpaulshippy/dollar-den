@@ -86,18 +86,35 @@ public enum MonthEditError: Error, Equatable {
   case unknownMonth(monthKey: String)
 }
 
-/// One category's carried leftover in a rollover preview.
+/// One category's carried leftover in a rollover preview (plan 10 §2,
+/// per-category choice plan 01 §5).
 public struct CarriedAmount: Equatable {
   public var categoryID: UUID
   public var name: String
-  /// `max(0, remaining)` for carryover categories, else 0.
+  /// Signed carry: `carryPositive` yields `max(0, remaining)`, `carryNegative`
+  /// yields `min(0, remaining)`, `reset` carries are omitted (never listed).
   public var amount: Int
+  /// Which rule produced this carry (plan 01 §5).
+  public var mode: RolloverCarryMode
 
-  public init(categoryID: UUID, name: String, amount: Int) {
+  public init(categoryID: UUID, name: String, amount: Int, mode: RolloverCarryMode = .carryPositive) {
     self.categoryID = categoryID
     self.name = name
     self.amount = amount
+    self.mode = mode
   }
+}
+
+/// Per-category rollover carry choice (plan 01 §5): what the draft month
+/// inherits from this month's leftover (`remaining = planned − spent`).
+public enum RolloverCarryMode: String, Codable, Equatable {
+  /// Carry the leftover when positive (funds' classic lane); drop debt.
+  case carryPositive
+  /// Carry the debt when negative (overspend bites next month's plan);
+  /// drop positive leftovers.
+  case carryNegative
+  /// Start fresh: carry nothing either way.
+  case reset
 }
 
 /// Rollover preview (plan 10 §2): reviewable before the month goes live.
@@ -111,17 +128,26 @@ public struct RolloverPreview: Equatable {
   public var heldIncomeTotal: Int
   /// New month's derived planned income (cloned expectations, holds released).
   public var newPlannedIncome: Int
+  /// Debt that did NOT survive the draft floor (P1-4-arch): `carryNegative`
+  /// bites the draft's planned, floored at zero
+  /// (`planned = max(0, planned + carry)`), so when the debt exceeds the
+  /// plan the remainder is silently forgiven. Surfaced here (cents) so the
+  /// review UI can warn; the draft itself still floors (flooring behavior
+  /// unchanged — TODO: carry the remainder as an explicit IOU row instead of
+  /// forgiving it).
+  public var uncoveredDebtTotal: Int
 
   public init(
     sourceMonthKey: String, newMonthKey: String,
     carried: [CarriedAmount] = [], heldIncomeTotal: Int = 0,
-    newPlannedIncome: Int = 0
+    newPlannedIncome: Int = 0, uncoveredDebtTotal: Int = 0
   ) {
     self.sourceMonthKey = sourceMonthKey
     self.newMonthKey = newMonthKey
     self.carried = carried
     self.heldIncomeTotal = heldIncomeTotal
     self.newPlannedIncome = newPlannedIncome
+    self.uncoveredDebtTotal = uncoveredDebtTotal
   }
 }
 
@@ -349,20 +375,61 @@ public final class MonthStore: ObservableObject {
   // MARK: - Rollover
 
   /// Reviewable rollover computation (no writes): structure preview for the
-  /// month after `sourceKey`.
+  /// month after `sourceKey`. Per-category choices (plan 01 §5) default to
+  /// the legacy rule — carryover categories carry positive leftovers,
+  /// everything else resets — so existing callers are unaffected.
   public func previewRollover(from sourceKey: String) async throws -> RolloverPreview? {
-    guard let nextKey = MonthKeys.next(sourceKey) else { return nil }
-    let source = try await open(sourceKey)
-    return Self.previewRollover(source: source, newMonthKey: nextKey)
+    try await previewRollover(from: sourceKey, choices: [:])
   }
 
-  static func previewRollover(source: BudgetStore, newMonthKey: String) -> RolloverPreview {
+  /// Reviewable rollover computation with per-category carry choices.
+  public func previewRollover(
+    from sourceKey: String, choices: [UUID: RolloverCarryMode]
+  ) async throws -> RolloverPreview? {
+    guard let nextKey = MonthKeys.next(sourceKey) else { return nil }
+    let source = try await open(sourceKey)
+    return Self.previewRollover(source: source, newMonthKey: nextKey, choices: choices)
+  }
+
+  static func previewRollover(
+    source: BudgetStore, newMonthKey: String, choices: [UUID: RolloverCarryMode] = [:]
+  ) -> RolloverPreview {
     var carried: [CarriedAmount] = []
+    var uncoveredDebt = 0
     for group in source.month.groups {
-      for cat in group.categories where cat.carryover {
-        let amount = max(0, cat.planned - cat.spent)
-        if amount > 0 {
-          carried.append(CarriedAmount(categoryID: cat.id, name: cat.name, amount: amount))
+      // Income groups never carry (P2-1): their activity is money IN
+      // (received), never leftover — carrying it would double-count income
+      // through the draft plan.
+      guard !group.isIncomeGroup else { continue }
+      for cat in group.categories {
+        // Default preserves the legacy lane: carryover categories carry
+        // positive leftovers, everything else resets.
+        let mode = choices[cat.id] ?? (cat.carryover ? .carryPositive : .reset)
+        let remaining = cat.planned - cat.spent
+        let amount: Int
+        switch mode {
+        case .carryPositive:
+          amount = max(0, remaining)
+        case .carryNegative:
+          amount = min(0, remaining)
+        case .reset:
+          amount = 0
+        }
+        // Zero-amount carries are OMITTED, not listed (plan 01 §5): an
+        // explicit `reset` and a `carry*` that nets to zero produce the same
+        // empty entry — the draft treats both as "start fresh", and the
+        // review UI shows only nonzero moves.
+        if amount != 0 {
+          carried.append(CarriedAmount(
+            categoryID: cat.id, name: cat.name, amount: amount, mode: mode))
+          // Debt-floor remainder (P1-4-arch): the draft floors
+          // `planned = max(0, planned + carry)`, so a `carryNegative` debt
+          // larger than the plan is partly forgiven. Track the forgiven
+          // remainder here so the preview/draft mismatch is visible instead
+          // of silent (the draft still floors — TODO above).
+          if mode == .carryNegative, cat.planned + amount < 0 {
+            uncoveredDebt += -(cat.planned + amount)
+          }
         }
       }
     }
@@ -377,7 +444,7 @@ public final class MonthStore: ObservableObject {
     return RolloverPreview(
       sourceMonthKey: source.month.monthKey, newMonthKey: newMonthKey,
       carried: carried, heldIncomeTotal: source.heldForNextMonthTotal,
-      newPlannedIncome: newPlannedIncome)
+      newPlannedIncome: newPlannedIncome, uncoveredDebtTotal: uncoveredDebt)
   }
 
   /// Create the next month as a `draft` (idempotent: an existing descriptor
@@ -388,16 +455,33 @@ public final class MonthStore: ObservableObject {
   /// Enqueues the descriptor + cloned expectation/fund rows for sync.
   @discardableResult
   public func createNextMonth(from sourceKey: String) async throws -> BudgetStore {
+    try await createNextMonth(from: sourceKey, choices: [:])
+  }
+
+  /// Draft creation with per-category carry choices (plan 01 §5): a
+  /// `carryNegative` debt reduces the draft's planned (floored at zero), so
+  /// the debt choice surfaces in the rollover draft; `reset` starts fresh.
+  @discardableResult
+  public func createNextMonth(
+    from sourceKey: String, choices: [UUID: RolloverCarryMode]
+  ) async throws -> BudgetStore {
     guard let nextKey = MonthKeys.next(sourceKey) else {
       throw MonthEditError.unknownMonth(monthKey: sourceKey)
     }
     if descriptor(for: nextKey) != nil {
       // Idempotent draft creation: the second creator converges onto the
       // existing descriptor instead of duplicating structure.
+      // (P1-6-arch) First-writer-wins: whichever device's descriptor lands
+      // first owns the draft's structure/expectations/funds; the loser's
+      // `choices` are in-memory-only and are DROPPED (never persisted,
+      // never synced — there is no choices envelope). A second creator with
+      // different choices still converges onto the first draft; surfacing
+      // the divergence (e.g. re-previewing the existing draft against local
+      // choices) is future work.
       return try await open(nextKey)
     }
     let source = try await open(sourceKey)
-    let preview = Self.previewRollover(source: source, newMonthKey: nextKey)
+    let preview = Self.previewRollover(source: source, newMonthKey: nextKey, choices: choices)
     let carriedByID = Dictionary(
       preview.carried.map { ($0.categoryID, $0.amount) },
       uniquingKeysWith: { _, new in new })
@@ -407,7 +491,8 @@ public final class MonthStore: ObservableObject {
         categories: group.categories.map { cat in
           BudgetCategory(
             id: cat.id, name: cat.name,
-            planned: cat.planned + (carriedByID[cat.id] ?? 0), spent: 0,
+            // Negative carries (debt) bite the draft plan, floored at zero.
+            planned: max(0, cat.planned + (carriedByID[cat.id] ?? 0)), spent: 0,
             carryover: cat.carryover, isHidden: cat.isHidden)
         })
     }
