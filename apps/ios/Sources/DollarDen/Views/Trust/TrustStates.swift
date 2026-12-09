@@ -103,7 +103,7 @@ public struct EmptyState: View {
     .padding(.horizontal)
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
     // Contain, never combine: action buttons must stay separately
     // activatable for VoiceOver (main's inline empty states used 44pt
