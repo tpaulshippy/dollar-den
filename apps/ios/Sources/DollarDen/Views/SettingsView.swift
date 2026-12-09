@@ -275,7 +275,6 @@ public struct SettingsView: View {
           // the LabeledContent label/value pair.
           LabeledContent("Version", value: Self.appVersion)
             .accessibilityLabel("App version \(Self.appVersion)")
-          PhilosophyCard()
         }
         Section("Display & Motion") {
           DisplayBadgeRow(
@@ -353,36 +352,6 @@ public struct SettingsView: View {
           }
         }
       }
-  }
-
-  /// Trust philosophy + tip jar (lane A): Dollar Den is free, with no
-  /// login wall, no gated tabs, and no paywall onboarding. Tips are
-  /// strictly optional and never unlock features. Public so the
-  /// screenshot harness can render it standalone (`ImageRenderer`
-  /// cannot host the Settings `NavigationStack`).
-  public struct PhilosophyCard: View {
-    public init() {}
-    public var body: some View {
-      VStack(alignment: .leading, spacing: 8) {
-        Label("Free forever, tip jar supported", systemImage: "heart")
-          .font(.subheadline.bold())
-          .foregroundStyle(.primary)
-          .accessibilityAddTraits(.isHeader)
-        Text("Every tab is free — budgeting should never sit behind a paywall or a login screen. If Dollar Den helps, a tip keeps it going.")
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-        // Plain-text URL, not a Link: there is no tipping backend, and a
-        // dead control would be worse than copy (also renderer-safe).
-        Text("Learn more or leave a tip: dollarden.app")
-          .font(.footnote.bold())
-          .foregroundStyle(.blue)
-        Text("Tips are optional and unlock nothing.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-      .padding(.vertical, 4)
-      .accessibilityLabel("Philosophy. Free forever, tip jar supported. Tips are optional and unlock nothing.")
-    }
   }
 
   // MARK: - v2 sync helpers

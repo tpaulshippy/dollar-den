@@ -280,10 +280,18 @@ public struct TodayView: View {
   /// Full entry escape hatch for the quick-add "More options" link (Track
   /// parity): transfers, splits, and checks live in `TransactionEntrySheet`.
   @State private var showingFullEntry = false
-  /// Mirrors `Onboarding.seenKey` so marking seen re-renders the card away.
-  @AppStorage("den.dollar.onboardingSeen") private var onboardingSeen = false
+  /// Bumped by onboarding actions (skip/fund/sample/discard) to force a
+  /// re-read of the scoped `Onboarding` predicates. The scoped seen key
+  /// (household + month) cannot mirror through `@AppStorage`, and a skip
+  /// alone publishes no store change to re-render on.
+  @State private var onboardingRevision = 0
   /// Local preview toggle — static rows, no store writes until "Use sample".
   @State private var showingSamplePreview = false
+  /// Discard confirmation, hosted on the sample banner.
+  @State private var showingDiscardConfirmation = false
+  /// VoiceOver focus target: the banner heading, claimed right after
+  /// "Use this sample" morphs the welcome card into the dashboard + banner.
+  @AccessibilityFocusState private var sampleBannerFocused: Bool
 
   public init(store: BudgetStore, coordinator: MonthStore? = nil, router: DenRouter) {
     self.store = store
@@ -307,23 +315,28 @@ public struct TodayView: View {
     coordinator?.descriptors.filter { $0.state == .draft }.map(\.monthKey).max()
   }
 
-  private var isNewHousehold: Bool {
-    store.month.groups.isEmpty && store.month.plannedIncome == 0
-      && store.transactions.isEmpty
+  /// First-run mode: a brand-new household whose owner has not yet
+  /// funded, sampled, or skipped. Closed months never show onboarding.
+  private var showWelcome: Bool {
+    _ = onboardingRevision
+    guard !store.isClosed else { return false }
+    return Onboarding.isNewHousehold(for: store)
+      && !Onboarding.hasSeen(for: store)
+      && !Onboarding.hasSample(for: store)
   }
 
-  /// The welcome card shows for a brand-new household until the owner
-  /// funds, samples, or skips — and stays (in sample-loaded mode) while
-  /// a seeded sample exists, so Discard is always one tap away.
-  private var showWelcome: Bool {
-    if Onboarding.hasSample { return true }
-    return !onboardingSeen && isNewHousehold
+  /// Sample-loaded mode: the normal dashboard renders, topped by a slim
+  /// banner with Discard — no welcome card, no Fund, no Skip.
+  private var showSampleBanner: Bool {
+    _ = onboardingRevision
+    guard !store.isClosed else { return false }
+    return Onboarding.hasSample(for: store)
   }
 
   private func dismissWelcome() {
     showingSamplePreview = false
-    Onboarding.markSeen()
-    onboardingSeen = true
+    Onboarding.markSeen(for: store)
+    onboardingRevision += 1
   }
 
   private var heroSpend: SafeSpend {
@@ -365,8 +378,8 @@ public struct TodayView: View {
       .background(Color.denBase)
       .navigationTitle("Today")
       .toolbar {
-        // Skip-anywhere: dismiss from the nav bar without scrolling to
-        // the card (mirrors the card-level Skip for VoiceOver reach).
+        // The one canonical Skip (first-run mode only): dismiss from the
+        // nav bar without scrolling to the card.
         if showWelcome {
           ToolbarItem(placement: .cancellationAction) {
             Button("Skip") { dismissWelcome() }
@@ -518,6 +531,9 @@ public struct TodayView: View {
         welcomeCard
         Spacer(minLength: 60)
       } else {
+        if showSampleBanner {
+          sampleBanner
+        }
         greetingHeader
         safeSpendHero(hero)
         heatmapCard(days: days)
@@ -942,62 +958,97 @@ public struct TodayView: View {
     }
   }
 
+  /// Sample-loaded banner (lane A): slim strip over the normal dashboard
+  /// while a seeded sample lives in the shared budget. Discard is the only
+  /// action here — no Fund, no Skip — and it asks first.
+  private var sampleBanner: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Sample household is loaded")
+        .font(.headline)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityFocused($sampleBannerFocused)
+      Text("This sample is part of your shared household budget — discarding it removes it on all your devices. Envelopes and transactions you added yourself are kept, and spending you filed into sample envelopes is moved to your own envelopes, not deleted.")
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      Button(role: .destructive) {
+        showingDiscardConfirmation = true
+      } label: {
+        Text("Discard sample")
+          .font(.footnote.bold())
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityHint("Remove the sample household everywhere. Your own envelopes and transactions are kept.")
+    }
+    .padding()
+    .background(
+      RoundedRectangle(cornerRadius: 12)
+        .fill(Color.denCard)
+    )
+    .confirmationDialog(
+      "Remove the sample household?",
+      isPresented: $showingDiscardConfirmation,
+      titleVisibility: .visible
+    ) {
+      Button("Discard sample", role: .destructive) {
+        Onboarding.discardSample(store: store)
+        onboardingRevision += 1
+        showingDiscardConfirmation = false
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("Envelopes and transactions you added yourself are kept. Spending you filed into sample envelopes is moved to your own envelopes, not deleted. This removes the sample on all your devices.")
+    }
+  }
+
   /// First-run trust (lane A): no login wall, straight into tracking.
-  /// One-tap "Fund your first envelope", a reversible sample-household
-  /// preview with discard, and skip from the card or the nav bar.
+  /// One-tap "Fund your first envelope" and a reversible sample-household
+  /// preview; Skip lives only in the nav bar (see `showWelcome`).
   private var welcomeCard: some View {
-    VStack(spacing: 12) {
-      Image(systemName: "sunrise")
+    VStack(spacing: 10) {
+      Image(systemName: "calendar.circle")
         .font(.largeTitle)
         .foregroundStyle(.secondary)
         .accessibilityHidden(true)
       Text("\(dayGreeting())! Let's set up your Den.")
         .font(.headline)
         .accessibilityAddTraits(.isHeader)
-      Text("Start with planned income in the Budget tab, log spending in Track, and come back here for a daily glance.")
+      Text("One tap sets up $3,000 planned income and a $400 Groceries envelope — or peek at a sample first. Log spending in Track, and come back here for a daily glance.")
         .font(.footnote)
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.center)
-      Button("Fund your first envelope") {
+      // EmptyState prominent recipe (TrustStates): 44pt frame inside the
+      // label, system bordered-prominent paint — no custom fill.
+      Button {
         Onboarding.fundFirstEnvelope(store: store)
-        onboardingSeen = true
+        onboardingRevision += 1
         router.tab = .budget
+      } label: {
+        Label("Fund your first envelope", systemImage: "plus.circle")
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
       }
-      .font(.subheadline.bold())
-      .foregroundStyle(.white)
-      .padding(.horizontal, 20)
-      .padding(.vertical, 10)
-      .background(RoundedRectangle(cornerRadius: 10).fill(Color.green))
+      .buttonStyle(.borderedProminent)
+      .accessibilityHint("Set up planned income and a Groceries envelope, then open the Budget tab")
+      Button {
+        showingSamplePreview.toggle()
+      } label: {
+        Text(showingSamplePreview ? "Hide sample preview" : "Preview a sample household")
+          .font(.footnote.bold())
+          .foregroundStyle(.blue)
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
+      }
       .buttonStyle(.plain)
-      .frame(minHeight: 44)
-      .accessibilityHint("Create $3,000 planned income and a $400 Groceries envelope, then open the Budget tab")
-      if Onboarding.hasSample {
-        Button("Discard sample household", role: .destructive) {
-          Onboarding.discardSample(store: store)
-        }
-        .font(.footnote.bold())
-        .accessibilityHint("Remove the seeded sample groups and transactions")
-        Text("The sample is in your budget now — discard anytime, nothing you add yourself is touched.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .multilineTextAlignment(.center)
-      } else {
-        Button(showingSamplePreview ? "Hide sample preview" : "Preview a sample household") {
-          showingSamplePreview.toggle()
-        }
-        .font(.footnote.bold())
-        .foregroundStyle(.blue)
-        .buttonStyle(.plain)
-        .accessibilityHint("Show what a filled household looks like, without changing your budget")
-      }
-      if showingSamplePreview, !Onboarding.hasSample {
+      .accessibilityHint(
+        showingSamplePreview
+          ? "Hide the sample preview. Nothing has changed in your budget."
+          : "Show what a filled household looks like, without changing your budget")
+      if showingSamplePreview {
         samplePreviewCard
       }
-      Button("Skip for now") { dismissWelcome() }
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .buttonStyle(.plain)
-        .accessibilityHint("Dismiss the welcome card")
     }
     .frame(maxWidth: .infinity)
     .padding(.vertical, 24)
@@ -1006,60 +1057,77 @@ public struct TodayView: View {
       RoundedRectangle(cornerRadius: 12)
         .fill(Color.denCard)
     )
-    // No container-level label: every action carries its own label/hint
-    // and must stay separately reachable for VoiceOver.
+    // Contain, never combine, and no container-level label: every action
+    // carries its own label/hint and stays separately reachable.
+    .accessibilityElement(children: .contain)
   }
 
-  /// Static sample preview — display only; "Use this sample" seeds the
-  /// store (reversible via Discard).
+  /// Static sample preview — display only; "Use this sample" adds the
+  /// sample to the shared budget (removable anytime from the banner).
   private var samplePreviewCard: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text("Sample household · $\(Onboarding.samplePreviewIncome / 100) planned")
-        .font(.subheadline.bold())
+      Text("Sample household · \(Money.string(cents: Onboarding.samplePreviewIncome)) planned")
+        .font(.headline)
         .accessibilityAddTraits(.isHeader)
       ForEach(Onboarding.samplePreviewRows, id: \.name) { row in
         HStack {
           Text(row.name)
             .font(.footnote)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
           Spacer()
           Text("\(Money.string(cents: row.spent)) of \(Money.string(cents: row.planned))")
             .font(.footnote)
             .monospacedDigit()
             .foregroundStyle(.secondary)
+            .fixedSize(horizontal: true, vertical: true)
         }
         .accessibilityLabel("\(row.name), spent \(Money.string(cents: row.spent)) of \(Money.string(cents: row.planned))")
       }
       Divider()
+      Text("Recent sample spending")
+        .font(.footnote.bold())
       ForEach(Onboarding.samplePreviewTransactions, id: \.payee) { tx in
         HStack {
           Text(tx.payee)
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .font(.footnote)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
           Spacer()
           Text(Money.string(cents: tx.amount))
-            .font(.caption)
+            .font(.footnote)
             .monospacedDigit()
             .foregroundStyle(.secondary)
+            .fixedSize(horizontal: true, vertical: true)
         }
+        .accessibilityLabel("\(tx.payee), \(Money.string(cents: tx.amount))")
       }
-      Button("Use this sample") {
+      Button {
         Onboarding.loadSample(store: store)
-        onboardingSeen = true
+        onboardingRevision += 1
         showingSamplePreview = false
+        // The welcome card morphs into dashboard + banner; claim VoiceOver
+        // focus on the banner heading once it has rendered.
+        DispatchQueue.main.async { sampleBannerFocused = true }
+      } label: {
+        Text("Use this sample")
+          .font(.footnote.bold())
+          .foregroundStyle(.green)
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
       }
-      .font(.footnote.bold())
-      .foregroundStyle(.green)
       .buttonStyle(.plain)
       .padding(.top, 4)
-      .accessibilityHint("Seed the sample household into your budget. Discard anytime.")
-      Text("Just a look — nothing lands in your budget until you tap Use this sample.")
-        .font(.caption)
+      .accessibilityHint("Add this sample to your budget. Discard anytime.")
+      Text("Just a look — nothing lands in your budget until you tap Use this sample. Loading adds it to your shared household budget and syncs it to your other devices; discarding removes it everywhere.")
+        .font(.footnote)
         .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
     }
     .padding()
     .background(
-      RoundedRectangle(cornerRadius: 10)
-        .fill(Color.secondary.opacity(0.08))
+      RoundedRectangle(cornerRadius: 12)
+        .fill(Color.denCardSubtle)
     )
   }
 }
