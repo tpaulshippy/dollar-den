@@ -45,10 +45,11 @@ public enum WorkHours {
   }
 
   /// Hours of work for `cents` at `hourlyWageCents`/hour. `nil` when the
-  /// wage is missing or non-positive (never divide by zero).
+  /// wage is missing or non-positive (never divide by zero). Negative
+  /// cents (a refund-heavy total) clamp to 0h rather than "-1.2h".
   public static func hours(cents: Int, hourlyWageCents: Int?) -> Double? {
     guard let wage = hourlyWageCents, wage > 0 else { return nil }
-    return Double(cents) / Double(wage)
+    return Double(max(cents, 0)) / Double(wage)
   }
 
   /// "2.4h" (one decimal, locale-independent); "—" when there is no usable wage.
@@ -58,9 +59,10 @@ public enum WorkHours {
   }
 
   /// "Spent $48.00 = 2.4h of work" or `nil` when no wage is set.
+  /// Negative cents clamp to $0.00 / 0.0h (same clamp as `hours`).
   public static func costLine(label: String, cents: Int, hourlyWageCents: Int?) -> String? {
     guard hours(cents: cents, hourlyWageCents: hourlyWageCents) != nil else { return nil }
-    return "\(label) \(Money.string(cents: cents)) = \(formatted(cents: cents, hourlyWageCents: hourlyWageCents)) of work"
+    return "\(label) \(Money.string(cents: max(cents, 0))) = \(formatted(cents: cents, hourlyWageCents: hourlyWageCents)) of work"
   }
 }
 
@@ -97,8 +99,9 @@ public enum SpendHeatmap {
   }
 
   /// GitHub-style buckets: 0 for no spend, else quartiles of the month's
-  /// max day (1: ≤25%, 2: ≤50%, 3: ≤75%, 4: above). Deterministic; pinned
-  /// by `TrustDelightTests`.
+  /// max day. Thresholds match TodayView.heatBucket (≥25%→2, ≥50%→3,
+  /// ≥75%→4) via direct reuse below. Deterministic; pinned by
+  /// `TrustDelightTests`.
   public static func levels(curve: [PacePoint]) -> [HeatDay] {
     let sorted = curve.sorted(by: { $0.day < $1.day })
     let daily = daySpend(curve: sorted)
@@ -109,12 +112,10 @@ public enum SpendHeatmap {
   }
 
   public static func level(spend: Int, maxDay: Int) -> Int {
-    guard spend > 0, maxDay > 0 else { return 0 }
-    let frac = Double(spend) / Double(maxDay)
-    if frac <= 0.25 { return 1 }
-    if frac <= 0.50 { return 2 }
-    if frac <= 0.75 { return 3 }
-    return 4
+    // Reuse Today's bucket verbatim (public, same signature shape):
+    // thresholds are ≥25%→2, ≥50%→3, ≥75%→4, 0 for no spend. One
+    // definition, no drift between the two heatmaps.
+    heatBucket(cents: spend, maxCents: maxDay)
   }
 }
 
@@ -137,32 +138,77 @@ public struct QuizQuestion: Equatable {
 }
 
 public enum AwarenessQuiz {
+  /// Shared Q1 / within-plan math: categorized + unassigned register spend
+  /// plus expunged unassigned cents (spend whose rows were expunged but
+  /// whose dollars still left the month). Both `questions` (Q1) and the
+  /// card's `isWithinPlan` go through here so they can never drift.
+  public static func spentForPlan(
+    month: BudgetMonth, transactions: [BudgetTransaction],
+    expungedUnassignedCents: Int = 0
+  ) -> Int {
+    EnvelopeMath.totalSpentIncludingUnassigned(month, transactions: transactions)
+      + expungedUnassignedCents
+  }
+
+  public static func isWithinPlan(
+    month: BudgetMonth, transactions: [BudgetTransaction],
+    expungedUnassignedCents: Int = 0
+  ) -> Bool {
+    spentForPlan(
+      month: month, transactions: transactions,
+      expungedUnassignedCents: expungedUnassignedCents)
+      <= EnvelopeMath.totalPlanned(month)
+  }
+
   /// Three month-aware questions built read-only from the month + register:
   /// within-plan, biggest category, ready-to-place. Option order rotates
   /// deterministically off the month key so the answer isn't always first.
   /// Falls back to envelope-literacy questions when the month has fewer
-  /// than two expense categories.
+  /// than two visible expense candidates, no spend, a tie for biggest, or
+  /// fewer than two distinct (normalized) candidate names.
   public static func questions(
-    month: BudgetMonth, transactions: [BudgetTransaction]
+    month: BudgetMonth, transactions: [BudgetTransaction],
+    expungedUnassignedCents: Int = 0
   ) -> [QuizQuestion] {
     let planned = EnvelopeMath.totalPlanned(month)
-    let spent = EnvelopeMath.totalSpentIncludingUnassigned(
-      month, transactions: transactions)
+    let spent = spentForPlan(
+      month: month, transactions: transactions,
+      expungedUnassignedCents: expungedUnassignedCents)
     let expenseCats = month.groups.filter { !$0.isIncomeGroup }.flatMap(\.categories)
-    guard expenseCats.count >= 2 else { return literacyFallback() }
-    let tops = expenseCats.sorted(by: { $0.spent > $1.spent }).prefix(3).map { $0 }
-    // Distinct names only: duplicate category names would render identical
-    // options (one tap right, its twin wrong). Fall back when fewer than
-    // two unique names remain.
+    // Q2 candidates exclude hidden categories: a hidden row is collapsed
+    // out of the default Budget list, so quizzing on it names a category
+    // the user cannot see in the main flow.
+    let visible = expenseCats.filter { !$0.isHidden }
+    guard visible.count >= 2 else { return literacyFallback() }
+    guard (visible.map(\.spent).max() ?? 0) > 0 else { return literacyFallback() }
+    let sorted = visible.sorted(by: { $0.spent > $1.spent })
+    // Dedup BEFORE the limit (normalized trim+casefold): walking the
+    // sorted candidates and taking the first per normalized name until 3
+    // options means a duplicate name can't eat a slot and shrink Q2 to
+    // fewer (or duplicate-looking) options. Fall back when fewer than two
+    // unique names remain or the top two distinct candidates tie on spent
+    // (no single "biggest" answer).
     var seenNames = Set<String>()
-    let uniqueTops = tops.filter { seenNames.insert($0.name).inserted }
-    guard uniqueTops.count >= 2 else { return literacyFallback() }
-    let left = month.plannedIncome - planned
+    var uniqueCandidates: [BudgetCategory] = []
+    for cat in sorted {
+      if uniqueCandidates.count >= 3 { break }
+      if seenNames.insert(Self.normalizedCategoryName(cat.name)).inserted {
+        uniqueCandidates.append(cat)
+      }
+    }
+    guard uniqueCandidates.count >= 2 else { return literacyFallback() }
+    guard uniqueCandidates[0].spent != uniqueCandidates[1].spent else {
+      return literacyFallback()
+    }
+    // EnvelopeMath.leftToAssign == plannedIncome − totalPlanned (verified
+    // in Models.swift) — reuse it instead of re-deriving `left` inline.
+    let left = EnvelopeMath.leftToAssign(month)
     // Stable rotation seed (FNV-1a over the month key): `String.hashValue`
     // is per-process randomized, so it would reshuffle options every launch.
     let rotation = Self.rotationSeed(monthKey: month.monthKey)
 
-    // Q1 — within plan?
+    // Q1 — within plan? (`within` via spentForPlan above — the identical
+    // formula the card's isWithinPlan uses.)
     let within = spent <= planned
     let q1Options = ["Yes, within plan", "No, over plan"]
     let q1 = QuizQuestion(
@@ -172,9 +218,9 @@ public enum AwarenessQuiz {
       correctIndex: (within ? q1Options.firstIndex(of: "Yes, within plan")! : q1Options.firstIndex(of: "No, over plan")!)
         .advancedForRotation(count: q1Options.count, by: rotation))
 
-    // Q2 — biggest category.
-    let names = uniqueTops.map(\.name)
-    let correctName = uniqueTops.first?.name ?? names[0]
+    // Q2 — biggest category (first sorted distinct candidate).
+    let names = uniqueCandidates.map(\.name)
+    let correctName = uniqueCandidates.first?.name ?? names[0]
     let q2 = QuizQuestion(
       id: 1,
       prompt: "Which category spent the most this month?",
@@ -182,23 +228,16 @@ public enum AwarenessQuiz {
       correctIndex: names.firstIndex(of: correctName)!
         .advancedForRotation(count: names.count, by: rotation &+ 1))
 
-    // Q3 — ready to place. Distractors are sorted (a Set's order is
-    // nondeterministic) and options sort numerically pre-format (formatted
-    // strings would sort lexicographically: "$1,000" < "$950").
-    let distractors = Array(
-      Set([
-        left + 5_000, left - 3_000, left + 10_000, left - 1_000, left + 1_000,
-      ]).subtracting([left]).sorted().prefix(2))
-    // Defensive: tiny months can collapse distractors — top up so there
-    // are always 3 distinct values.
-    var q3Values = Array(Set([left] + distractors))
-    var pad = 2_000
-    while q3Values.count < 3 {
-      let candidate = left + pad
-      if !q3Values.contains(candidate) { q3Values.append(candidate) }
-      pad += 1_000
-    }
-    let q3Options = Array(q3Values.sorted().prefix(3)).map { Money.string(cents: $0) }
+    // Q3 — ready to place: one distractor below and one above the correct
+    // amount, magnitudes seed-varied (deterministic off the rotation seed
+    // so a month always shows the same options). Positive offsets keep
+    // all three values distinct and ≠ left by construction. Options sort
+    // numerically pre-format (formatted strings would sort
+    // lexicographically: "$1,000" < "$950").
+    let aboveOffset = [1_000, 2_500, 5_000][Int(rotation % 3)]
+    let belowOffset = [1_000, 3_000, 5_000][Int((rotation / 3) % 3)]
+    let q3Values = [left - belowOffset, left, left + aboveOffset].sorted()
+    let q3Options = q3Values.map { Money.string(cents: $0) }
     let q3 = QuizQuestion(
       id: 2,
       prompt: "How much is still ready to place?",
@@ -206,6 +245,11 @@ public enum AwarenessQuiz {
       correctIndex: q3Options.firstIndex(of: Money.string(cents: left))!
         .advancedForRotation(count: q3Options.count, by: rotation &+ 2))
     return [q1, q2, q3]
+  }
+
+  /// Trim + casefold key for Q2 dedup (" Groceries " ≡ "groceries").
+  static func normalizedCategoryName(_ name: String) -> String {
+    name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
   }
 
   /// Stable FNV-1a seed over the month key (see above: no `hashValue`).
@@ -255,41 +299,197 @@ public enum AwarenessQuiz {
   public static func streakKey() -> String { "dd.quizStreak" }
   public static func bestKey() -> String { "dd.quizBestStreak" }
   public static func lastMonthKey() -> String { "dd.quizLastMonth" }
+  public static func countedMonthsKey() -> String { "dd.quizCountedMonths" }
 
-  /// Pure streak step (Duolingo-style): only a month's first PASSING
-  /// completion extends the streak — a failing attempt never consumes the
-  /// month, and replays (pass or fail) never move it, so a bad retry can't
-  /// wipe progress. A first completion with 2+ correct extends; below 2
-  /// resets to zero. Returns `(streak, best)`.
+  /// Hard cap for a stored streak (saturating, never wraps/overflows).
+  static let maxStreak = 100_000
+
+  static func clampedStreakValue(_ value: Int) -> Int {
+    min(max(value, 0), maxStreak)
+  }
+
+  /// Persisted streak snapshot: current run, best run, the last month that
+  /// counted a pass, and every month that has counted (most recent 36,
+  /// lexicographic YYYY-MM order — which is chronological for valid keys).
+  /// Init clamps current/best to 0…100000 and normalizes backward compat:
+  /// a `lastPassMonth` with no counted list is treated as counted.
+  public struct StreakState: Equatable {
+    public var current: Int
+    public var best: Int
+    public var lastPassMonth: String?
+    public var countedMonths: [String]
+
+    public init(
+      current: Int, best: Int, lastPassMonth: String? = nil,
+      countedMonths: [String] = []
+    ) {
+      self.current = AwarenessQuiz.clampedStreakValue(current)
+      self.best = AwarenessQuiz.clampedStreakValue(best)
+      var counted = Array(Set(countedMonths)).sorted()
+      if counted.isEmpty, let lastPassMonth {
+        counted = [lastPassMonth]
+      }
+      self.countedMonths = counted
+      self.lastPassMonth = lastPassMonth ?? counted.max()
+    }
+  }
+
+  /// Previous calendar month for a `YYYY-MM` key ("2027-01" → "2026-12").
+  /// Pure; malformed keys (wrong shape, month outside 1…12) → nil, so a
+  /// bad key simply never extends a streak and never crashes.
+  public static func predecessor(monthKey: String) -> String? {
+    let parts = monthKey.split(separator: "-", omittingEmptySubsequences: false)
+    guard parts.count == 2,
+      parts[0].count == 4, parts[1].count == 2,
+      let year = Int(parts[0]), let month = Int(parts[1]),
+      year >= 1, (1...12).contains(month)
+    else { return nil }
+    if month == 1 {
+      return String(format: "%04d-%02d", year - 1, 12)
+    }
+    return String(format: "%04d-%02d", year, month - 1)
+  }
+
+  /// Alias spelling for `predecessor(monthKey:)`.
+  public static func predecessor(of monthKey: String) -> String? {
+    predecessor(monthKey: monthKey)
+  }
+
+  /// Displayed streak for `currentMonthKey`: the stored run only counts
+  /// while it is live — its last pass must be the current month or the
+  /// month immediately before it. Anything older (or no pass yet) reads 0
+  /// even though `best` is retained. Pure.
+  public static func effectiveCurrent(
+    current: Int, lastPassMonth: String?, currentMonthKey: String
+  ) -> Int {
+    guard let lastPassMonth,
+      lastPassMonth == currentMonthKey
+        || lastPassMonth == predecessor(monthKey: currentMonthKey)
+    else { return 0 }
+    return clampedStreakValue(current)
+  }
+
+  /// State-taking form of `effectiveCurrent(current:lastPassMonth:…)`.
+  public static func effectiveCurrent(
+    state: StreakState, currentMonthKey: String
+  ) -> Int {
+    effectiveCurrent(
+      current: state.current, lastPassMonth: state.lastPassMonth,
+      currentMonthKey: currentMonthKey)
+  }
+
+  /// Pure streak step (coherent monthly rule):
+  /// - Only a pass (≥2 correct) for the CURRENT month counts — a
+  ///   non-current monthKey changes nothing.
+  /// - A failure for the current month changes nothing: it neither resets
+  ///   nor consumes the month, so an eventual same-month pass extends via
+  ///   the predecessor rule below.
+  /// - An eligible uncounted pass extends by 1 (saturating at 100000) when
+  ///   the last counted pass was the immediately preceding month, else it
+  ///   starts a new run at 1. `best` tracks the max. The month is marked
+  ///   counted (stored list capped to the most recent 36).
+  /// - An already-counted month never moves the streak again, whatever
+  ///   the score or order (replay/revisit-proof).
+  /// `currentMonthKey` is threaded in so the step stays pure/testable;
+  /// `recordCompletion` supplies the device-clock default.
   public static func nextStreak(
-    current: Int, best: Int, lastMonth: String?, monthKey: String, correct: Int
-  ) -> (streak: Int, best: Int) {
-    if lastMonth == monthKey { return (current, max(best, current)) }
-    guard correct >= 2 else { return (0, best) }
-    let streak = current + 1
-    return (streak, max(best, streak))
+    current: Int, best: Int, lastPassMonth: String?, countedMonths: [String],
+    monthKey: String, correct: Int, currentMonthKey: String
+  ) -> (streak: Int, best: Int, lastPassMonth: String?, countedMonths: [String]) {
+    let state = StreakState(
+      current: current, best: best, lastPassMonth: lastPassMonth,
+      countedMonths: countedMonths)
+    let unchanged = (state.current, state.best, state.lastPassMonth, state.countedMonths)
+    guard monthKey == currentMonthKey, correct >= 2,
+      !state.countedMonths.contains(monthKey)
+    else { return unchanged }
+    let extends = state.lastPassMonth != nil
+      && state.lastPassMonth == predecessor(monthKey: monthKey)
+    let newCurrent = extends ? min(state.current + 1, maxStreak) : 1
+    let newBest = max(state.best, newCurrent)
+    var newCounted = Array(Set(state.countedMonths + [monthKey])).sorted()
+    if newCounted.count > 36 {
+      newCounted = Array(newCounted.suffix(36))
+    }
+    return (newCurrent, newBest, newCounted.max(), newCounted)
   }
 
-  public static func loadStreak(defaults: UserDefaults = .standard) -> (streak: Int, best: Int, lastMonth: String?) {
-    (
-      defaults.integer(forKey: streakKey()),
-      defaults.integer(forKey: bestKey()),
-      defaults.string(forKey: lastMonthKey()))
+  /// State-taking form of the pure step (same rule, `StreakState` in/out).
+  public static func nextStreak(
+    state: StreakState, monthKey: String, correct: Int, currentMonthKey: String
+  ) -> StreakState {
+    let next = nextStreak(
+      current: state.current, best: state.best,
+      lastPassMonth: state.lastPassMonth, countedMonths: state.countedMonths,
+      monthKey: monthKey, correct: correct, currentMonthKey: currentMonthKey)
+    return StreakState(
+      current: next.streak, best: next.best, lastPassMonth: next.lastPassMonth,
+      countedMonths: next.countedMonths)
   }
 
-  /// Record a completion; returns the new `(streak, best)`.
+  public static func loadStreakState(
+    defaults: UserDefaults = .standard
+  ) -> StreakState {
+    let current = clampedStreakValue(defaults.integer(forKey: streakKey()))
+    let best = clampedStreakValue(defaults.integer(forKey: bestKey()))
+    let last = defaults.string(forKey: lastMonthKey())
+    if let counted = defaults.stringArray(forKey: countedMonthsKey()) {
+      // Key present (possibly empty): it is authoritative. StreakState
+      // still treats a lone lastMonth as counted for legacy rows that
+      // were somehow written with an empty counted list.
+      return StreakState(
+        current: current, best: best, lastPassMonth: last ?? counted.max(),
+        countedMonths: counted)
+    }
+    // Backward compat: pre-countedMonths installs only have lastMonth —
+    // treat that month as the one counted pass.
+    return StreakState(
+      current: current, best: best, lastPassMonth: last,
+      countedMonths: last.map { [$0] } ?? [])
+  }
+
+  public static func loadStreak(
+    defaults: UserDefaults = .standard
+  ) -> (streak: Int, best: Int, lastMonth: String?, countedMonths: [String]) {
+    let state = loadStreakState(defaults: defaults)
+    return (state.current, state.best, state.lastPassMonth, state.countedMonths)
+  }
+
+  /// Device-clock current month (view-side default for `recordCompletion`;
+  /// kept in this scope so the parameter name can shadow the global).
+  private static func liveCurrentMonthKey() -> String {
+    currentMonthKey()
+  }
+
+  /// Record a completion; returns the resulting streak state. Persists
+  /// ONLY when an eligible pass actually counts (current month, ≥2
+  /// correct, not already counted) — failures, non-current months, and
+  /// replays leave UserDefaults untouched. `currentMonthKey` may be
+  /// threaded explicitly (tests); nil uses the device clock.
   @discardableResult
   public static func recordCompletion(
-    monthKey: String, correct: Int, defaults: UserDefaults = .standard
-  ) -> (streak: Int, best: Int) {
-    let (current, best, last) = loadStreak(defaults: defaults)
+    monthKey: String, correct: Int, currentMonthKey: String? = nil,
+    defaults: UserDefaults = .standard
+  ) -> (streak: Int, best: Int, lastPassMonth: String?, countedMonths: [String]) {
+    let resolvedCurrent = currentMonthKey ?? liveCurrentMonthKey()
+    let loaded = loadStreakState(defaults: defaults)
     let next = nextStreak(
-      current: current, best: best, lastMonth: last, monthKey: monthKey,
-      correct: correct)
-    defaults.set(next.streak, forKey: streakKey())
-    defaults.set(next.best, forKey: bestKey())
-    if correct >= 2 { defaults.set(monthKey, forKey: lastMonthKey()) }
-    return next
+      current: loaded.current, best: loaded.best,
+      lastPassMonth: loaded.lastPassMonth, countedMonths: loaded.countedMonths,
+      monthKey: monthKey, correct: correct, currentMonthKey: resolvedCurrent)
+    let nextState = StreakState(
+      current: next.streak, best: next.best, lastPassMonth: next.lastPassMonth,
+      countedMonths: next.countedMonths)
+    guard nextState != loaded else {
+      return (loaded.current, loaded.best, loaded.lastPassMonth, loaded.countedMonths)
+    }
+    defaults.set(nextState.current, forKey: streakKey())
+    defaults.set(nextState.best, forKey: bestKey())
+    if let lastPass = nextState.lastPassMonth {
+      defaults.set(lastPass, forKey: lastMonthKey())
+    }
+    defaults.set(nextState.countedMonths, forKey: countedMonthsKey())
+    return (nextState.current, nextState.best, nextState.lastPassMonth, nextState.countedMonths)
   }
 }
 
@@ -357,13 +557,10 @@ public struct WorkHoursCard: View {
   public var spent: Int
   public var planned: Int
 
-  /// Screenshot-harness overrides (same precedent as `previewScore`):
-  /// render as if the toggle/wage were set without touching defaults.
-  public var previewEnabled: Bool? = nil
-  public var previewWageCents: Int? = nil
-
   // Per-device memory via `WorkHours` (same precedent as `LensMemory`):
   // loaded once, saved on every change — never synced, never cached.
+  // (The screenshot harness seeds these UserDefaults keys directly, so no
+  // preview override init is needed.)
   @State private var enabled = WorkHours.loadEnabled()
   @State private var wageCents = WorkHours.loadWageCents() ?? 0
 
@@ -372,19 +569,8 @@ public struct WorkHoursCard: View {
     self.planned = planned
   }
 
-  /// Harness/preview init: render as if the toggle/wage were set without
-  /// touching defaults (taps become no-ops).
-  public init(spent: Int, planned: Int, previewEnabled: Bool, previewWageCents: Int?) {
-    self.spent = spent
-    self.planned = planned
-    self.previewEnabled = previewEnabled
-    self.previewWageCents = previewWageCents
-  }
-
-  private var effectiveEnabled: Bool { previewEnabled ?? enabled }
   private var wage: Int? {
-    let raw = previewWageCents ?? wageCents
-    return raw > 0 ? raw : nil
+    wageCents > 0 ? wageCents : nil
   }
 
   /// Common US hourly rates for the preset chips (cents/hour).
@@ -403,15 +589,14 @@ public struct WorkHoursCard: View {
         Spacer()
         DelightSwitch(
           isOn: Binding(
-            get: { effectiveEnabled },
+            get: { enabled },
             set: { newValue in
-              guard previewEnabled == nil else { return }
               enabled = newValue
               WorkHours.saveEnabled(newValue)
             }),
           label: "Show amounts as hours of work")
       }
-      if effectiveEnabled {
+      if enabled {
         if let wage {
           if spent == 0 && planned == 0 {
             // Fresh/thin household (paceCard's empty-state precedent): no
@@ -445,7 +630,6 @@ public struct WorkHoursCard: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 110))], spacing: 8) {
           ForEach(Self.wagePresets, id: \.self) { preset in
             Button {
-              guard previewWageCents == nil else { return }
               wageCents = preset
               WorkHours.saveWageCents(preset)
             } label: {
@@ -482,7 +666,6 @@ public struct WorkHoursCard: View {
           .foregroundStyle(.secondary)
         if wage != nil {
           Button {
-            guard previewWageCents == nil else { return }
             wageCents = 0
             WorkHours.saveWageCents(nil)
           } label: {
@@ -823,6 +1006,10 @@ public struct AwarenessQuizCard: View {
   /// `preloadedTrend`): when non-nil the card renders the result state
   /// with this score instead of the interactive flow.
   public var previewScore: Int?
+  /// Expunged unassigned spend (dollars whose rows were expunged). Feeds
+  /// Q1 via the shared `AwarenessQuiz.spentForPlan` formula. Default 0 so
+  /// harness/preview call sites that predate it keep compiling untouched.
+  public var expungedUnassignedCents: Int
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
@@ -831,6 +1018,13 @@ public struct AwarenessQuizCard: View {
   @State private var done = false
   @State private var streak = 0
   @State private var best = 0
+  @State private var lastPassMonth: String?
+  /// Questions frozen at Start: while started/done the card renders and
+  /// scores this snapshot, so a mid-quiz sync/month-data change can't
+  /// swap questions out from under the answers. Empty until Start (and
+  /// cleared on month change), which is also what lets the previewScore
+  /// path fall back to live questions.
+  @State private var frozenQuestions: [QuizQuestion] = []
 
   // NOTE(focus): `@AccessibilityFocusState`/`accessibilityFocused` was
   // tried here first, but in the CPU ImageRenderer the focused element
@@ -842,16 +1036,25 @@ public struct AwarenessQuizCard: View {
 
   public init(
     monthKey: String, month: BudgetMonth, transactions: [BudgetTransaction],
-    previewScore: Int? = nil
+    previewScore: Int? = nil, expungedUnassignedCents: Int = 0
   ) {
     self.monthKey = monthKey
     self.month = month
     self.transactions = transactions
     self.previewScore = previewScore
+    self.expungedUnassignedCents = expungedUnassignedCents
   }
 
+  private var liveQuestions: [QuizQuestion] {
+    AwarenessQuiz.questions(
+      month: month, transactions: transactions,
+      expungedUnassignedCents: expungedUnassignedCents)
+  }
+
+  /// Frozen snapshot once started; live derivation before Start (and for
+  /// the previewScore result path, which never starts).
   private var questions: [QuizQuestion] {
-    AwarenessQuiz.questions(month: month, transactions: transactions)
+    frozenQuestions.isEmpty ? liveQuestions : frozenQuestions
   }
 
   private var correct: Int { AwarenessQuiz.score(questions: questions, answers: answers) }
@@ -861,10 +1064,21 @@ public struct AwarenessQuizCard: View {
   private var isLiveMonth: Bool { monthKey == currentMonthKey() }
 
   /// Same inputs as Q1: the perfect-score "under budget" line may only
-  /// claim that when the month actually is within plan.
+  /// claim that when the month actually is within plan. Shared helper —
+  /// identical formula (incl. expunged) to Q1's, by construction.
   private var isWithinPlan: Bool {
-    EnvelopeMath.totalSpentIncludingUnassigned(month, transactions: transactions)
-      <= EnvelopeMath.totalPlanned(month)
+    AwarenessQuiz.isWithinPlan(
+      month: month, transactions: transactions,
+      expungedUnassignedCents: expungedUnassignedCents)
+  }
+
+  /// Header streak: stored run only while live (last pass is the current
+  /// month or its predecessor); older runs read 0 and the header falls
+  /// back to best-only copy.
+  private var effectiveStreak: Int {
+    AwarenessQuiz.effectiveCurrent(
+      current: streak, lastPassMonth: lastPassMonth,
+      currentMonthKey: currentMonthKey())
   }
 
   // Small-text accent colors: system green/orange/blue on the card are
@@ -890,11 +1104,11 @@ public struct AwarenessQuizCard: View {
           .accessibilityAddTraits(.isHeader)
         Spacer()
         if best > 0 {
-          if streak > 0 {
-            Text("🔥 \(streak)-month streak")
+          if effectiveStreak > 0 {
+            Text("🔥 \(effectiveStreak)-month streak")
               .font(.caption.bold())
               .foregroundStyle(quizOrange)
-              .accessibilityLabel("Streak, \(streak) months. Best \(best).")
+              .accessibilityLabel("Streak, \(effectiveStreak) months. Best \(best).")
           } else {
             // Reset streak: show the best-ever without a "0-month streak".
             Text("Best streak: \(best) months")
@@ -914,8 +1128,12 @@ public struct AwarenessQuizCard: View {
           .font(.footnote)
           .foregroundStyle(.secondary)
         Button {
+          // Freeze this run's questions: later register/month changes
+          // must not re-derive questions under the user's answers.
+          frozenQuestions = liveQuestions
+          answers = [nil, nil, nil]
           started = true
-          if let first = questions.first {
+          if let first = frozenQuestions.first {
             announceToVoiceOver("Quiz started. Question 1: \(first.prompt)")
           }
         } label: {
@@ -934,9 +1152,12 @@ public struct AwarenessQuizCard: View {
         }
         Button {
           done = true
-          let result = AwarenessQuiz.recordCompletion(monthKey: monthKey, correct: correct)
+          let result = AwarenessQuiz.recordCompletion(
+            monthKey: monthKey, correct: correct,
+            currentMonthKey: currentMonthKey())
           streak = result.streak
           best = result.best
+          lastPassMonth = result.lastPassMonth
           // Haptic is not motion: fires on a perfect score even with
           // Reduce Motion on (only the confetti burst is gated on it).
           if correct == questions.count {
@@ -966,6 +1187,15 @@ public struct AwarenessQuizCard: View {
       let loaded = AwarenessQuiz.loadStreak()
       streak = loaded.streak
       best = loaded.best
+      lastPassMonth = loaded.lastMonth
+    }
+    .onChange(of: monthKey) { _, _ in
+      // A different month invalidates any in-flight run: drop the frozen
+      // snapshot with the answers so the new month starts clean.
+      started = false
+      done = false
+      answers = [nil, nil, nil]
+      frozenQuestions = []
     }
   }
 

@@ -163,7 +163,8 @@ public struct InsightsView: View {
       trendCard
       AwarenessQuizCard(
         monthKey: store.month.monthKey, month: store.month,
-        transactions: store.transactions)
+        transactions: store.transactions,
+        expungedUnassignedCents: store.expungedUnassignedCents)
       leaderboardCard(leaders: leaders)
       balancesCard
       savedReportsCard
