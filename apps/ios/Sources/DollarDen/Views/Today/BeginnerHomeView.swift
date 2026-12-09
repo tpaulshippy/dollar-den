@@ -69,16 +69,18 @@ private enum BeginnerWalletKind: String, CaseIterable, Identifiable {
   }
 }
 
-/// Find-or-create the "Goals" group, then a fund category whose planned
-/// amount is `alreadySavedCents` (so `fundBalance` — the category leftover —
-/// reads as "already saved" without any beginner-only store).
+/// Find-or-create the "Goals" group, then a fund category with a target.
+/// `planned` stays 0: encoding "already saved" as planned would inflate
+/// plan totals and double-count on carryover rollover (planned_new =
+/// planned_old + carry). Saved progress therefore starts at $0 and grows
+/// only when money is actually assigned to the envelope.
 @MainActor
 @discardableResult
 private func beginnerCreateGoal(
-  store: BudgetStore, name: String, targetCents: Int, alreadySavedCents: Int
+  store: BudgetStore, name: String, targetCents: Int
 ) -> Bool {
   let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-  guard !trimmed.isEmpty, targetCents > 0, alreadySavedCents >= 0 else { return false }
+  guard !trimmed.isEmpty, targetCents > 0 else { return false }
   let groupID =
     store.month.groups.first(where: {
       $0.name.localizedCaseInsensitiveCompare("Goals") == .orderedSame
@@ -86,7 +88,7 @@ private func beginnerCreateGoal(
     ?? store.addGroup(name: "Goals")
   guard let groupID,
     let categoryID = store.addCategory(
-      groupID: groupID, name: trimmed, planned: alreadySavedCents)
+      groupID: groupID, name: trimmed, planned: 0)
   else { return false }
   store.setFundState(
     categoryID: categoryID, isFund: true, targetAmount: targetCents)
@@ -223,8 +225,13 @@ public struct BeginnerHomeView: View {
 
   private var plannedCents: Int { EnvelopeMath.totalPlanned(store.month) }
   private var spentCents: Int {
+    // Include the expunge ledger exactly like `MonthDigest.spent`, so
+    // this lens and the full app agree on the month's totals after an
+    // Undo (wallet reverses; historical spent stays — permanent-delete
+    // semantics app-wide).
     EnvelopeMath.totalSpentIncludingUnassigned(
       store.month, transactions: store.transactions)
+      + store.expungedUnassignedCents
   }
 
   private var levels: [BeginnerLevel] {
@@ -1189,6 +1196,16 @@ private struct BeginnerOnboardingView: View {
   }
 
   private func createWallet(kind: BeginnerWalletKind, nicknameRaw: String, balance: Int) -> UUID? {
+    // Back-navigation / stale onboarding state must never mint a second
+    // wallet behind the user's back: reuse the first open beginner wallet.
+    if let existing = store.openAccounts.first(where: {
+      $0.kind == .banking || $0.kind == .cash
+    }) {
+      createdNickname = existing.nickname
+      createdBalanceCents = store.currentBalance(accountID: existing.id) ?? existing.startingBalance
+      defaultWalletIDString = existing.id.uuidString
+      return existing.id
+    }
     let nickname = nicknameRaw.trimmingCharacters(in: .whitespacesAndNewlines)
     let resolved = nickname.isEmpty ? kind.title : nickname
     guard let id = store.addAccount(
@@ -1321,7 +1338,7 @@ private struct BeginnerOnboardingView: View {
       case .notNow: name = ""
       }
       guard beginnerCreateGoal(
-        store: store, name: name, targetCents: cents, alreadySavedCents: 0)
+        store: store, name: name, targetCents: cents)
       else {
         goalError = "That didn't save. Try again, or skip for now."
         return
@@ -1624,9 +1641,10 @@ private struct BeginnerQuickLogSheet: View {
     let categoryID: UUID?
     switch kind {
     case .income:
-      // Income-chip save: find-or-create the income category for the chip
-      // (note text only when no chip was picked).
-      let categoryName = selectedChip ?? (trimmedNote.isEmpty ? "Paycheck" : trimmedNote)
+      // Income-chip save: find-or-create the income category for the chip.
+      // The free-text note is the payee, never a category name (no
+      // unbounded note-named categories); unchipped income lands in Paycheck.
+      let categoryName = selectedChip ?? "Paycheck" 
       categoryID = store.ensureIncomeCategory(named: categoryName)
       guard categoryID != nil else {
         saveError = "That didn't save. Check the amount and try again."
@@ -1639,15 +1657,16 @@ private struct BeginnerQuickLogSheet: View {
     let tx = BudgetTransaction(
       date: Date(), payee: resolvedPayee, categoryID: categoryID,
       amountCents: cents, cleared: true, accountID: wallet.id)
-    store.addTransaction(tx)
+    store.addTransaction(tx, fillCategoryFromPayee: false)
     guard store.transactions.contains(where: { $0.id == tx.id }) else {
       saveError = "That didn't save. Check the amount and try again."
       return
     }
 
     let sign = kind == .income ? "+" : "−"
+    let savedPayee = store.transactions.first(where: { $0.id == tx.id })?.payee ?? resolvedPayee
     let message =
-      "Logged \(sign) \(Money.string(cents: cents)) · \(resolvedPayee) · \(wallet.nickname)"
+      "Logged \(sign) \(Money.string(cents: cents)) · \(savedPayee) · \(wallet.nickname)"
     onLogged(tx.id, message)
     dismiss()
   }
@@ -1662,7 +1681,6 @@ private struct BeginnerGoalsSheet: View {
 
   @State private var nameText = ""
   @State private var targetText = ""
-  @State private var savedText = ""
   @State private var errorText: String?
 
   private func masked(_ cents: Int) -> String {
@@ -1675,15 +1693,9 @@ private struct BeginnerGoalsSheet: View {
     return centsFromDollars(trimmed)
   }
 
-  private var savedCents: Int? {
-    let trimmed = savedText.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.isEmpty { return 0 }
-    return centsFromDollars(trimmed)
-  }
-
   private var canAdd: Bool {
     !nameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      && (targetCents ?? 0) > 0 && savedCents != nil
+      && (targetCents ?? 0) > 0
   }
 
   var body: some View {
@@ -1695,7 +1707,7 @@ private struct BeginnerGoalsSheet: View {
             .accessibilityAddTraits(.isHeader)
 
           if store.liveFunds.isEmpty {
-            Text("No goal set yet. Add one below — a goal is just a name, a target, and how much you've already saved, if any.")
+            Text("No goal set yet. Add one below — a goal is just a name and a target.")
               .font(.footnote)
               .foregroundStyle(.secondary)
               .fixedSize(horizontal: false, vertical: true)
@@ -1724,17 +1736,6 @@ private struct BeginnerGoalsSheet: View {
             .textFieldStyle(.roundedBorder)
             .monospacedDigit()
             .accessibilityLabel("Goal amount")
-
-          Text("Already saved (optional)")
-            .font(.subheadline.bold())
-          TextField("$0", text: $savedText)
-            .keyboardTypeCompatDecimal()
-            .textFieldStyle(.roundedBorder)
-            .monospacedDigit()
-            .accessibilityLabel("Already saved, optional")
-          Text("$0 is fine. This is how much you've put aside so far.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
 
           if let errorText {
             Text(errorText)
@@ -1798,10 +1799,9 @@ private struct BeginnerGoalsSheet: View {
   }
 
   private func addGoal() {
-    guard let target = targetCents, target > 0, let saved = savedCents else { return }
+    guard let target = targetCents, target > 0 else { return }
     let name = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard beginnerCreateGoal(
-      store: store, name: name, targetCents: target, alreadySavedCents: saved)
+    guard beginnerCreateGoal(store: store, name: name, targetCents: target)
     else {
       errorText = "That didn't save. Check the name and amounts and try again."
       return
@@ -1809,7 +1809,6 @@ private struct BeginnerGoalsSheet: View {
     errorText = nil
     nameText = ""
     targetText = ""
-    savedText = ""
     beginnerAnnounce("\(name) goal added, \(Money.string(cents: target)).")
   }
 }

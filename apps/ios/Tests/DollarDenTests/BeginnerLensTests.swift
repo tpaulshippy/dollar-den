@@ -256,4 +256,150 @@ final class BeginnerLensTests: XCTestCase {
     XCTAssertEqual(goal?.savedCents, 30_000)
     XCTAssertEqual(goal?.progress ?? -1, 0.6, accuracy: 1e-9)
   }
+
+  // MARK: - Oracle-review regressions (#28)
+
+  /// Split parents are slice-aware in derived balances: income slices
+  /// credit, expense slices debit (parent category is forced nil).
+  func testSplitBalanceCreditsIncomeSlicesOnly() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (store, _) = try await seedStore(dir: dir)
+
+    let walletOpt = await store.addAccount(
+      kind: .banking, nickname: "Checking", startingBalance: 0)
+    let wallet = try XCTUnwrap(walletOpt)
+    let incomeCatOpt = await store.ensureIncomeCategory(named: "Paycheck")
+    let incomeCat = try XCTUnwrap(incomeCatOpt)
+    let groupOpt = await store.addGroup(name: "Food")
+    let group = try XCTUnwrap(groupOpt)
+    let foodOpt = await store.addCategory(groupID: group, name: "Groceries")
+    let food = try XCTUnwrap(foodOpt)
+
+    await store.addTransaction(BudgetTransaction(
+      date: day(9), payee: "Mixed", amountCents: 10_000, cleared: true,
+      accountID: wallet,
+      splits: [
+        TransactionSplit(categoryID: incomeCat, amountCents: 6_000),
+        TransactionSplit(categoryID: food, amountCents: 4_000),
+      ]))
+    XCTAssertEqual(store.currentBalance(accountID: wallet), 2_000)
+  }
+
+  /// Expunging a split parent credits only the nil-category children to
+  /// the ledger — categorized children stay folded in category spent,
+  /// so the summary total is invariant (no double-count).
+  func testExpungeSplitCreditsOnlyUncategorizedChildren() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (store, _) = try await seedStore(dir: dir)
+
+    let groupOpt = await store.addGroup(name: "Food")
+    let group = try XCTUnwrap(groupOpt)
+    let foodOpt = await store.addCategory(groupID: group, name: "Groceries")
+    let food = try XCTUnwrap(foodOpt)
+
+    let parent = BudgetTransaction(
+      date: day(9), payee: "Market", amountCents: 10_000, cleared: true,
+      splits: [
+        TransactionSplit(categoryID: food, amountCents: 6_000),
+        TransactionSplit(categoryID: nil, amountCents: 4_000),
+      ])
+    await store.addTransaction(parent)
+    let before =
+      EnvelopeMath.totalSpentIncludingUnassigned(store.month, transactions: store.transactions)
+      + store.expungedUnassignedCents
+    XCTAssertEqual(before, 10_000)
+
+    await store.expungeTransaction(id: parent.id)
+    XCTAssertEqual(store.expungedUnassignedCents, 4_000)
+    let after =
+      EnvelopeMath.totalSpentIncludingUnassigned(store.month, transactions: store.transactions)
+      + store.expungedUnassignedCents
+    XCTAssertEqual(after, 10_000)
+  }
+
+  /// Beginner spending must not inherit a payee's income-category
+  /// default (which would credit the wallet for a spend).
+  func testBeginnerSpendSkipsPayeeCategoryFill() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (store, _) = try await seedStore(dir: dir)
+
+    let incomeCatOpt = await store.ensureIncomeCategory(named: "Paycheck")
+    let incomeCat = try XCTUnwrap(incomeCatOpt)
+    await store.addTransaction(BudgetTransaction(
+      date: day(8), payee: "Employer", categoryID: incomeCat,
+      amountCents: 100_000, cleared: true))
+    let payeeOpt = store.matchPayee(raw: "Employer")
+    let payee = try XCTUnwrap(payeeOpt)
+    await store.setPayeeDefaultCategory(id: payee.id, categoryID: incomeCat)
+
+    // Default fill (full-app behavior): category is inherited.
+    let filled = BudgetTransaction(
+      date: day(9), payee: "Employer", amountCents: 500, cleared: true)
+    await store.addTransaction(filled)
+    let filledRow = store.transactions.first(where: { $0.id == filled.id })
+    XCTAssertEqual(filledRow?.categoryID, incomeCat)
+
+    // Beginner opt-out wins: the row saves exactly as picked.
+    let picked = BudgetTransaction(
+      date: day(9), payee: "Employer", amountCents: 500, cleared: true)
+    await store.addTransaction(picked, fillCategoryFromPayee: false)
+    let pickedRow = store.transactions.first(where: { $0.id == picked.id })
+    XCTAssertNotNil(pickedRow)
+    XCTAssertNil(pickedRow?.categoryID)
+  }
+
+  /// Structure surgery must not silently reclassify historical income:
+  /// once an income category carries transactions, deleting it,
+  /// renaming its group away, or moving it (or an expense category
+  /// into Income) is refused. Expense categories stay free.
+  func testIncomeBoundaryStructureGuards() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (store, _) = try await seedStore(dir: dir)
+
+    let incomeCatOpt = await store.ensureIncomeCategory(named: "Paycheck")
+    let incomeCat = try XCTUnwrap(incomeCatOpt)
+    let incomeGroup = try XCTUnwrap(
+      store.month.groups.first(where: { $0.isIncomeGroup })?.id)
+    let foodGroupOpt = await store.addGroup(name: "Food")
+    let foodGroup = try XCTUnwrap(foodGroupOpt)
+    let foodOpt = await store.addCategory(groupID: foodGroup, name: "Groceries")
+    let food = try XCTUnwrap(foodOpt)
+
+    await store.addTransaction(BudgetTransaction(
+      date: day(9), payee: "Employer", categoryID: incomeCat,
+      amountCents: 100_000, cleared: true))
+    await store.addTransaction(BudgetTransaction(
+      date: day(9), payee: "Store", categoryID: food, amountCents: 500, cleared: true))
+
+    // Delete income category: refused, category survives.
+    let deletedIncome = store.deleteCategory(id: incomeCat)
+    XCTAssertNil(deletedIncome)
+    XCTAssertTrue(store.month.groups.contains { $0.categories.contains { $0.id == incomeCat } })
+
+    // Rename income group away: refused.
+    store.renameGroup(id: incomeGroup, name: "Pay")
+    XCTAssertTrue(
+      store.month.groups.first(where: { $0.id == incomeGroup })?.isIncomeGroup == true)
+
+    // Move income category into an expense group: refused.
+    store.moveCategory(id: incomeCat, toGroup: foodGroup, at: 0)
+    XCTAssertTrue(
+      store.month.groups.first(where: { $0.isIncomeGroup })?.categories
+        .contains { $0.id == incomeCat } == true)
+
+    // Move a transacted expense category into Income: refused.
+    let foodGroupID = foodGroup
+    store.moveCategory(id: food, toGroup: incomeGroup, at: 0)
+    XCTAssertTrue(
+      store.month.groups.first(where: { $0.id == foodGroupID })?.categories
+        .contains { $0.id == food } == true)
+
+    // Deleting a transacted EXPENSE category remains allowed.
+    let deletedFood = store.deleteCategory(id: food)
+    XCTAssertNotNil(deletedFood)
+  }
 }

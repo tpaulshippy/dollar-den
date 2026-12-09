@@ -66,14 +66,10 @@ public struct MonthlyPlanView: View {
   /// including an explicit graduate.
   @AppStorage(BeginnerMode.storageKey) private var beginnerFlag = false
   @AppStorage(BeginnerMode.initializedKey) private var beginnerInitialized = false
-
-  private var beginnerResolved: Bool {
-    if beginnerInitialized { return beginnerFlag }
-    return BeginnerMode.resolve(
-      stored: nil, initialized: false,
-      hasAccounts: store.accounts.contains { !$0.tombstone },
-      hasHistory: store.transactions.contains { !$0.isOpeningBalance })
-  }
+  /// Lens choice frozen at init (store is already loaded by then): a
+  /// sync landing between first render and the materialize task can
+  /// never flip the root mid-onboarding and destroy view state.
+  @State private var beginnerFrozen: Bool
 
   public init(
     store: BudgetStore, outbox: OutboxStore, session: SessionManager,
@@ -89,12 +85,26 @@ public struct MonthlyPlanView: View {
     self.initialTab = initialTab
     self.appLock = appLock
     _router = StateObject(wrappedValue: DenRouter(tab: initialTab))
+    let storedInitialized =
+      UserDefaults.standard.object(forKey: BeginnerMode.initializedKey) != nil
+    _beginnerFrozen = State(
+      initialValue: BeginnerMode.resolve(
+        stored: storedInitialized
+          ? UserDefaults.standard.bool(forKey: BeginnerMode.storageKey) : nil,
+        initialized: storedInitialized,
+        hasAccounts: store.accounts.contains { !$0.tombstone },
+        hasHistory: store.transactions.contains { !$0.isOpeningBalance }))
   }
 
   public var body: some View {
     Group {
-      if beginnerResolved {
-        BeginnerHomeView(store: store, onGraduate: { beginnerFlag = false })
+      if beginnerFrozen {
+        BeginnerHomeView(
+          store: store,
+          onGraduate: {
+            beginnerFlag = false
+            beginnerFrozen = false
+          })
       } else {
         fullTabView
       }
@@ -103,7 +113,7 @@ public struct MonthlyPlanView: View {
       // Materialize the first-launch default exactly once: after this the
       // stored flag (incl. an explicit graduate) is authoritative.
       guard !beginnerInitialized else { return }
-      beginnerFlag = beginnerResolved
+      beginnerFlag = beginnerFrozen
       beginnerInitialized = true
     }
     .onChange(of: router.monthKey) { _, _ in

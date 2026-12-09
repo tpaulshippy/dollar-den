@@ -429,6 +429,11 @@ public struct DollarDenApp: App {
     ] {
       UserDefaults.standard.removeObject(forKey: key)
     }
+    // Harness hygiene: a sim previously launched with `dd-beginner-seed`
+    // must not land screenshot-seed launches on BeginnerHome (which
+    // ignores `initialTab`). Erase between harness modes.
+    UserDefaults.standard.set(false, forKey: BeginnerMode.storageKey)
+    UserDefaults.standard.set(true, forKey: BeginnerMode.initializedKey)
     func day(_ d: Int) -> Date {
       let parts = MonthKey.current.split(separator: "-").compactMap { Int($0) }
       var comps = DateComponents()

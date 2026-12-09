@@ -239,6 +239,13 @@ public final class BudgetStore: ObservableObject {
     if CategoryGroup.isIncomeGroupName(trimmed),
       month.groups.contains(where: { $0.id != id && $0.isIncomeGroup })
     { return }
+    // Renaming the income group away reclassifies every historical
+    // income row as spend in envelope math AND derived wallet balances
+    // (both key off the group name). Refuse once its categories carry
+    // transactions; renames of a transaction-free income group are fine.
+    if month.groups[idx].isIncomeGroup, !CategoryGroup.isIncomeGroupName(trimmed),
+      month.groups[idx].categories.contains(where: { categoryHasTransactions($0.id) })
+    { return }
     month.groups[idx].name = trimmed
     touchStructure()
   }
@@ -250,6 +257,12 @@ public final class BudgetStore: ObservableObject {
   public func deleteGroup(id: UUID) -> CategoryGroup? {
     guard !isClosed else { return nil }
     guard let idx = month.groups.firstIndex(where: { $0.id == id }) else { return nil }
+    // Deleting the income group orphans its categoryIDs — historical
+    // income rows would flip to debits in derived balances. Refuse
+    // while any of its categories carry transactions.
+    if month.groups[idx].isIncomeGroup,
+      month.groups[idx].categories.contains(where: { categoryHasTransactions($0.id) })
+    { return nil }
     let removed = month.groups.remove(at: idx)
     let at = Date()
     deletedGroupIDs[removed.id] = max(deletedGroupIDs[removed.id] ?? .distantPast, at)
@@ -352,6 +365,11 @@ public final class BudgetStore: ObservableObject {
   public func deleteCategory(id: UUID) -> (groupID: UUID, index: Int, category: BudgetCategory)? {
     guard !isClosed else { return nil }
     guard let (gi, ci) = locateCategory(id: id) else { return nil }
+    // An income category with transactions is load-bearing for the
+    // derived-balance sign of those rows; deleting it flips them to
+    // debits. Refuse (expense categories delete freely — their rows
+    // keep counting via dangling ids exactly as before).
+    if month.groups[gi].isIncomeGroup, categoryHasTransactions(id) { return nil }
     let removed = month.groups[gi].categories.remove(at: ci)
     deletedCategoryIDs[removed.id] = max(
       deletedCategoryIDs[removed.id] ?? .distantPast, Date())
@@ -388,6 +406,12 @@ public final class BudgetStore: ObservableObject {
     guard let (fromGI, fromCI) = locateCategory(id: id),
       let toGI = month.groups.firstIndex(where: { $0.id == groupID })
     else { return }
+    // Crossing the income boundary reclassifies the category's whole
+    // transaction history in envelope math and derived balances.
+    // Refuse cross-boundary moves for categories carrying transactions.
+    if month.groups[fromGI].isIncomeGroup != month.groups[toGI].isIncomeGroup,
+      categoryHasTransactions(id)
+    { return }
     if fromGI == toGI {
       // Same group: clamp against the live count (removal shifts nothing
       // here — the count is final) and no-op when already there. Clamping
@@ -404,6 +428,15 @@ public final class BudgetStore: ObservableObject {
       month.groups[toGI].categories.insert(moving, at: at)
     }
     touchStructure()
+  }
+
+  /// Whether any stored row references a category (directly or as a
+  /// split child). Counts trashed rows too — derived balances include
+  /// them, so they are exactly what the income-boundary guards protect.
+  private func categoryHasTransactions(_ id: UUID) -> Bool {
+    transactions.contains { tx in
+      tx.categoryID == id || (tx.splits ?? []).contains { $0.categoryID == id }
+    }
   }
 
   /// Locate a category: (group index, category index).
@@ -477,7 +510,12 @@ public final class BudgetStore: ObservableObject {
     save(enqueue: .cover(from: sourceID, to: targetID, cents: amount))
   }
 
-  public func addTransaction(_ tx: BudgetTransaction) {
+  /// `fillCategoryFromPayee: false` saves the row exactly as picked
+  /// (beginner quick-log): the confirm screen must show the category
+  /// that actually lands — a synced payee default pointing at an
+  /// income category would otherwise turn a beginner "spend" into a
+  /// wallet credit via the balance derivation.
+  public func addTransaction(_ tx: BudgetTransaction, fillCategoryFromPayee: Bool = true) {
     // amountCents is positive-outflow; ignore invalid negatives (UI validates separately).
     guard tx.amountCents >= 0 else { return }
     // Split invariant (plan 08): children sum to the parent, cap 20,
@@ -509,7 +547,8 @@ public final class BudgetStore: ObservableObject {
     // enqueued or persisted yet, so truncating restores the ledger).
     let payeeCountBefore = payees.count
     let aliasCountBefore = aliases.count
-    let sidecars = preparePayeeLink(for: &next, fillCategory: true, clock: Date())
+    let sidecars = preparePayeeLink(
+      for: &next, fillCategory: fillCategoryFromPayee, clock: Date())
     // Rules standard/post run after resolution (canonical payee/category
     // conditions), then payee learning.
     var learned: (payeeID: UUID, categoryID: UUID)?
@@ -1382,8 +1421,17 @@ public final class BudgetStore: ObservableObject {
     if let idx = transactions.firstIndex(where: { $0.id == id }) {
       let tx = transactions[idx]
       let partnerID = tx.transferID
-      if tx.categoryID == nil && !tx.isOpeningBalance && tx.transferID == nil {
-        expungedUnassignedCents += tx.amountCents
+      if !tx.isOpeningBalance && tx.transferID == nil {
+        if tx.isSplit {
+          // Only nil-category children rode outside category `spent`;
+          // crediting the full parent would double-count categorized
+          // children (their spent stays folded) in the summary.
+          expungedUnassignedCents += (tx.splits ?? [])
+            .filter { $0.categoryID == nil }
+            .map(\.amountCents).reduce(0, +)
+        } else if tx.categoryID == nil {
+          expungedUnassignedCents += tx.amountCents
+        }
       }
       // Plan 02 §5: a permanently removed bank row keeps its fid in the
       // deleted ledger, so future imports stay excluded unless the user
@@ -2118,7 +2166,18 @@ public final class BudgetStore: ObservableObject {
     var balance = acct.startingBalance
     for tx in transactions
     where tx.accountID == accountID && !tx.isOpeningBalance {
-      if BeginnerMath.isIncomeTransaction(tx, incomeCategoryIDs: incomeCategoryIDs) {
+      if tx.isSplit {
+        // Slice-aware (mirrors `registerSliceAmounts`, minus its liveness
+        // filter — balances count trashed rows): income slices credit,
+        // expense slices debit, whatever the parent's sign convention.
+        for child in tx.splits ?? [] {
+          if let cid = child.categoryID, incomeCategoryIDs.contains(cid) {
+            balance += abs(child.amountCents)
+          } else {
+            balance -= child.amountCents
+          }
+        }
+      } else if BeginnerMath.isIncomeTransaction(tx, incomeCategoryIDs: incomeCategoryIDs) {
         balance += abs(tx.amountCents)
       } else {
         balance -= tx.amountCents
@@ -2137,10 +2196,13 @@ public final class BudgetStore: ObservableObject {
   /// Opening markers and transfer legs are refused (pairs expunge whole
   /// via `emptyTrash` only); unknown/expunged ids are a no-op.
   public func expungeTransaction(id: UUID) {
-    guard let tx = transactions.first(where: { $0.id == id }),
+    guard !isClosed,
+      let tx = transactions.first(where: { $0.id == id }),
       !tx.isOpeningBalance, tx.transferID == nil
     else { return }
-    let at = Date()
+    // Monotonic against the row clock so a skewed wall clock can never
+    // make a peer reject the delete as older than the row it removes.
+    let at = max(Date(), tx.updatedAt.addingTimeInterval(0.001))
     guard expunge(id: id, at: at) else { return }
     outbox.append(.deleteTransaction(id: id, at: at), monthKey: month.monthKey)
     persistSnapshot()
