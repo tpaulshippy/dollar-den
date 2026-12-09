@@ -224,6 +224,20 @@ public struct DollarDenApp: App {
     let newStore = BudgetStore(monthKey: newMonth, directory: directory, outbox: box)
     store = newStore
     let newEngine = SyncEngine(client: client, outbox: box, accountID: accountID)
+    // Restore this household's persisted last-sync time at construction so
+    // the Settings status row / More-tab chrome are truthful from first
+    // paint — a view `.task` reload alone misses household switches that
+    // happen while Settings is already visible. Mirrors
+    // `SettingsView.v2Identity` (hash only when a sync code resolves to
+    // the canonical 64-hex household hash; otherwise the legacy key).
+    let restoredHash: String? = {
+      guard let householdId = HouseholdIdentity.storedHouseholdId, !householdId.isEmpty,
+        let code = try? HouseholdIdentity.loadSyncCode(householdId: householdId)
+      else { return nil }
+      let hash = HouseholdIdentity.householdHash(syncCode: code, householdId: householdId)
+      return hash.count == 64 ? hash : nil
+    }()
+    newEngine.loadPersistedSyncState(hash: restoredHash)
     // Route blind household entities to the new store (see init).
     newStore.registerSyncEntities(on: newEngine)
     engine = newEngine

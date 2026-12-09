@@ -17,6 +17,21 @@ final class SyncDotCSVTests: XCTestCase {
     XCTAssertEqual(CSVExport.escape("carriage\rreturn"), "\"carriage\rreturn\"")
   }
 
+  func testEscapeHardensFormulaInjection() {
+    // Leading formula characters (after trimming spaces/tabs) get a `'`
+    // prefix so spreadsheets never execute cell content — payees/notes
+    // flow in from imports and other household devices.
+    XCTAssertEqual(CSVExport.escape("=SUM(A1:A2)"), "'=SUM(A1:A2)")
+    XCTAssertEqual(CSVExport.escape(" =cmd"), "' =cmd")
+    XCTAssertEqual(CSVExport.escape("+2+2"), "'+2+2")
+    XCTAssertEqual(CSVExport.escape("@handle"), "'@handle")
+    XCTAssertEqual(CSVExport.escape("-notanumber"), "'-notanumber")
+    // Plain numbers stay numeric: a leading `-` on a value is not a formula.
+    XCTAssertEqual(CSVExport.escape("-123"), "-123")
+    XCTAssertEqual(CSVExport.escape("-1.23"), "-1.23")
+    XCTAssertEqual(CSVExport.escape("42"), "42")
+  }
+
   func testDollarsFormatting() {
     XCTAssertEqual(CSVExport.dollars(cents: 0), "0.00")
     XCTAssertEqual(CSVExport.dollars(cents: 5), "0.05")
@@ -83,15 +98,36 @@ final class SyncDotCSVTests: XCTestCase {
     XCTAssertTrue(rows.contains { $0.contains("Home") && $0.contains("20.00") })
   }
 
+  func testLedgerCSVSplitFallsBackToParentNote() {
+    let catA = UUID()
+    var t = tx(payee: "Superstore", cents: 1000, note: "parent note")
+    t.splits = [
+      TransactionSplit(categoryID: catA, amountCents: 600, note: ""),
+      TransactionSplit(categoryID: catA, amountCents: 400, note: "own note"),
+    ]
+    let csv = CSVExport.ledgerCSV(
+      monthKey: "2026-12", transactions: [t], categoryNames: [:], accountNames: [:])
+    let rows = csv.split(separator: "\n").dropFirst().map(String.init)
+    XCTAssertEqual(rows.count, 2)
+    // A split with no note of its own keeps the parent row's note.
+    XCTAssertTrue(rows[0].contains("parent note"))
+    XCTAssertTrue(rows[1].contains("own note"))
+  }
+
   func testLedgerCSVMarksTrashedRows() {
     var t = tx(payee: "Gone", cents: 500)
-    t.deletedAt = Date(timeIntervalSince1970: 1_765_267_200)
+    // Distinct from `tx.date` (2025-12-01-ish): a different day entirely,
+    // so the assertion can only pass via the `deleted_at` column.
+    t.deletedAt = Date(timeIntervalSince1970: 1_800_000_000)  // 2027-01-15 UTC
     let csv = CSVExport.ledgerCSV(
       monthKey: "2026-12", transactions: [t], categoryNames: [:],
       accountNames: [:])
     let row = csv.split(separator: "\n").dropFirst().first.map(String.init) ?? ""
-    // `deleted_at` column is populated so history never silently drops.
-    XCTAssertTrue(row.contains("2026-"))
+    let fields = row.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+    XCTAssertEqual(fields.count, 16)
+    XCTAssertTrue(fields[2].hasPrefix("2025-"), "date column: \(fields[2])")
+    XCTAssertTrue(
+      fields[13].hasPrefix("2027-01-15T"), "deleted_at column: \(fields[13])")
   }
 
   // MARK: - Envelopes CSV
@@ -133,6 +169,17 @@ final class SyncDotCSVTests: XCTestCase {
     XCTAssertFalse(url.lastPathComponent.contains("?"))
   }
 
+  func testWriteStagedFileIsStableAndOverwrites() throws {
+    let first = try CSVExport.writeStagedFile(named: "ledger-2099-01.csv", content: "one\n")
+    defer { try? FileManager.default.removeItem(at: first) }
+    // Same name = same path, content replaced in place: refreshes never
+    // delete the file a presented ShareLink still references.
+    let second = try CSVExport.writeStagedFile(named: "ledger-2099-01.csv", content: "two\n")
+    XCTAssertEqual(first, second)
+    XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "two\n")
+    XCTAssertEqual(first.lastPathComponent, "ledger-2099-01.csv")
+  }
+
   // MARK: - Mapped sync copy (no localizedDescription leaks)
 
   struct SneakyError: Error, LocalizedError {
@@ -164,6 +211,14 @@ final class SyncDotCSVTests: XCTestCase {
     XCTAssertTrue(
       SyncEngine.mappedSyncMessage(for: SyncClient.SyncError.http(500))
         .contains("HTTP 500"))
+    // Enroll-side HTTP statuses keep their code (403 routes to Devices
+    // above; 401 stays a retryable auth failure, never enrollment copy).
+    XCTAssertTrue(
+      SyncEngine.mappedSyncMessage(for: DeviceAuth.AuthError.http(503))
+        .contains("HTTP 503"))
+    let auth401 = SyncEngine.mappedSyncMessage(for: DeviceAuth.AuthError.http(401))
+    XCTAssertTrue(auth401.contains("HTTP 401"))
+    XCTAssertFalse(auth401.contains("Devices"))
   }
 
   func testMappedCopyNeverLeaksUnknownDetails() {
@@ -200,12 +255,12 @@ final class SyncDotCSVTests: XCTestCase {
   }
 
   func testSettingsBadge() {
-    XCTAssertEqual(
-      SyncEngine.settingsBadge(needsEnrollment: true, hasError: false, pendingCount: 0),
-      "!")
-    XCTAssertEqual(
-      SyncEngine.settingsBadge(needsEnrollment: false, hasError: true, pendingCount: 5),
-      "!")
+    // Attention carries NO badge: the red dot is its sole tab signal, so
+    // the two never collide in the same corner.
+    XCTAssertNil(
+      SyncEngine.settingsBadge(needsEnrollment: true, hasError: false, pendingCount: 0))
+    XCTAssertNil(
+      SyncEngine.settingsBadge(needsEnrollment: false, hasError: true, pendingCount: 5))
     XCTAssertEqual(
       SyncEngine.settingsBadge(
         needsEnrollment: false, hasError: false, pendingCount: 3),
@@ -217,6 +272,29 @@ final class SyncDotCSVTests: XCTestCase {
     XCTAssertNil(
       SyncEngine.settingsBadge(
         needsEnrollment: false, hasError: false, pendingCount: 0))
+  }
+
+  func testMoreTabAccessibilityLabel() {
+    XCTAssertEqual(
+      SyncEngine.moreTabAccessibilityLabel(
+        needsEnrollment: true, hasError: false, pendingCount: 0),
+      "More, sync needs attention")
+    XCTAssertEqual(
+      SyncEngine.moreTabAccessibilityLabel(
+        needsEnrollment: false, hasError: true, pendingCount: 2),
+      "More, sync needs attention")
+    XCTAssertEqual(
+      SyncEngine.moreTabAccessibilityLabel(
+        needsEnrollment: false, hasError: false, pendingCount: 1),
+      "More, 1 change waiting to sync")
+    XCTAssertEqual(
+      SyncEngine.moreTabAccessibilityLabel(
+        needsEnrollment: false, hasError: false, pendingCount: 4),
+      "More, 4 changes waiting to sync")
+    XCTAssertEqual(
+      SyncEngine.moreTabAccessibilityLabel(
+        needsEnrollment: false, hasError: false, pendingCount: 0),
+      "More")
   }
 
   func testLastSyncLine() {
@@ -276,6 +354,17 @@ final class SyncDotCSVTests: XCTestCase {
       needsEnrollment: false, lastErrorMessage: nil,
       lastSyncAt: now.addingTimeInterval(-25 * 3600), pendingCount: 0, now: now)
     XCTAssertEqual(copy.headline, "Sync may be stale")
+    // Boundary: exactly `staleAfter` old is still fresh; one second past
+    // is stale.
+    copy = SyncEngine.statusCopy(
+      needsEnrollment: false, lastErrorMessage: nil,
+      lastSyncAt: now.addingTimeInterval(-SyncEngine.staleAfter), pendingCount: 0, now: now)
+    XCTAssertEqual(copy.headline, "Synced")
+    copy = SyncEngine.statusCopy(
+      needsEnrollment: false, lastErrorMessage: nil,
+      lastSyncAt: now.addingTimeInterval(-SyncEngine.staleAfter - 1), pendingCount: 0,
+      now: now)
+    XCTAssertEqual(copy.headline, "Sync may be stale")
   }
 
   // MARK: - Persisted last-sync state
@@ -299,5 +388,10 @@ final class SyncDotCSVTests: XCTestCase {
     await engine.loadPersistedSyncState(hash: hash)
     let after = await engine.lastSyncAt
     XCTAssertEqual(after, stamp)
+    // Household switch: loading a hash with no stored success clears the
+    // previous household's value instead of leaving it on screen.
+    await engine.loadPersistedSyncState(hash: "never-synced-\(UUID().uuidString)")
+    let cleared = await engine.lastSyncAt
+    XCTAssertNil(cleared)
   }
 }

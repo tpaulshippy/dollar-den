@@ -38,10 +38,23 @@ public struct SettingsView: View {
   /// and read as "shows then immediately goes away").
   @State private var enrollmentFileID = ""
 
-  public init(store: BudgetStore, outbox: OutboxStore, session: SessionManager) {
+  /// Embedded hosts (the More tab) render the sections without their own
+  /// List/NavigationStack — same `embedded:` convention as DebtView /
+  /// InsightsView. The host MUST insert this view as a real node (not
+  /// extract `settingsSections` from a manually built instance): `@State`,
+  /// `@Environment` and `.task` on an extracted instance never enter the
+  /// view graph, so e.g. the environment sync engine reads nil and staged
+  /// export URLs never appear (verified in the PR #17 screenshot harness).
+  private var embedded: Bool
+
+  public init(
+    store: BudgetStore, outbox: OutboxStore, session: SessionManager,
+    embedded: Bool = false
+  ) {
     self.store = store
     self.outbox = outbox
     self.session = session
+    self.embedded = embedded
   }
 
   /// Local household file identifier: the canonical `HouseholdIdentity` id,
@@ -60,19 +73,29 @@ public struct SettingsView: View {
   }
 
   public var body: some View {
-    NavigationStack {
+    if embedded {
+      // Host (More tab) owns the List + NavigationStack; insert as a real
+      // view node so dynamics stay live (see `embedded` doc above).
       enrollmentSheet(
-        List {
+        Group {
           settingsSections
         }
-        .navigationTitle("Settings")
       )
+    } else {
+      NavigationStack {
+        enrollmentSheet(
+          List {
+            settingsSections
+          }
+          .navigationTitle("Settings")
+        )
+      }
     }
   }
 
   /// Sync / Devices / About / Account sections without list/navigation
   /// chrome. Single source of truth for the standalone Settings surface and
-  /// the bottom of the More tab (`embeddedContent`) — the content is
+  /// the bottom of the More tab (embedded mode) — the content is
   /// unchanged in both places.
   @ViewBuilder
   private var settingsSections: some View {
@@ -134,18 +157,35 @@ public struct SettingsView: View {
           }
           .disabled(syncing || (sharedEngine?.isSyncing ?? false))
           if let syncMessage {
-            Text(syncMessage).font(.footnote)
-              .foregroundStyle(syncFailed ? .red : .secondary)
+            if syncFailed {
+              Label(syncMessage, systemImage: "exclamationmark.triangle")
+                .font(.footnote)
+                .foregroundStyle(.red)
+            } else {
+              Text(syncMessage).font(.footnote)
+                .foregroundStyle(.secondary)
+            }
           }
           // 403 guidance in place: enrollment can only be fixed from
           // Devices (fresh server code from the host), so the status row's
-          // copy links straight there.
+          // copy routes straight there — via the same enrollment SHEET as
+          // the Devices row below (never a push; see `showingEnrollment`),
+          // with the stable `enrollmentFileID` snapshot.
           if sharedEngine?.needsEnrollment == true {
-            NavigationLink {
-              DeviceEnrollmentView(fileID: householdFileID)
+            Button {
+              enrollmentFileID = householdFileID
+              showingEnrollment = true
             } label: {
-              Label("Open Devices to enroll", systemImage: "qr.code")
+              Label {
+                Text("Enroll a device")
+              } icon: {
+                Image(systemName: "person.badge.key")
+                  .foregroundStyle(.primary)
+              }
+              .foregroundStyle(.primary)
             }
+            .tint(.primary)
+            .accessibilityHint("Show the device enrollment screen")
           }
         }
         .task {
@@ -191,7 +231,7 @@ public struct SettingsView: View {
         // files only.
         Section("Export") {
           Text(
-            "Safety valve: your ledger and envelope plan as plain CSV files. They stay on this device until you share them."
+            "Backup for this month: your transactions and envelope plan as plain CSV files. Nothing uploads — they stay on this device until you share them."
           )
           .font(.footnote)
           .foregroundStyle(.secondary)
@@ -208,10 +248,12 @@ public struct SettingsView: View {
           Button {
             prepareExports()
           } label: {
-            Label("Refresh CSV exports", systemImage: "arrow.triangle.2.circlepath.doc.on.clipboard")
+            Label("Refresh CSV exports", systemImage: "arrow.counterclockwise")
           }
           if let exportError {
-            Text(exportError).font(.footnote).foregroundStyle(.red)
+            Label(exportError, systemImage: "exclamationmark.triangle")
+              .font(.footnote)
+              .foregroundStyle(.red)
           }
         }
         Section("About") {
@@ -252,17 +294,6 @@ public struct SettingsView: View {
             }
           }
         }
-  }
-
-  /// Settings sections + enrollment sheet for hosts that own the List
-  /// and NavigationStack (the More tab). One view, so the sheet binding
-  /// and the rows share state.
-  var embeddedContent: some View {
-    enrollmentSheet(
-      Group {
-        settingsSections
-      }
-    )
   }
 
   /// Hosts the enrollment sheet on stable chrome — NOT on the Devices
@@ -368,14 +399,12 @@ public struct SettingsView: View {
   @State private var exportError: String?
 
   /// Stage both CSVs for the share sheet. Pure serializer output straight to
-  /// temp files — no network, no sync. Previously staged files are removed
-  /// first so repeated refreshes don't accumulate UUID-named temp files.
+  /// temp files — no network, no sync. Staging uses STABLE filenames with
+  /// atomic overwrite and never deletes: a presented ShareLink may still
+  /// reference the previous URLs, and re-staging the same path keeps them
+  /// valid while repeated refreshes can't accumulate files.
   @MainActor
   private func prepareExports() {
-    if let ledgerURL { try? FileManager.default.removeItem(at: ledgerURL) }
-    if let envelopesURL { try? FileManager.default.removeItem(at: envelopesURL) }
-    ledgerURL = nil
-    envelopesURL = nil
     do {
       var categoryNames: [UUID: String] = [:]
       for group in store.month.groups {
@@ -394,9 +423,9 @@ public struct SettingsView: View {
         accountNames: accountNames)
       let envelopes = CSVExport.envelopesCSV(
         monthKey: store.month.monthKey, groups: store.month.groups)
-      ledgerURL = try CSVExport.writeTempFile(
+      ledgerURL = try CSVExport.writeStagedFile(
         named: "ledger-\(store.month.monthKey).csv", content: ledger)
-      envelopesURL = try CSVExport.writeTempFile(
+      envelopesURL = try CSVExport.writeStagedFile(
         named: "envelopes-\(store.month.monthKey).csv", content: envelopes)
       exportError = nil
     } catch {

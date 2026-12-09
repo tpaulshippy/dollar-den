@@ -3,20 +3,53 @@ import Foundation
 /// On-device CSV safety valve (lane B): the ledger and the envelope plan
 /// export to plain CSV with no network involved. A safety valve, not a
 /// backup format — plain values a spreadsheet can open if the device (or the
-/// sync relay) ever loses the household files.
+/// sync relay) ever loses the household files. The two files do not
+/// reconcile by construction: the ledger keeps transfer, opening-balance
+/// and unassigned rows that envelope `spent` excludes, so summing the
+/// ledger will not match envelope totals.
 ///
 /// Threading: pure value in / `String` out (plus one temp-file write for the
 /// share sheet). No store access — callers pass rows + name maps in.
 public enum CSVExport {
   /// RFC 4180 field escaping: quote when the field holds a comma, quote,
-  /// CR or LF; embedded quotes double.
+  /// CR or LF; embedded quotes double. Text fields are also hardened
+  /// against spreadsheet formula injection (leading `= + - @ | %` after
+  /// trimming spaces/tabs gets a `'` prefix, matching `reportCSV`): payee,
+  /// note and category strings flow in from imports and other devices.
+  /// Plain numbers are exempt — a leading `-` on `-1.23` is a value, not
+  /// a formula, and prefixing it would corrupt the numeric columns.
   public static func escape(_ field: String) -> String {
-    if field.contains(",") || field.contains("\"") || field.contains("\n")
-      || field.contains("\r")
-    {
-      return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    var value = field
+    let trimmed = value.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+    if let first = trimmed.first, "=+-@|%".contains(first), !isPlainNumber(trimmed) {
+      value = "'" + value
     }
-    return field
+    if value.contains(",") || value.contains("\"") || value.contains("\n")
+      || value.contains("\r")
+    {
+      return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+    return value
+  }
+
+  /// Optional leading `-`, digits, optional `.` + digits — the shape of
+  /// every numeric column this exporter emits.
+  private static func isPlainNumber(_ s: String) -> Bool {
+    var rest = s[...]
+    if rest.first == "-" { rest = rest.dropFirst() }
+    guard !rest.isEmpty else { return false }
+    var sawDigit = false
+    var sawDot = false
+    for ch in rest {
+      if ch.isNumber {
+        sawDigit = true
+      } else if ch == ".", !sawDot {
+        sawDot = true
+      } else {
+        return false
+      }
+    }
+    return sawDigit
   }
 
   private static func row(_ fields: [String]) -> String {
@@ -42,8 +75,9 @@ public enum CSVExport {
   /// (spreadsheet-safe; never locale-grouped).
   static func dollars(cents: Int) -> String {
     let sign = cents < 0 ? "-" : ""
-    let abs = Int64(cents.magnitude)
-    return "\(sign)\(abs / 100).\(String(format: "%02d", abs % 100))"
+    // `magnitude` is UInt, so even Int.min formats instead of trapping.
+    let magnitude = cents.magnitude
+    return "\(sign)\(magnitude / 100).\(String(format: "%02d", magnitude % 100))"
   }
 
   /// Full ledger for one month: every alive + trashed row (trashed rows keep
@@ -79,7 +113,9 @@ public enum CSVExport {
               split.categoryID.flatMap { categoryNames[$0] } ?? "", "\(split.amountCents)",
               dollars(cents: split.amountCents),
               tx.accountID.flatMap { accountNames[$0] } ?? "",
-              tx.cleared ? "true" : "false", split.note, tx.checkNumber ?? "",
+              tx.cleared ? "true" : "false",
+              // A split with no note of its own keeps the parent note.
+              split.note.isEmpty ? tx.note : split.note, tx.checkNumber ?? "",
               tx.transferID == nil ? "false" : "true",
               tx.isOpeningBalance ? "true" : "false", trashed,
               tx.id.uuidString, instantString(tx.updatedAt),
@@ -132,10 +168,26 @@ public enum CSVExport {
   /// Stage `content` for the share sheet: a uniquely-named file in the temp
   /// dir (never in the household directory, never synced).
   public static func writeTempFile(named name: String, content: String) throws -> URL {
-    let safe = name.replacingOccurrences(of: "[^A-Za-z0-9._-]+", with: "_", options: .regularExpression)
+    let safe = sanitized(name)
     let url = FileManager.default.temporaryDirectory
       .appendingPathComponent("\(UUID().uuidString)-\(safe)")
     try content.write(to: url, atomically: true, encoding: .utf8)
     return url
+  }
+
+  /// Stage `content` at a STABLE temp-dir path for `name` (atomic
+  /// overwrite, never deleted by callers). The Settings export uses this
+  /// so a refresh or re-appear can never delete the file a presented
+  /// ShareLink still references, and repeated staging can't accumulate
+  /// UUID-named files (same month = same path, replaced in place).
+  public static func writeStagedFile(named name: String, content: String) throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+      .appendingPathComponent(sanitized(name))
+    try content.write(to: url, atomically: true, encoding: .utf8)
+    return url
+  }
+
+  private static func sanitized(_ name: String) -> String {
+    name.replacingOccurrences(of: "[^A-Za-z0-9._-]+", with: "_", options: .regularExpression)
   }
 }

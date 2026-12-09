@@ -37,10 +37,7 @@ public struct MoreView: View {
   }
 
   public var body: some View {
-    // One instance: the embedded Settings rows and their enrollment sheet
-    // share state, so the sheet binding and the rows stay in sync.
-    let settings = SettingsView(store: store, outbox: outbox, session: session)
-    return NavigationStack(path: $path) {
+    NavigationStack(path: $path) {
       List {
         Section {
           NavigationLink(value: MoreDestination.debts) {
@@ -74,7 +71,10 @@ public struct MoreView: View {
           .accessibilityLabel("Insights")
           .accessibilityHint("Show spending trends, breakdowns, and reports")
         }
-        settings.embeddedContent
+        // Real view node (not extracted subviews from a manual instance):
+        // Settings' @State/@Environment/.task only stay live when SwiftUI
+        // evaluates its body in the graph (PR #17 harness finding).
+        SettingsView(store: store, outbox: outbox, session: session, embedded: true)
       }
       .navigationTitle("More")
       .navigationDestination(for: MoreDestination.self) { destination in

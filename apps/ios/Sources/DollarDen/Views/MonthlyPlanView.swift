@@ -2562,11 +2562,12 @@ public struct MoveMoneySheet: View {
 // MARK: - More-tab sync dot + badge (lane B tab chrome)
 
 /// More tab content: the tab chrome for More (which hosts the Settings
-/// content at its bottom on main's five-tab bar) with a live badge
-/// ("!" on attention, waiting count otherwise, hidden when clean) plus the
-/// severity dot on the icon. A dedicated observed child so the chrome
-/// re-renders on engine publishes without the parent owning the engine.
-/// Nil engine (previews) renders the plain tab with no badge.
+/// content at its bottom on main's five-tab bar) with ONE live signal per
+/// state — a red dot on the icon for attention, the waiting-count badge
+/// for pending, neither when clean (never both in the same corner) — plus
+/// a VoiceOver label carrying the state. A dedicated observed child so
+/// the chrome re-renders on engine publishes without the parent owning
+/// the engine. Nil engine (previews) renders the plain tab.
 private struct MoreTabContent: View {
   var engine: SyncEngine?
   @ObservedObject var store: BudgetStore
@@ -2608,7 +2609,14 @@ private struct ObservedMoreTab: View {
     )
     .tabItem {
       Label(
-        title: { Text("More") },
+        title: {
+          Text("More")
+            .accessibilityLabel(
+              SyncEngine.moreTabAccessibilityLabel(
+                needsEnrollment: engine.needsEnrollment,
+                hasError: engine.lastSyncErrorMessage != nil,
+                pendingCount: outbox.pending.count))
+        },
         icon: { MoreTabIcon(engine: engine, outbox: outbox) }
       )
     }
@@ -2621,12 +2629,13 @@ private struct ObservedMoreTab: View {
   }
 }
 
-/// Sync-dot for the More tab icon (More hosts the Settings content at its
-/// bottom on main's five-tab bar): a red/amber dot driven by the live
-/// engine + outbox state (attention = not-enrolled/failed, amber = changes
-/// waiting, no dot = clean). A dedicated observed child so the chrome
-/// re-renders on engine publishes without the parent owning the engine.
-/// Nil engine (previews) renders the plain icon.
+/// Attention dot for the More tab icon (More hosts the Settings content
+/// at its bottom on main's five-tab bar): a red dot ONLY on attention
+/// (not-enrolled/failed) — the pending state is carried by the count
+/// badge instead, so the two signals never collide in one corner. A
+/// dedicated observed child so the chrome re-renders on engine publishes
+/// without the parent owning the engine. Nil engine (previews) renders
+/// the plain icon.
 private struct MoreTabIcon: View {
   var engine: SyncEngine?
   @ObservedObject var outbox: OutboxStore
@@ -2653,9 +2662,9 @@ private struct ObservedMoreTabIcon: View {
           needsEnrollment: engine.needsEnrollment,
           hasError: engine.lastSyncErrorMessage != nil,
           pendingCount: outbox.pending.count)
-        if state != .ok {
+        if state == .attention {
           Circle()
-            .fill(state == .attention ? Color.red : Color.orange)
+            .fill(Color.red)
             .frame(width: 9, height: 9)
             .accessibilityHidden(true)
         }
