@@ -1328,9 +1328,9 @@ public enum BabyStepMath {
     assetsCents - debtsCents
   }
 
-  /// Linear retirement projection: future value of current savings plus a
+  /// Compound retirement projection: future value of current savings plus a
   /// fixed monthly contribution compounding at `annualReturnPercent`.
-  /// Pure linear math (not advice — the card says so).
+  /// Pure compound math (not advice — the card says so).
   public static func retirementFV(
     currentCents: Double, monthlyCents: Double,
     annualReturnPercent: Double, years: Int

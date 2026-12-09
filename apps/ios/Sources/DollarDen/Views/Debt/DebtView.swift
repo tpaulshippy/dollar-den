@@ -32,9 +32,11 @@ public struct DebtView: View {
   @AppStorage("debt.investing15") private var investing15 = false
   @AppStorage("debt.collegeDone") private var collegeDone = false
   @AppStorage("debt.mortgageOwedCents") private var mortgageOwedCents: Int = 0
+  @AppStorage("debt.starterSaved") private var starterFundSaved = false
   @AppStorage("debt.checkedSteps") private var checkedStepsData: Data = Data()
   @AppStorage("debt.assetsText") private var assetsText: String = ""
   @AppStorage("debt.investText") private var investText: String = ""
+  @AppStorage("debt.mortgageText") private var mortgageText: String = ""
 
   public init(store: BudgetStore, router: DenRouter) {
     self.store = store
@@ -144,7 +146,9 @@ public struct DebtView: View {
       Text(strategy.subtitle)
         .font(.caption)
         .foregroundStyle(.secondary)
-      if let saved = DebtMath.interestSaved(preferred: plan, baseline: otherPlan) {
+      if let saved = DebtMath.interestSaved(preferred: plan, baseline: otherPlan),
+        saved > 0
+      {
         Text(
           "\(strategy.title) saves \(Money.string(cents: saved)) in interest vs \(otherPlan.strategy.title.lowercased())."
         )
@@ -440,7 +444,7 @@ public struct DebtView: View {
         .font(.headline)
         .accessibilityAddTraits(.isHeader)
       let suggested = BabyStepMath.suggestedStep(
-        starterSaved: checkedSteps.contains(1) || assetsCents >= 100_000,
+        starterSaved: checkedSteps.contains(1) || starterFundSaved,
         nonMortgageDebtCents: max(store.totalDebtCents - mortgageOwedCents, 0),
         emergencyMonths: emergencyMonths, investing: investing15,
         collegeSaving: collegeDone, mortgageOwedCents: mortgageOwedCents)
@@ -478,6 +482,39 @@ public struct DebtView: View {
           "\(step.title), \(step.headline), \(checkedSteps.contains(step.rawValue) ? "done" : "not done")")
       }
       Divider()
+      // Your numbers (device-local; drives the suggestion above).
+      VStack(alignment: .leading, spacing: 6) {
+        Text("Your numbers").font(.subheadline.bold())
+        Toggle("Starter $1,000 saved", isOn: $starterFundSaved)
+          .accessibilityLabel("Starter one thousand dollars saved")
+        Stepper(
+          "Emergency fund: \(emergencyMonths, specifier: "%.1f") months",
+          value: $emergencyMonths, in: 0...12, step: 0.5
+        )
+        .accessibilityLabel("Emergency fund months")
+        .accessibilityValue("\(emergencyMonths, specifier: "%.1f") months")
+        Toggle("Investing 15% for retirement", isOn: $investing15)
+        Toggle("College funded (or no kids)", isOn: $collegeDone)
+        HStack {
+          TextField("Mortgage owed $", text: $mortgageText)
+            .decimalKeyboard()
+            .textFieldStyle(.roundedBorder)
+            .frame(maxWidth: 140)
+            .onChange(of: mortgageText) { _, new in
+              mortgageOwedCents = Money.parseCents(new) ?? 0
+            }
+            .accessibilityLabel("Mortgage owed dollars")
+          Spacer()
+          Text(Money.string(cents: max(mortgageOwedCents, 0)))
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+        }
+        Text("Debts minus mortgage drive Step 2; the suggestion updates as you fill these in.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      Divider()
       // Net worth.
       VStack(alignment: .leading, spacing: 4) {
         Text("Net worth").font(.subheadline.bold())
@@ -501,7 +538,7 @@ public struct DebtView: View {
           .foregroundStyle(.secondary)
       }
       Divider()
-      // Retirement projection (linear, local).
+      // Retirement projection (compound, local).
       VStack(alignment: .leading, spacing: 4) {
         Text("Retirement projection").font(.subheadline.bold())
         HStack {
@@ -521,7 +558,7 @@ public struct DebtView: View {
             .font(.headline)
             .monospacedDigit()
         }
-        Text("7% return, 30 years, linear projection — not advice.")
+        Text("7% return, 30 years, compound projection — not advice.")
           .font(.caption)
           .foregroundStyle(.secondary)
       }
@@ -690,8 +727,10 @@ public struct BufferRing: View {
 }
 
 /// Lightweight confetti: one-shot falling pieces, no repeating animation.
+/// Honors Reduce Motion by rendering a static badge with no animation.
 private struct ConfettiView: View {
   var burst: Int
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var fallen = false
 
   private struct Piece: Identifiable {
@@ -711,7 +750,17 @@ private struct ConfettiView: View {
   }
 
   var body: some View {
-    GeometryReader { proxy in
+    if reduceMotion {
+      VStack {
+        Text("🎉")
+          .font(.system(size: 48))
+          .accessibilityLabel("Celebration")
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      .allowsHitTesting(false)
+      .accessibilityHidden(false)
+    } else {
+      GeometryReader { proxy in
       ZStack {
         ForEach(pieces) { piece in
           RoundedRectangle(cornerRadius: 2)
@@ -731,6 +780,7 @@ private struct ConfettiView: View {
       .onChange(of: burst) { _, _ in
         fallen = false
         withAnimation { fallen = true }
+      }
       }
     }
   }
