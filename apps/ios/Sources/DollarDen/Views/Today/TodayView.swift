@@ -967,7 +967,7 @@ public struct TodayView: View {
         .font(.headline)
         .accessibilityAddTraits(.isHeader)
         .accessibilityFocused($sampleBannerFocused)
-      Text("This sample is part of your shared household budget — discarding it removes it on all your devices. Envelopes and transactions you added yourself are kept, and spending you filed into sample envelopes is moved to your own envelopes, not deleted.")
+      Text("This sample is part of your shared household budget — discarding it removes it on all your devices. Envelopes and transactions you added yourself are kept, and spending you filed into sample envelopes is moved to Unassigned, not deleted.")
         .font(.footnote)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
@@ -999,7 +999,7 @@ public struct TodayView: View {
       }
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text("Envelopes and transactions you added yourself are kept. Spending you filed into sample envelopes is moved to your own envelopes, not deleted. This removes the sample on all your devices.")
+      Text("Envelopes and transactions you added yourself are kept. Spending you filed into sample envelopes is moved to Unassigned, not deleted. This removes the sample on all your devices.")
     }
   }
 
