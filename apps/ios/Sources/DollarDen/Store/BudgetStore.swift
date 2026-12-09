@@ -2306,6 +2306,177 @@ public final class BudgetStore: ObservableObject {
   /// Zero-based answer off the (scalar-synced) month: income − assigned.
   public var leftToBudget: Int { EnvelopeMath.leftToAssign(month) }
 
+  // MARK: - Paycheck timeline selectors (plan 01 §3, read-only)
+
+  /// One timeline bill: an expense category's plan plus its fund due date.
+  /// Derived, never stored — the timeline allocates these across paychecks.
+  public struct PaycheckBill: Equatable, Identifiable {
+    public var id: UUID { categoryID }
+    public var categoryID: UUID
+    public var name: String
+    /// Cents planned (the amount the bill needs this month).
+    public var amountCents: Int
+    /// Fund due date when flagged, else `nil` (sorts last).
+    public var dueDate: Date?
+  }
+
+  /// One timeline card: one or more expectation rows arriving together.
+  /// Rows sharing `paycheckGroupingID` merge (split deposits, one check);
+  /// standalone rows (`nil`) render alone. Held-for-next-month rows are
+  /// excluded (they ride next month's plan).
+  public struct PaycheckCard: Equatable, Identifiable {
+    public var id: UUID
+    public var expectationIDs: [UUID]
+    public var name: String
+    public var expectedDate: Date?
+    public var amountCents: Int
+  }
+
+  /// Timeline cards in pay order: dated first (ascending, ties keep
+  /// creation order), undated last (creation order preserved). Stable by
+  /// construction (index tiebreak — `sorted` alone is not stable).
+  /// Manual adds are ordinary expectation rows, so they appear here with no
+  /// extra machinery.
+  public var timelinePaychecks: [PaycheckCard] {
+    var groups: [UUID: [IncomeExpectation]] = [:]
+    var order: [UUID] = []
+    for row in liveExpectations where !row.heldForNextMonth {
+      let key = row.paycheckGroupingID ?? row.id
+      if groups[key] == nil { order.append(key) }
+      groups[key, default: []].append(row)
+    }
+    let cards = order.compactMap { key -> PaycheckCard? in
+      guard let rows = groups[key], !rows.isEmpty else { return nil }
+      let dated = rows.compactMap(\.expectedDate).sorted()
+      return PaycheckCard(
+        id: key,
+        expectationIDs: rows.map(\.id),
+        name: rows.count == 1 ? rows[0].name : rows.map(\.name).joined(separator: " + "),
+        expectedDate: dated.first,
+        amountCents: rows.reduce(0) { $0 + $1.expectedAmount })
+    }
+    return cards.enumerated().sorted { a, b in
+      switch (a.element.expectedDate, b.element.expectedDate) {
+      case let (x?, y?):
+        if x != y { return x < y }
+      case (_?, nil): return true
+      case (nil, _?): return false
+      default: break
+      }
+      return a.offset < b.offset
+    }.map(\.element)
+  }
+
+  /// Timeline bills in due order: expense categories with `planned > 0`.
+  /// Due dates come from live fund rows; undated bills sort last (largest
+  /// first so big rent-like items allocate early). Income groups excluded.
+  public var timelineBills: [PaycheckBill] {
+    month.groups.filter { !$0.isIncomeGroup }.flatMap(\.categories)
+      .filter { !$0.isHidden && $0.planned > 0 }
+      .map { cat in
+        PaycheckBill(
+          categoryID: cat.id, name: cat.name, amountCents: cat.planned,
+          dueDate: fundState(for: cat.id).flatMap { $0.isAlive ? $0.dueDate : nil })
+      }
+      .sorted(by: {
+        switch ($0.dueDate, $1.dueDate) {
+        case let (a?, b?):
+          if a != b { return a < b }
+          if $0.amountCents != $1.amountCents { return $0.amountCents > $1.amountCents }
+          return $0.name < $1.name
+        case (_?, nil): return true
+        case (nil, _?): return false
+        default:
+          if $0.amountCents != $1.amountCents { return $0.amountCents > $1.amountCents }
+          return $0.name < $1.name
+        }
+      })
+  }
+
+  /// Auto-sort bills across paychecks (due order → pay order): fill each
+  /// check with the earliest-due unpaid bills that fit; a bill that doesn't
+  /// fit moves to the next check (bills are atomic — never split), so only
+  /// the last check accepts overflow: its SafeSpend goes negative with a
+  /// warning instead of silently dropping anything, and allocation always
+  /// covers 100%. Earlier checks stay non-negative whenever a later check
+  /// can absorb the bill.
+  /// Manual drag overrides apply on top in the view (view-local state).
+  /// Returns paycheck id → bills, each card's list in due order (same rule
+  /// as `timelineBills`, so manual re-sorts match). Empty paychecks → `[:]`.
+  public func autoAllocateBills() -> [UUID: [PaycheckBill]] {
+    let cards = timelinePaychecks
+    let bills = timelineBills
+    guard !cards.isEmpty else { return [:] }
+    var out: [UUID: [PaycheckBill]] = Dictionary(
+      uniqueKeysWithValues: cards.map { ($0.id, [PaycheckBill]()) })
+    var remaining = Dictionary(
+      uniqueKeysWithValues: cards.map { ($0.id, $0.amountCents) })
+    var cardIdx = 0
+    for bill in bills {
+      while cardIdx < cards.count - 1,
+        (remaining[cards[cardIdx].id] ?? 0) < bill.amountCents
+      {
+        cardIdx += 1
+      }
+      let card = cards[cardIdx]
+      out[card.id, default: []].append(bill)
+      remaining[card.id, default: 0] -= bill.amountCents
+      if cardIdx < cards.count - 1, (remaining[card.id] ?? 0) <= 0 {
+        cardIdx += 1
+      }
+    }
+    // Normalize each card's list to due order (insertion already follows
+    // `timelineBills`, but the view's override path re-sorts the same way —
+    // one rule, both paths).
+    let order = Dictionary(
+      uniqueKeysWithValues: bills.enumerated().map { ($0.element.categoryID, $0.offset) })
+    for key in out.keys {
+      out[key]?.sort(by: {
+        (order[$0.categoryID] ?? Int.max) < (order[$1.categoryID] ?? Int.max)
+      })
+    }
+    return out
+  }
+
+  /// Safe-to-spend for one check: check amount minus allocated bills.
+  /// Negative means the check is over-committed — the card must warn (the
+  /// timeline never clamps, so over-commitment is always visible).
+  public func safeSpend(checkAmount: Int, allocatedBills: [PaycheckBill]) -> Int {
+    checkAmount - allocatedBills.reduce(0) { $0 + $1.amountCents }
+  }
+
+  /// Safe-to-spend per timeline card under the auto-allocation.
+  public func safeSpendPerCheck() -> [UUID: Int] {
+    let alloc = autoAllocateBills()
+    return Dictionary(
+      uniqueKeysWithValues: timelinePaychecks.map { card in
+        (card.id, safeSpend(
+          checkAmount: card.amountCents, allocatedBills: alloc[card.id] ?? []))
+      })
+  }
+
+  /// The current check: first dated check on/after today, else the last
+  /// card (all checks past), else `nil` (no paychecks). Drives the
+  /// "safe this check" Budget hero — TodayView is untouched (out of scope).
+  public func currentTimelineCard(now: Date = Date()) -> PaycheckCard? {
+    let cards = timelinePaychecks
+    let calendar = Calendar.current
+    let today = calendar.startOfDay(for: now)
+    return cards.first(where: {
+      guard let d = $0.expectedDate else { return false }
+      return calendar.startOfDay(for: d) >= today
+    }) ?? cards.last
+  }
+
+  /// Safe-today figure for the Budget timeline hero: the current check's
+  /// SafeSpend (remaining of this check after its bills). Same number, new
+  /// label — no spend tracking per check exists, so no proration is claimed.
+  public func safeToday(now: Date = Date()) -> Int? {
+    guard let card = currentTimelineCard(now: now) else { return nil }
+    let alloc = autoAllocateBills()[card.id] ?? []
+    return safeSpend(checkAmount: card.amountCents, allocatedBills: alloc)
+  }
+
   /// Actuals for one expectation (plan row excluded — this is the register
   /// side of the paycheck detail): alive, non-baseline, non-transfer rows
   /// in the linked category, newest first. Upstream `sum-amount` semantics:

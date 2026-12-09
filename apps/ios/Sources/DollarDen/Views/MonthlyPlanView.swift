@@ -12,6 +12,16 @@ extension View {
     #endif
   }
 
+  /// Whole-number pad (counts like months), no-op off iOS.
+  @ViewBuilder
+  func integerKeyboard() -> some View {
+    #if os(iOS)
+      self.keyboardType(.numberPad)
+    #else
+      self
+    #endif
+  }
+
   /// iOS-only autocapitalization suppression, no-op elsewhere.
   @ViewBuilder
   func neverAutocapitalize() -> some View {
@@ -135,6 +145,8 @@ public struct BudgetHomeView: View {
   @State private var collapsedHidden = true
   @State private var draftPreview: RolloverPreview?
   @State private var monthMenuKey = ""
+  // Plan 01 §3: Budget tab segment — Plan vs Paychecks timeline.
+  @State private var planTab: BudgetPlanTab = .plan
 
   public init(
     store: BudgetStore, outbox: OutboxStore, coordinator: MonthStore? = nil,
@@ -360,7 +372,10 @@ public struct BudgetHomeView: View {
           LensMemory.save(newLens, monthKey: store.month.monthKey)
         }
       incomeCard
-      if store.month.groups.isEmpty {
+      planTabSegment
+      if planTab == .paychecks {
+        PaycheckTimelineView(store: store)
+      } else if store.month.groups.isEmpty {
         emptyPlanCard
       } else {
         overspentCard
@@ -1002,6 +1017,7 @@ public struct BudgetHomeView: View {
         ) {
           store.setHeldForNextMonth(id: expectation.id, held: !expectation.heldForNextMonth)
         }
+        mergeMenu(expectation)
         Button("Delete paycheck", role: .destructive) {
           confirmingDeleteExpectation = expectation
         }
@@ -1011,6 +1027,65 @@ public struct BudgetHomeView: View {
       "\(expectation.name), received \(Money.string(cents: received)) of \(Money.string(cents: expectation.expectedAmount)), \(Money.string(cents: remaining)) left"
     )
     .accessibilityHint("Show paycheck detail")
+  }
+
+  // MARK: Plan / Paychecks segment (plan 01 §3).
+
+  /// Group/ungroup affordance (plan 01 §3): split deposits arriving as one
+  /// physical check share a `paycheckGroupingID` so the timeline renders one
+  /// card. Grouping rides the existing update path (no new store API).
+  @ViewBuilder
+  private func mergeMenu(_ expectation: IncomeExpectation) -> some View {
+    let others = store.liveExpectations.filter { $0.id != expectation.id }
+    if expectation.paycheckGroupingID != nil {
+      Button("Show as separate check") {
+        var next = expectation
+        next.paycheckGroupingID = nil
+        store.updateIncomeExpectation(next)
+      }
+    } else if !others.isEmpty {
+      Menu("Group with…") {
+        ForEach(others) { other in
+          Button(other.name) {
+            var next = expectation
+            next.paycheckGroupingID = other.paycheckGroupingID ?? other.id
+            store.updateIncomeExpectation(next)
+          }
+        }
+      }
+    }
+  }
+
+  /// Budget tab segment: the classic plan list vs the EveryDollar-style
+  /// paycheck timeline (paychecks + bills by due date, SafeSpend per check).
+  private var planTabSegment: some View {
+    HStack(spacing: 0) {
+      ForEach(BudgetPlanTab.allCases, id: \.self) { tab in
+        Button { planTab = tab } label: {
+          Text(tab.title)
+            .font(.subheadline.bold())
+            .foregroundStyle(planTab == tab ? .white : .primary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(
+              RoundedRectangle(cornerRadius: 8)
+                .fill(planTab == tab ? Color.accentColor : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(planTab == tab ? .isSelected : [])
+        .accessibilityLabel("Budget view, \(tab.title)")
+      }
+    }
+    .padding(2)
+    .background(
+      RoundedRectangle(cornerRadius: 10)
+        .fill(Color.secondary.opacity(0.15))
+    )
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("Budget view")
+    .accessibilityHint("Plan lists every category, Paychecks spreads bills across checks")
   }
 
   // MARK: Overspent summary — calm when clear, actionable when not.
@@ -2292,5 +2367,376 @@ public struct MoveMoneySheet: View {
         }
       }
     }
+  }
+}
+
+// MARK: - Paycheck timeline (plan 01 §3, EveryDollar killer, pure SwiftUI)
+
+/// Budget tab segment: classic plan list vs paycheck timeline.
+public enum BudgetPlanTab: String, CaseIterable {
+  case plan, paychecks
+
+  public var title: String {
+    switch self {
+    case .plan: return "Plan"
+    case .paychecks: return "Paychecks"
+    }
+  }
+}
+
+/// Paycheck timeline: checks derived from `IncomeExpectation` rows (manual
+/// adds are ordinary rows, so they appear with no extra machinery) plus
+/// bills (`planned` + fund due date) auto-sorted by due across checks.
+///
+/// Bills drag onto checks (or move via the row menu); "Auto-sort by due"
+/// clears manual overrides. Each card carries a SafeSpend badge
+/// (`check − bills`); over-committed checks warn instead of clamping, so
+/// allocation always covers 100% of bills. The hero reframes safe-to-spend
+/// for the current check + safe today — Budget-local (TodayView untouched).
+public struct PaycheckTimelineView: View {
+  @ObservedObject var store: BudgetStore
+  /// Manual overrides: bill category id → card id. View-local (never synced);
+  /// "Auto-sort by due" clears them.
+  @State private var overrides: [UUID: UUID] = [:]
+  @State private var showingAddIncome = false
+  @State private var showingTrueExpense = false
+  /// Harness support (mirrors `BudgetHomeView.homeVStack`): the CPU screenshot
+  /// renderer bakes a "no drop" badge onto drop targets and cannot lay out
+  /// `ScrollView` content, so screenshots render with both off. On device both
+  /// stay on — a drop target shows nothing until a real drag hovers it.
+  public var dropsEnabled = true
+  public var showsRail = true
+
+  public init(store: BudgetStore, dropsEnabled: Bool = true, showsRail: Bool = true) {
+    self.store = store
+    self.dropsEnabled = dropsEnabled
+    self.showsRail = showsRail
+  }
+
+  private var cards: [BudgetStore.PaycheckCard] { store.timelinePaychecks }
+
+  /// Auto-allocation with view-local drag overrides applied.
+  private var allocation: [UUID: [BudgetStore.PaycheckBill]] {
+    var alloc = store.autoAllocateBills()
+    let validCards = Set(cards.map(\.id))
+    for (billID, cardID) in overrides {
+      guard validCards.contains(cardID) else { continue }
+      guard let bill = store.timelineBills.first(where: { $0.categoryID == billID }) else {
+        continue
+      }
+      for key in alloc.keys {
+        alloc[key]?.removeAll(where: { $0.categoryID == billID })
+      }
+      alloc[cardID, default: []].append(bill)
+      alloc[cardID]?.sort(by: {
+        switch ($0.dueDate, $1.dueDate) {
+        case let (a?, b?): return a < b
+        case (_?, nil): return true
+        case (nil, _?): return false
+        default: return $0.name < $1.name
+        }
+      })
+    }
+    return alloc
+  }
+
+  private func safeSpend(for card: BudgetStore.PaycheckCard) -> Int {
+    store.safeSpend(checkAmount: card.amountCents, allocatedBills: allocation[card.id] ?? [])
+  }
+
+  public var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      safeHero
+      if cards.isEmpty {
+        emptyTimeline
+      } else {
+        if showsRail {
+          timelineRail
+        }
+        ForEach(cards) { card in
+          checkCard(card)
+        }
+        if hasOverrides {
+          Button("Auto-sort by due") {
+            overrides = [:]
+          }
+          .font(.footnote.bold())
+          .buttonStyle(.plain)
+          .foregroundStyle(.blue)
+          .accessibilityLabel("Auto-sort bills by due date")
+        }
+      }
+      trueExpenseCTA
+    }
+    .padding()
+    .background(
+      RoundedRectangle(cornerRadius: 12)
+        .fill(Color.secondary.opacity(0.12))
+    )
+    .sheet(isPresented: $showingAddIncome) {
+      AddIncomeSheet(store: store)
+    }
+    .sheet(isPresented: $showingTrueExpense) {
+      TrueExpenseSheet(store: store)
+    }
+  }
+
+  private var hasOverrides: Bool { !overrides.isEmpty }
+
+  /// Safe-to-spend hero: current check + safe today (Budget-local reframe).
+  /// Override-aware throughout: both numbers derive from the view's
+  /// `allocation` (auto + manual overrides), never the store's
+  /// auto-only `safeToday()`.
+  @ViewBuilder
+  private var safeHero: some View {
+    if let current = store.currentTimelineCard() {
+      let safe = safeSpend(for: current)
+      VStack(alignment: .leading, spacing: 4) {
+        Text("Safe to spend this check")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .accessibilityAddTraits(.isHeader)
+        Text(Money.string(cents: safe))
+          .font(.title.bold())
+          .monospacedDigit()
+          .foregroundStyle(safe < 0 ? .red : .green)
+          .accessibilityLabel(
+            "Safe to spend this check, \(Money.string(cents: safe))")
+        Text("Safe today: \(Money.string(cents: safe)) · \(current.name)")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+          .accessibilityLabel(
+            "Safe today, \(Money.string(cents: safe)), from \(current.name)")
+        if safe < 0 {
+          Text("Over-committed by \(Money.string(cents: -safe)) — move a bill to a later check or trim a plan.")
+            .font(.footnote)
+            .foregroundStyle(.red)
+        }
+      }
+    } else {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("No paychecks yet")
+          .font(.subheadline.bold())
+        Text("Add your first expected paycheck — bills spread across checks automatically by due date.")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+      }
+    }
+  }
+
+  private var emptyTimeline: some View {
+    Button { showingAddIncome = true } label: {
+      Label("Add income", systemImage: "plus.circle")
+        .font(.footnote.bold())
+        .foregroundStyle(.green)
+    }
+    .buttonStyle(.plain)
+    .disabled(store.isClosed)
+    .accessibilityLabel("Add the first expected paycheck")
+  }
+
+  /// Horizontal rail of checks in pay order (visual summary — hidden from
+  /// VoiceOver because each card below already announces name, date, amount,
+  /// and SafeSpend).
+  private var timelineRail: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(cards) { card in
+          VStack(alignment: .leading, spacing: 2) {
+            Text(card.name)
+              .font(.caption.bold())
+              .foregroundStyle(.primary)
+            if let date = card.expectedDate {
+              Text(date.formatted(.dateTime.month(.abbreviated).day()))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+            Text(Money.string(cents: card.amountCents))
+              .font(.caption)
+              .monospacedDigit()
+              .foregroundStyle(.secondary)
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 8)
+          .background(
+            RoundedRectangle(cornerRadius: 10)
+              .fill(Color.secondary.opacity(0.12))
+          )
+        }
+      }
+    }
+    .accessibilityHidden(true)
+  }
+
+  private func checkCard(_ card: BudgetStore.PaycheckCard) -> some View {
+    let bills = allocation[card.id] ?? []
+    let safe = safeSpend(for: card)
+    let body = VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(card.name)
+            .font(.subheadline.bold())
+          if let date = card.expectedDate {
+            Text(date.formatted(.dateTime.month(.abbreviated).day().year()))
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        }
+        Spacer()
+        VStack(alignment: .trailing, spacing: 2) {
+          Text(Money.string(cents: card.amountCents))
+            .font(.subheadline.bold())
+            .monospacedDigit()
+          Text(safeLabel(safe))
+            .font(.caption2.bold())
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+              RoundedRectangle(cornerRadius: 8)
+                .fill((safe < 0 ? Color.red : Color.green).opacity(0.15))
+            )
+            .foregroundStyle(safe < 0 ? .red : .green)
+            .accessibilityLabel(
+              "Safe to spend, \(Money.string(cents: safe))")
+        }
+      }
+      if bills.isEmpty {
+        Text("No bills on this check — all SafeSpend.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      } else {
+        ForEach(bills) { bill in
+          billRow(bill, cardID: card.id)
+        }
+      }
+      if safe < 0 {
+        Label(
+          "Over by \(Money.string(cents: -safe)) — move a bill or trim a plan.",
+          systemImage: "exclamationmark.triangle"
+        )
+        .font(.caption)
+        .foregroundStyle(.red)
+        .accessibilityLabel(
+          "This check is over-committed by \(Money.string(cents: -safe))")
+      }
+    }
+    return
+      body
+      .padding()
+      .background(
+        RoundedRectangle(cornerRadius: 10)
+          .fill(Color.secondary.opacity(0.08))
+      )
+      .modifier(DropIfEnabled(
+        enabled: dropsEnabled, cardID: card.id,
+        apply: { [targetID = card.id] billID in
+          guard store.timelineBills.contains(where: { $0.categoryID == billID }) else {
+            return
+          }
+          overrides[billID] = targetID
+        }))
+  }
+
+  private func safeLabel(_ safe: Int) -> String {
+    "SafeSpend \(Money.string(cents: safe))"
+  }
+
+  private func billRow(_ bill: BudgetStore.PaycheckBill, cardID: UUID) -> some View {
+    HStack {
+      VStack(alignment: .leading, spacing: 1) {
+        Text(bill.name)
+          .font(.subheadline)
+        if let due = bill.dueDate {
+          Text("Due \(due.formatted(.dateTime.month(.abbreviated).day()))")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }
+      Spacer()
+      Text(Money.string(cents: bill.amountCents))
+        .font(.subheadline)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+    }
+    .padding(.vertical, 4)
+    .contentShape(Rectangle())
+    .onDrag {
+      NSItemProvider(object: bill.categoryID.uuidString as NSString)
+    }
+    .contextMenu {
+      ForEach(cards.filter { $0.id != cardID }) { target in
+        Button("Move to \(target.name)") {
+          overrides[bill.categoryID] = target.id
+        }
+      }
+      .disabled(store.isClosed)
+    }
+    .accessibilityLabel(billAccessibilityLabel(bill))
+  }
+
+  /// Full bill reading (name + amount + due) so VoiceOver never truncates
+  /// the row to name-and-amount.
+  private func billAccessibilityLabel(_ bill: BudgetStore.PaycheckBill) -> String {
+    if let due = bill.dueDate {
+      return
+        "\(bill.name), \(Money.string(cents: bill.amountCents)), due \(due.formatted(.dateTime.month(.wide).day()))"
+    }
+    return "\(bill.name), \(Money.string(cents: bill.amountCents)), no due date"
+  }
+
+  private var trueExpenseCTA: some View {
+    Button { showingTrueExpense = true } label: {
+      Label("Plan a true expense", systemImage: "calendar.badge.clock")
+        .font(.footnote.bold())
+        .foregroundStyle(.blue)
+    }
+    .buttonStyle(.plain)
+    .disabled(store.isClosed)
+    .accessibilityHint("Spread a big bill across months, like $720 over 6 months")
+  }
+}
+
+#if canImport(UniformTypeIdentifiers)
+  import UniformTypeIdentifiers
+#endif
+
+/// Applies the bill `.onDrop` only when enabled (see `dropsEnabled`).
+/// A plain conditional keeps the call site readable and the modifier itself
+/// trivially testable by construction (on = drop, off = untouched).
+private struct DropIfEnabled: ViewModifier {
+  var enabled: Bool
+  var cardID: UUID
+  var apply: (UUID) -> Void
+
+  func body(content: Content) -> some View {
+    if enabled {
+      content.onDrop(
+        of: [.text],
+        delegate: BillDropDelegate(cardID: cardID, apply: apply))
+    } else {
+      content
+    }
+  }
+}
+
+/// Drop bills (dragged category ids as text) onto a check card.
+private struct BillDropDelegate: DropDelegate {
+  var cardID: UUID
+  var apply: (UUID) -> Void
+
+  func validateDrop(info: DropInfo) -> Bool { true }
+
+  func performDrop(info: DropInfo) -> Bool {
+    let providers = info.itemProviders(for: [.text])
+    guard !providers.isEmpty else { return false }
+    for provider in providers {
+      _ = provider.loadObject(ofClass: NSString.self) { item, _ in
+        guard let text = (item as? NSString) as String?,
+          let id = UUID(uuidString: text)
+        else { return }
+        Task { @MainActor in apply(id) }
+      }
+    }
+    return true
   }
 }
