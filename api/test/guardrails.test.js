@@ -1,15 +1,17 @@
 // Plan 05 Cloudflare-free guardrails (pinned per-PR checklist).
 // Covers: D1 migration replay idempotent, PUT body caps (declared + actual
 // 413), GET limit default 500 / clamp 1000, D1 upsert chunk 100 (a 500-
-// envelope PUT commits in <=5 batch() calls with chunks <=100), no
-// SELECT * without afterSeq (static source check), no logging of
+// envelope PUT commits in <=5 batch() calls with chunks <=100), envelope
+// reads project explicit columns, are household-scoped, cursor-paged and
+// LIMIT-bounded (static source check), no logging of
 // hashes/bodies/keys (static source check), no new bindings/secrets/deps
 // (wrangler.toml + package.json static check), GET /metrics cardinality
 // bounded, and the free-tier load shape: 6 users x 500 envelopes converge
 // with <50 queries per PUT invocation. Tombstone/invite/revoke convergence
 // across two devices is pinned here too (V2SyncTests covers the iOS side).
-// Signing mirrors e2e-v2.test.js: node:crypto Ed25519 over
-// deviceCanonicalString().
+// Static source checks are tripwires, not guarantees (they scan known files
+// and statement shapes). Signing mirrors e2e-v2.test.js: node:crypto Ed25519
+// over deviceCanonicalString().
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -45,7 +47,7 @@ function nextTs(device) {
   return String(ts);
 }
 
-async function signedRequest(env, method, path, device, bodyText = '') {
+async function signedRequest(env, method, path, device, bodyText = '', ip = null) {
   const ts = nextTs(device);
   const canonical = await deviceCanonicalString(
     method, path, ts, new TextEncoder().encode(bodyText),
@@ -59,6 +61,7 @@ async function signedRequest(env, method, path, device, bodyText = '') {
         'x-device-id': device.deviceId,
         'x-device-ts': ts,
         'x-device-sig': sig,
+        ...(ip ? { 'x-forwarded-for': ip } : {}),
       },
       ...(bodyText ? { body: bodyText } : {}),
     }),
@@ -85,7 +88,7 @@ function makeEnvelope(overrides = {}) {
 
 async function enroll(env, device, extra = {}, ip = null) {
   return handleRequest(
-    new Request(url('/v2/devices'), {
+    new Request(url('/devices'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -164,7 +167,7 @@ describe('plan 05 backend guardrails', () => {
     assert.equal((await enroll(env, device)).status, 201);
     // Declared oversize: rejected even with no auth headers at all.
     const declared = await handleRequest(
-      new Request(url(`/v2/sync/${HASH_A}`), {
+      new Request(url(`/sync/${HASH_A}`), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', 'content-length': String(1_048_577) },
         body: '[]',
@@ -174,7 +177,7 @@ describe('plan 05 backend guardrails', () => {
     assert.equal(declared.status, 413);
     // Lying header, oversized actual body: 413 after read.
     const big = 'x'.repeat(1_048_577);
-    assert.equal((await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, big)).status, 413);
+    assert.equal((await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, big)).status, 413);
   });
 
   it('GET paging: default limit 500, clamp 1000, afterSeq + limit validated', async () => {
@@ -182,16 +185,16 @@ describe('plan 05 backend guardrails', () => {
     const device = makeDevice();
     assert.equal((await enroll(env, device)).status, 201);
     const batch = [makeEnvelope(), makeEnvelope()];
-    await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, JSON.stringify(batch));
+    await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, JSON.stringify(batch));
     // Default page carries everything when under the cap.
-    const page = await (await handleRequest(new Request(url(`/v2/sync/${HASH_A}`)), env)).json();
+    const page = await (await handleRequest(new Request(url(`/sync/${HASH_A}`)), env)).json();
     assert.equal(page.data.envelopes.length, 2);
     assert.equal(page.data.hasMore, false);
     // Clamp, not reject, above 1000.
-    assert.equal((await handleRequest(new Request(url(`/v2/sync/${HASH_A}?limit=5000`)), env)).status, 200);
+    assert.equal((await handleRequest(new Request(url(`/sync/${HASH_A}?limit=5000`)), env)).status, 200);
     // Garbage rejected.
     for (const q of ['limit=0', 'limit=-3', 'limit=abc', 'afterSeq=-1', 'afterSeq=abc']) {
-      const res = await handleRequest(new Request(url(`/v2/sync/${HASH_A}?${q}`)), env);
+      const res = await handleRequest(new Request(url(`/sync/${HASH_A}?${q}`)), env);
       assert.equal(res.status, 400, q);
     }
   });
@@ -202,7 +205,7 @@ describe('plan 05 backend guardrails', () => {
     assert.equal((await enroll(env, device)).status, 201);
     const stats = instrument(env);
     const batch = Array.from({ length: 500 }, () => makeEnvelope());
-    const res = await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, device, JSON.stringify(batch));
+    const res = await signedRequest(env, 'PUT', `/sync/${HASH_A}`, device, JSON.stringify(batch));
     assert.equal(res.status, 200);
     assert.equal((await res.json()).data.stored.length, 500);
     assert.ok(stats.batches <= 5, `expected <=5 batch() calls, got ${stats.batches}`);
@@ -216,9 +219,12 @@ describe('plan 05 backend guardrails', () => {
     // Devices 2..6 join via single-use invites from device 1 (occupied household).
     // Distinct source IPs: enroll is per-IP rate-limited (5/15min), and six
     // same-IP enrolls would trip the abuse budget the guardrail enforces.
+    // Invite minting is also per-IP rate-limited (5/15min on invite:<ip>):
+    // mint from distinct IPs so the 5-mint sequence keeps headroom instead
+    // of sitting exactly at the ceiling.
     for (let i = 1; i < devices.length; i++) {
       const d = devices[i];
-      const minted = await signedRequest(env, 'POST', `/v2/sync/${HASH_A}/invites`, devices[0]);
+      const minted = await signedRequest(env, 'POST', `/sync/${HASH_A}/invites`, devices[0], '', `10.0.1.${i}`);
       assert.equal(minted.status, 201);
       const { code } = (await minted.json()).data;
       assert.equal((await enroll(env, d, { inviteCode: code }, `10.0.0.${i}`)).status, 201);
@@ -228,7 +234,7 @@ describe('plan 05 backend guardrails', () => {
       // Fresh counters per invocation (single instrument wrapper per env).
       stats.roundTrips = 0; stats.batches = 0; stats.maxChunk = 0;
       const batch = Array.from({ length: 500 }, () => makeEnvelope());
-      const res = await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, d, JSON.stringify(batch));
+      const res = await signedRequest(env, 'PUT', `/sync/${HASH_A}`, d, JSON.stringify(batch));
       assert.equal(res.status, 200);
       assert.equal((await res.json()).data.stored.length, 500);
       // D1 round-trips per invocation = 2 auth (SELECT device + high-water
@@ -240,10 +246,19 @@ describe('plan 05 backend guardrails', () => {
     // One small page per device converges: 6 x 500 = 3000 envelopes, first
     // page of 500 has hasMore.
     const page = await (
-      await handleRequest(new Request(url(`/v2/sync/${HASH_A}?limit=500`)), env)
+      await handleRequest(new Request(url(`/sync/${HASH_A}?limit=500`)), env)
     ).json();
     assert.equal(page.data.envelopes.length, 500);
     assert.equal(page.data.hasMore, true);
+  });
+
+  it('cross-household write rejected: device bound to A cannot write B', async () => {
+    const env = makeEnv();
+    const device = makeDevice();
+    assert.equal((await enroll(env, device)).status, 201);
+    // GET is capability-open, but PUT requires binding == path hash.
+    const res = await signedRequest(env, 'PUT', `/sync/${HASH_B}`, device, JSON.stringify([makeEnvelope({ householdHash: HASH_B })]));
+    assert.equal(res.status, 403);
   });
 
   it('tombstone/invite/revoke converge for two devices', async () => {
@@ -251,25 +266,25 @@ describe('plan 05 backend guardrails', () => {
     const a = makeDevice('a');
     const b = makeDevice('b');
     assert.equal((await enroll(env, a)).status, 201);
-    const minted = await signedRequest(env, 'POST', `/v2/sync/${HASH_A}/invites`, a);
+    const minted = await signedRequest(env, 'POST', `/sync/${HASH_A}/invites`, a);
     assert.equal(minted.status, 201);
     assert.equal((await enroll(env, b, { inviteCode: (await minted.json()).data.code })).status, 201);
     const id = crypto.randomUUID();
     const live = makeEnvelope({ id, updatedAt: '2026-01-01T00:00:00.000Z' });
     assert.equal(
-      (await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, a, JSON.stringify([live]))).status, 200);
+      (await signedRequest(env, 'PUT', `/sync/${HASH_A}`, a, JSON.stringify([live]))).status, 200);
     // B tombstones with a newer clock: LWW converges to deleted.
     const tomb = { ...live, updatedAt: '2026-02-01T00:00:00.000Z', deleted: true };
-    const res = await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, b, JSON.stringify([tomb]));
+    const res = await signedRequest(env, 'PUT', `/sync/${HASH_A}`, b, JSON.stringify([tomb]));
     assert.equal(res.status, 200);
-    assert.deepEqual((await res.json()).data.stored, [id]);
-    const after = await (await handleRequest(new Request(url(`/v2/sync/${HASH_A}`)), env)).json();
+    assert.deepStrictEqual((await res.json()).data.stored, [id]);
+    const after = await (await handleRequest(new Request(url(`/sync/${HASH_A}`)), env)).json();
     assert.equal(after.data.envelopes.length, 1);
     assert.equal(after.data.envelopes[0].deleted, true);
     // Revoked B can no longer write or mint.
-    assert.equal((await signedRequest(env, 'POST', `/v2/devices/${b.deviceId}/revoke`, b)).status, 200);
+    assert.equal((await signedRequest(env, 'POST', `/devices/${b.deviceId}/revoke`, b)).status, 200);
     assert.equal(
-      (await signedRequest(env, 'PUT', `/v2/sync/${HASH_A}`, b, JSON.stringify([makeEnvelope()]))).status, 401);
+      (await signedRequest(env, 'PUT', `/sync/${HASH_A}`, b, JSON.stringify([makeEnvelope()]))).status, 401);
   });
 
   it('no SELECT * without afterSeq; GET paths always scope household + cursor + limit', () => {
@@ -299,12 +314,12 @@ describe('plan 05 backend guardrails', () => {
   it('no logging of hashes/bodies/keys; no new bindings/secrets/deps', () => {
     for (const f of ['src/worker.js', 'src/devices.js', 'src/deviceAuth.js', 'src/e2e.js']) {
       const code = src(f);
-      // The only console output allowed is the generic crash guard (no
-      // payload, no hash, no key material).
+      // The only console output allowed is the sanitized crash guard
+      // (site tag + bounded message-only, no payload/hash/key material).
       const logs = code.match(/console\.\w+\([^)]*\)/g) ?? [];
       for (const line of logs) {
         assert.ok(
-          line === "console.log('Unhandled worker error')",
+          line.startsWith("console.log('Unhandled worker error"),
           `${f}: unexpected log line ${line}`,
         );
       }
@@ -327,7 +342,7 @@ describe('plan 05 backend guardrails', () => {
     const res = await handleRequest(new Request(url('/metrics')), env);
     assert.equal(res.status, 200);
     const keys = Object.keys((await res.json()).data).sort();
-    assert.deepEqual(keys, [
+    assert.deepStrictEqual(keys, [
       'deviceEnrollments',
       'e2eEnvelopesStored',
       'e2eGets',

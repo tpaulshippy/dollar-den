@@ -50,6 +50,16 @@ function json(data, status = 200) {
   });
 }
 
+// Crash-guard logging: message-only, bounded, site-tagged. The client
+// already gets a generic internal-error, so `e` never leaves the server;
+// D1 errors use bound params (no inlined values), but the full error object
+// can still carry driver internals — log only String(e.message ?? e),
+// sliced to 200 chars, with a per-site tag so `wrangler tail` shows where
+// it fired. Never log request-derived fields (hash/body/key) here.
+function logUnhandled(site, e) {
+  console.log('Unhandled worker error ' + site + ': ' + String(e?.message ?? e).slice(0, 200));
+}
+
 const ok = data => json({ status: 'ok', data });
 const err = (reason, status = 400, extra) =>
   json({ status: 'error', reason, ...extra }, status);
@@ -313,7 +323,7 @@ export async function handleRequest(req, env) {
       if (res.status === 200 || res.status === 201) metrics.deviceEnrollments += 1;
       return withCors(res);
     } catch (e) {
-      console.log('Unhandled worker error');
+      logUnhandled('enroll', e);
       return withCors(json({ status: 'error', reason: 'internal-error' }, 500));
     }
   }
@@ -325,7 +335,7 @@ export async function handleRequest(req, env) {
     try {
       return withCors(await revokeDevice(req, env, revokeMatch[1]));
     } catch (e) {
-      console.log('Unhandled worker error');
+      logUnhandled('revoke', e);
       return withCors(json({ status: 'error', reason: 'internal-error' }, 500));
     }
   }
@@ -343,7 +353,7 @@ export async function handleRequest(req, env) {
     try {
       return withCors(await createInvite(req, env, inviteMatch[1]));
     } catch (e) {
-      console.log('Unhandled worker error');
+      logUnhandled('invite', e);
       return withCors(json({ status: 'error', reason: 'internal-error' }, 500));
     }
   }
@@ -377,7 +387,7 @@ export async function handleRequest(req, env) {
       }
       return withCors(await handleE2EDelete());
     } catch (e) {
-      console.log('Unhandled worker error');
+      logUnhandled('sync', e);
       return withCors(json({ status: 'error', reason: 'internal-error' }, 500));
     }
   }
