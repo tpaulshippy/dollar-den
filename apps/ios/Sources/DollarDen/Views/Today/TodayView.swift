@@ -344,6 +344,7 @@ public struct TodayView: View {
       ScrollView {
         contentStack
       }
+      .background(Color.denBase)
       .navigationTitle("Today")
       .toolbar {
         ToolbarItem(placement: .secondaryAction) {
@@ -617,7 +618,7 @@ public struct TodayView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -682,7 +683,7 @@ public struct TodayView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -775,7 +776,7 @@ public struct TodayView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -909,7 +910,7 @@ public struct TodayView: View {
       .padding()
       .background(
         RoundedRectangle(cornerRadius: 12)
-          .fill(Color.secondary.opacity(0.12))
+          .fill(Color.denCard)
       )
     }
   }
@@ -937,7 +938,7 @@ public struct TodayView: View {
     .padding(.horizontal)
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 }

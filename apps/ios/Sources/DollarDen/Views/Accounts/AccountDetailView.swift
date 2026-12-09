@@ -83,6 +83,7 @@ public struct AccountDetailView: View {
       }
     }
     .navigationTitle(account?.nickname ?? "Account")
+    .denFullCard()
     .toolbar {
       ToolbarItem(placement: .cancellationAction) {
         Button("Done") {
@@ -386,6 +387,7 @@ public struct SubtypeSheet: View {
         }
       }
       .navigationTitle("Account type")
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }
@@ -504,6 +506,7 @@ public struct CloseAccountSheet: View {
         }
       }
       .navigationTitle("Close account")
+      .denFullCard()
       .onAppear { repairReceiver() }
       .onChange(of: store.openAccounts.map(\.id)) { _, _ in repairReceiver() }
       .toolbar {
@@ -583,6 +586,7 @@ public struct DeleteAccountSheet: View {
         }
       }
       .navigationTitle("Delete account")
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }

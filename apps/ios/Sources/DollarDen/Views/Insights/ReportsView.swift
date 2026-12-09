@@ -200,6 +200,7 @@ public struct ReportsView: View {
       ScrollView {
         content
       }
+      .background(Color.denBase)
       .navigationTitle("Reports")
       .toolbar {
         ToolbarItem(placement: .confirmationAction) {
@@ -242,7 +243,7 @@ public struct ReportsView: View {
       }
     }
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.12)))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
     .onChange(of: spec) {
       // A new combination invalidates the previously exported file.
       csvURL = nil
@@ -298,7 +299,7 @@ public struct ReportsView: View {
       }
     }
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.12)))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
   }
 
   private func reportRowButton(_ row: ReportRow) -> some View {
@@ -471,7 +472,7 @@ public struct ReportsView: View {
       }
     }
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.12)))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
   }
 
   private var savedCard: some View {
@@ -517,7 +518,7 @@ public struct ReportsView: View {
       }
     }
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.12)))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
   }
 }
 

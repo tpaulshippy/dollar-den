@@ -66,6 +66,7 @@ public struct AccountListView: View {
     ScrollView {
       listStack
     }
+    .background(Color.denBase)
   }
 
   /// The accounts column without scrolling chrome, for the harness
@@ -125,7 +126,7 @@ public struct AccountListView: View {
     .padding(.horizontal)
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 
@@ -164,7 +165,7 @@ public struct AccountListView: View {
     }
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.08))
+        .fill(Color.denCard)
     )
   }
 
@@ -227,7 +228,7 @@ public struct AccountListView: View {
       .padding()
       .background(
         RoundedRectangle(cornerRadius: 12)
-          .fill(Color.secondary.opacity(0.12))
+          .fill(Color.denCard)
       )
       .accessibilityLabel("Fund balancer")
     }
@@ -277,7 +278,7 @@ public struct AccountCard: View {
                 .padding(.vertical, 2)
                 .background(
                   RoundedRectangle(cornerRadius: 6)
-                    .fill(Color.secondary.opacity(0.2)))
+                    .fill(Color.denCardSubtle))
                 .foregroundStyle(.secondary)
             }
           }
@@ -314,7 +315,7 @@ public struct AccountCard: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
     .accessibilityElement(children: .combine)
     .accessibilityLabel(
@@ -380,7 +381,7 @@ public struct AccountDifferenceCard: View {
             .padding(.vertical, 2)
             .background(
               RoundedRectangle(cornerRadius: 6)
-                .fill(Color.secondary.opacity(0.2)))
+                .fill(Color.denCardSubtle))
             .foregroundStyle(.secondary)
         }
         Spacer()
@@ -444,7 +445,7 @@ public struct AccountDifferenceCard: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 10)
-        .fill(Color.secondary.opacity(0.08))
+        .fill(Color.denCard)
     )
     .sheet(isPresented: $assigning) {
       AssignFundsSheet(store: store, accountID: account.id)

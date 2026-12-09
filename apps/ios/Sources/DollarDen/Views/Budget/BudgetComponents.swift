@@ -109,10 +109,6 @@ public struct LeftToAssignHero: View {
     }
     .frame(maxWidth: .infinity)
     .padding(.vertical, 20)
-    .background(
-      RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
-    )
   }
 
   private var heroColor: Color {
@@ -599,7 +595,7 @@ public struct PlanHeaderCard: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCard)
     )
   }
 }

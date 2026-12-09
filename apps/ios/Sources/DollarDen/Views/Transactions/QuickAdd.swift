@@ -139,7 +139,7 @@ public struct SingleUndoBanner: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCardSubtle)
     )
     // No `.combine` here (or on BulkUndoBanner): the Undo and Dismiss
     // buttons must stay separately reachable for VoiceOver.

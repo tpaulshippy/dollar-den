@@ -333,6 +333,7 @@ public struct TransactionEntrySheet: View {
         }
       }
       .navigationTitle(isEdit ? "Edit transaction" : (type == .transfer ? "Transfer" : "Add transaction"))
+      .denFullCard()
       .onAppear(perform: seed)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -881,6 +882,7 @@ public struct QuickAddSheet: View {
       }
     }
     .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
     .onAppear {
       claimInboxOnAppear()
     }
@@ -1046,7 +1048,7 @@ public struct QuickAddSheet: View {
         .padding(10)
         .background(
           RoundedRectangle(cornerRadius: 10)
-            .fill(Color.secondary.opacity(0.1))
+            .fill(Color.denCardSubtle)
         )
         .accessibilityLabel("What was it, optional")
         .accessibilityHint("Defaults to the category name when blank")
@@ -1203,7 +1205,7 @@ private struct QuickAmountKeypad: View {
                 .frame(minHeight: 52)
                 .background(
                   RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.secondary.opacity(0.12))
+                    .fill(Color.denCardSubtle)
                 )
             }
             .buttonStyle(.plain)

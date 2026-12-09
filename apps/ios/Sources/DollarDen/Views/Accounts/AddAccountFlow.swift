@@ -58,8 +58,11 @@ public struct AddAccountFlow: View {
       }
       .navigationTitle(step == 0 ? "Add account" : "Account details")
       // Kind step is one picker + helper — a full sheet is 70% void.
-      // Medium detent (large as SE-size fallback) keeps it compact.
+      // Medium detent (large as SE-size fallback) keeps it compact; the
+      // grabber keeps the large detent discoverable at XXXL (lane E pass:
+      // full-card-only would regress main's compactness call here).
       .presentationDetents([.medium, .large])
+      .presentationDragIndicator(.visible)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }

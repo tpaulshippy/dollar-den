@@ -84,6 +84,7 @@ public struct DebtView: View {
             }
         }
       }
+      .background(Color.denBase)
       .navigationTitle("Debts")
       .toolbar {
         ToolbarItem(placement: .primaryAction) {
@@ -175,7 +176,7 @@ public struct DebtView: View {
       payoffSummary(plan: plan)
     }
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.12)))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
   }
 
   private func payoffSummary(plan: DebtPayoffPlan) -> some View {
@@ -232,7 +233,7 @@ public struct DebtView: View {
       }
     }
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.12)))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
   }
 
   // MARK: - Payoff timeline
@@ -273,7 +274,7 @@ public struct DebtView: View {
       }
     }
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.12)))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
   }
 
   // MARK: - Debt list
@@ -295,7 +296,7 @@ public struct DebtView: View {
     }
     .frame(maxWidth: .infinity)
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.12)))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
   }
 
   private var debtsCard: some View {
@@ -344,7 +345,7 @@ public struct DebtView: View {
       }
     }
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.12)))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
   }
 
   // MARK: - Age-of-Money + Buffer (gamified Rule 4)
@@ -426,7 +427,7 @@ public struct DebtView: View {
       }
     }
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.12)))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
     .onAppear {
       // Streak nudge (plan 04 §3): one local reminder, scheduled when the
       // card appears. Permission is requested once; denial is silent.
@@ -579,7 +580,7 @@ public struct DebtView: View {
       }
     }
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.12)))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
   }
 
   // MARK: - Confetti

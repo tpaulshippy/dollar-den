@@ -143,7 +143,7 @@ public struct BulkUndoBanner: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.secondary.opacity(0.12))
+        .fill(Color.denCardSubtle)
     )
     // Not `.combine`: with `.contain` above, Undo and Dismiss stay
     // separately reachable for VoiceOver.
@@ -183,6 +183,7 @@ public struct BulkCategoryPicker: View {
         }
       }
       .navigationTitle("Move to budget item")
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }
@@ -217,6 +218,7 @@ public struct BulkAccountPicker: View {
         }
       }
       .navigationTitle("Move to account")
+      .denFullCard()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }

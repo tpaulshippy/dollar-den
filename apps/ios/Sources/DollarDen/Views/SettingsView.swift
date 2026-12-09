@@ -21,6 +21,12 @@ public struct SettingsView: View {
   @ObservedObject var outbox: OutboxStore
   @ObservedObject var session: SessionManager
   @Environment(\.syncEngine) private var sharedEngine
+  // Lane E live badges: these follow the system — the rows below read
+  // them live (Squirrel-style) so XXXL / dark / reduce-motion users see
+  // the app acknowledge their settings.
+  @Environment(\.sizeCategory) private var sizeCategory
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var syncMessage: String?
   @State private var syncFailed = false
   @State private var syncing = false
@@ -263,6 +269,28 @@ public struct SettingsView: View {
           LabeledContent("Version", value: Self.appVersion)
             .accessibilityLabel("App version \(Self.appVersion)")
         }
+        Section("Display & Motion") {
+          DisplayBadgeRow(
+            icon: "textformat.size", title: "Larger Text",
+            active: sizeCategory.isAccessibilityCategory,
+            activeText: "On",
+            hint: "Accessibility text sizes are on — sheets are full-card so large text scrolls instead of clipping."
+          )
+          DisplayBadgeRow(
+            icon: "moon.fill", title: "Dark Interface",
+            active: colorScheme == .dark,
+            activeText: "On",
+            hint: "Your system is in Dark Mode — cards sit on a pure-black base."
+          )
+          DisplayBadgeRow(
+            icon: "figure.stand", title: "Reduced Motion",
+            active: reduceMotion,
+            activeText: "On",
+            hint: "Reduce Motion is on — jumps replace scrolls and transitions in the app.")
+          Text("Text and motion follow iOS Settings → Accessibility; appearance follows Settings → Display & Brightness.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
         // Accounts live in the Accounts tab (Lane C owns AddAccountFlow):
         // Settings intentionally carries no account list/add/detail here so
         // the two surfaces never diverge. (Settings therefore presents no
@@ -435,6 +463,40 @@ public struct SettingsView: View {
       ledgerURL = nil
       envelopesURL = nil
     }
+  }
+}
+
+// MARK: - Display & Motion live badges (lane E trust-a11y)
+//
+// Squirrel-style system mirrors: each row reads a live environment value
+// (Dynamic Type, color scheme, Reduce Motion) so the app visibly honors
+// the user's accessibility settings. Read-only — the toggles live in
+// iOS Settings.
+private struct DisplayBadgeRow: View {
+  var icon: String
+  var title: String
+  var active: Bool
+  var activeText: String
+  var hint: String
+
+  var body: some View {
+    HStack {
+      Label(title, systemImage: icon)
+        .foregroundStyle(.primary)
+      Spacer()
+      Text(active ? activeText : "Off")
+        .font(.caption.bold())
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(
+          RoundedRectangle(cornerRadius: 8)
+            .fill(Color.denCardSubtle)
+        )
+        .foregroundStyle(active ? .green : .secondary)
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("\(title), \(active ? activeText : "off")")
+    .accessibilityHint(active ? hint : "Turn it on in iOS Settings to see the difference here.")
   }
 }
 
