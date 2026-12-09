@@ -324,6 +324,14 @@ public struct TodayView: View {
     store.pendingUploadTransactionIDs.count
   }
 
+  /// Truthful sync-dot copy: the count covers `.transaction` envelopes only
+  /// (per-row pending dots in Track use the same predicate), so the label
+  /// says "transactions", never "all changes".
+  private var syncSummary: String {
+    pendingSyncCount == 0
+      ? "All transactions synced" : "\(pendingSyncCount) transactions waiting to sync"
+  }
+
   public var body: some View {
     NavigationStack {
       ScrollView {
@@ -390,14 +398,20 @@ public struct TodayView: View {
 
   /// Best-effort widget handoff (plan 03 design-first): no store changes,
   /// no network — the widget reads this file on its next timeline refresh.
+  /// Writes through the shared-container directory so this path and the
+  /// `BudgetStore.persistSnapshot` hook can never disagree (the hook covers
+  /// every persist; these observers cover foregrounding with no mutations,
+  /// e.g. overnight rollover).
   private func writeWidgetSnapshot() {
     let snapshot = makeTodayWidgetSnapshot(
       month: store.month,
       transactions: store.transactions,
       expungedUnassignedCents: store.expungedUnassignedCents)
-    if let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-      TodaySnapshotStore.write(snapshot, to: base)
-    }
+    TodaySnapshotStore.write(
+      snapshot,
+      to: TodaySnapshotStore.directory(
+        fallback: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+          ?? FileManager.default.temporaryDirectory))
   }
 
   private func withMotion(_ apply: () -> Void) {
@@ -448,11 +462,13 @@ public struct TodayView: View {
       syncDot
     }
     .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(dayGreeting()). \(store.month.monthKey.monthTitle) summary.")
+    .accessibilityLabel("\(dayGreeting()). \(store.month.monthKey.monthTitle) summary. \(syncSummary).")
   }
 
-  /// Truthful sync dot (plan 03): green when everything is uploaded, amber
-  /// with a count while the outbox still holds this device's changes.
+  /// Truthful sync dot (plan 03): green when every transaction is uploaded,
+  /// amber with a count while the outbox still holds this device's rows.
+  /// The count covers `.transaction` envelopes only (per-row dots in Track
+  /// share the predicate) — the label says "transactions", never "all changes".
   private var syncDot: some View {
     HStack(spacing: 4) {
       Circle()
@@ -466,9 +482,7 @@ public struct TodayView: View {
           .foregroundStyle(.secondary)
       }
     }
-    .accessibilityLabel(
-      pendingSyncCount == 0
-        ? "All changes synced" : "\(pendingSyncCount) changes waiting to sync")
+    .accessibilityLabel(syncSummary)
   }
 
   // MARK: Safe-to-spend hero
@@ -508,7 +522,7 @@ public struct TodayView: View {
       }
       .buttonStyle(.plain)
       .accessibilityLabel(
-        "Safe to spend \(Money.string(cents: hero.day)) today, \(Money.string(cents: hero.week)) this week. \(heroCopy(hero, status: status))")
+        "Safe to spend \(masked(hero.day)) today, \(masked(hero.week)) this week. \(heroCopy(hero, status: status))")
       .accessibilityHint("Open the Budget tab")
       Text(heroCopy(hero, status: status))
         .font(.footnote)
@@ -575,7 +589,7 @@ public struct TodayView: View {
     switch status {
     case .over:
       let over = -hero.remaining
-      return "\(Money.string(cents: over)) over — adjust or roll over? No scolding, just math."
+      return "\(masked(over)) over — adjust or roll over? No scolding, just math."
     case .nudge:
       return "\(masked(hero.remaining)) left for the next \(hero.daysLeft) day\(hero.daysLeft == 1 ? "" : "s") — pacing close to plan."
     case .onTrack:
@@ -607,6 +621,7 @@ public struct TodayView: View {
         HeatmapStrip(days: days)
           .accessibilityHidden(true)
         heatmapLegend(days: days)
+          .accessibilityLabel(heatmapSummary(days: days, discreet: discreet))
       }
     }
     .padding()
@@ -614,7 +629,6 @@ public struct TodayView: View {
       RoundedRectangle(cornerRadius: 12)
         .fill(Color.secondary.opacity(0.12))
     )
-    .accessibilityLabel(heatmapSummary(days: days))
   }
 
   private func heatmapLegend(days: [DaySpend]) -> some View {
@@ -626,13 +640,22 @@ public struct TodayView: View {
       .foregroundStyle(.secondary)
   }
 
-  private func heatmapSummary(days: [DaySpend]) -> String {
+  private func heatmapSummary(days: [DaySpend], discreet: Bool = false) -> String {
     let active = days.filter { $0.cents > 0 }.count
     let total = days.reduce(0) { $0 + $1.cents }
-    return "Daily rhythm. \(active) active days, \(Money.string(cents: total)) total this month."
+    // Discreet mode masks the total here too — the visual legend masks, so
+    // VoiceOver must never read the raw number (P1-2).
+    let totalCopy = discreet ? "hidden total" : "\(Money.string(cents: total)) total this month"
+    return "Daily rhythm. \(active) active days, \(totalCopy)."
   }
 
   // MARK: Upcoming
+
+  /// Detail text with discreet masking applied (visual + VoiceOver share it
+  /// so the eye toggle never leaks amounts to the speech channel).
+  private func displayDetail(_ item: UpcomingItem) -> String {
+    discreet ? item.detail.maskedAmounts : item.detail
+  }
 
   private func upcomingIcon(_ item: UpcomingItem) -> String {
     switch item.kind {
@@ -672,7 +695,7 @@ public struct TodayView: View {
                 Text(item.title)
                   .font(.subheadline)
                   .foregroundStyle(.primary)
-                Text(discreet ? item.detail.maskedAmounts : item.detail)
+                Text(displayDetail(item))
                   .font(.caption)
                   .foregroundStyle(.secondary)
                   .fixedSize(horizontal: false, vertical: true)
@@ -687,9 +710,7 @@ public struct TodayView: View {
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-          // Discreet mode masks VoiceOver too: the spoken label uses the
-          // same masked string the row renders, never the raw detail.
-          .accessibilityLabel("\(item.title). \(discreet ? item.detail.maskedAmounts : item.detail)")
+          .accessibilityLabel("\(item.title). \(displayDetail(item))")
           if item.id != items.last?.id {
             Divider()
           }
@@ -824,7 +845,7 @@ public struct TodayView: View {
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-          .accessibilityLabel("\(tx.payee), \(Money.string(cents: tx.amountCents)). Edit.")
+          .accessibilityLabel("\(tx.payee), \(masked(tx.amountCents)). Edit.")
           if tx.id != recents.last?.id {
             Divider()
           }
@@ -835,9 +856,6 @@ public struct TodayView: View {
         RoundedRectangle(cornerRadius: 12)
           .fill(Color.secondary.opacity(0.12))
       )
-      // Today's transactions surface: the digest's recents double as the
-      // day rail — today's rows appear first, older rows follow.
-      .accessibilityLabel("Recent activity. Today's transactions appear first.")
     }
   }
 

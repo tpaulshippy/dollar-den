@@ -28,6 +28,7 @@
 		7ED4CBE584B7BEC4CA69B389 /* SyncEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADBD14567A1BC0C9DB8FF36B /* SyncEngine.swift */; };
 		8B4753B543A6A1A94CC4E05E /* EntrySheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7192B3FB702E12616739912D /* EntrySheets.swift */; };
 		8DCBE177A35820C4CA89F421 /* MonthSwitcherView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05A540C7A422AC26E1AD3C25 /* MonthSwitcherView.swift */; };
+		1786F458C69B44DA9148898C /* AppGroups.swift in Sources */ = {isa = PBXBuildFile; fileRef = F59567E88104449C9DADED27 /* AppGroups.swift */; };
 		95D061F10318D57F4CD927CA /* DenRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0138C99A000C904E8D87852A /* DenRouter.swift */; };
 		ACA74596A07FBB146CA68392 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7221616EB29F1F300D48962A /* SettingsView.swift */; };
 		B0A22418068677031836EA2A /* DeviceEnrollmentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D341FAADC8608AB57CACE4AD /* DeviceEnrollmentView.swift */; };
@@ -48,6 +49,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		F59567E88104449C9DADED27 /* AppGroups.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppGroups.swift; sourceTree = "<group>"; };
 		0138C99A000C904E8D87852A /* DenRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DenRouter.swift; sourceTree = "<group>"; };
 		04567069782A14C36E42E583 /* HouseholdPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HouseholdPaths.swift; sourceTree = "<group>"; };
 		05A540C7A422AC26E1AD3C25 /* MonthSwitcherView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonthSwitcherView.swift; sourceTree = "<group>"; };
@@ -182,6 +184,7 @@
 		950D6030B89B4DC9F83A456A /* Widgets */ = {
 			isa = PBXGroup;
 			children = (
+				F59567E88104449C9DADED27 /* AppGroups.swift */,
 				17C00FF2085708B133A18B11 /* DenWidgets.swift */,
 				1BACB4F2DAB1E885ABFBE121 /* LogExpenseIntent.swift */,
 				994B1631B9B1AC04825FF476 /* TodaySnapshot.swift */,
@@ -352,6 +355,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C5CF2A1C73D4DF9384E63E7F /* AccountDetailView.swift in Sources */,
+				1786F458C69B44DA9148898C /* AppGroups.swift in Sources */,
 				72B0D8E8C0589262928D3AC3 /* AccountListView.swift in Sources */,
 				640FB8C682348BFB7F3D04AD /* AddAccountFlow.swift in Sources */,
 				2966B4CE4808DE05ACC3B735 /* BudgetComponents.swift in Sources */,
@@ -468,6 +472,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = app.dollarden;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
+				CODE_SIGN_ENTITLEMENTS = Config/DollarDen.entitlements;
 			};
 			name = Release;
 		};
@@ -485,6 +490,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = app.dollarden;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
+				CODE_SIGN_ENTITLEMENTS = Config/DollarDen.entitlements;
 			};
 			name = Debug;
 		};

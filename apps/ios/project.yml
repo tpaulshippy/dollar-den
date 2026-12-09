@@ -81,6 +81,10 @@ targets:
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: app.dollarden
       TARGETED_DEVICE_FAMILY: '1,2'
+      # App Group for the Siri intent inbox + widget snapshot (P0-3):
+      # `Config/DollarDen.entitlements` declares `group.app.dollarden`.
+      # The future widget extension target must use the same group.
+      CODE_SIGN_ENTITLEMENTS: Config/DollarDen.entitlements
 
 # Scheme is explicit and shared (committed under
 # DollarDen.xcodeproj/xcshareddata/xcschemes/) so every clone and Xcode Cloud

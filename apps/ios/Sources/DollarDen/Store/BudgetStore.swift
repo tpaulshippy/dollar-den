@@ -3308,6 +3308,18 @@ public final class BudgetStore: ObservableObject {
       // Offline-first: keep in-memory state; a production build would
       // surface this via logging/telemetry.
     }
+    writeWidgetSnapshot()
+  }
+
+  /// Widget handoff (P0-2): every persist refreshes the shared-container
+  /// snapshot the home/lock-screen widgets render. Best-effort — a failed
+  /// encode/write never fails the persist.
+  private func writeWidgetSnapshot() {
+    let snapshot = makeTodayWidgetSnapshot(
+      month: month, transactions: transactions,
+      expungedUnassignedCents: expungedUnassignedCents)
+    TodaySnapshotStore.write(
+      snapshot, to: TodaySnapshotStore.directory(fallback: directoryURL))
   }
 
   private func persistSnapshotThrowing() throws {

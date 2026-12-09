@@ -266,11 +266,11 @@ public struct DollarDenApp: App {
       // Launch claim: the scene is usually already `.active` by the time
       // boot finishes, so the `scenePhase` observer below would never fire
       // for intents queued while the app was terminated (the primary Siri
-      // case). Draining here covers launch; the observer covers later
+      // case). Claiming here covers launch; the observer covers later
       // activates. (Fresh boot never defers its rebuild — the engine starts
       // idle — so `store` is already the rebuilt one here.) Only on success:
       // a failed boot leaves the queue untouched for the retry.
-      QuickAddInbox.drain(into: store)
+      _ = claimQuickAddInbox(into: store)
       ready = true
     } catch {
       identityError = error.localizedDescription
@@ -386,13 +386,15 @@ public struct DollarDenApp: App {
         if current != monthKey {
           rebuild(accountID: householdID.isEmpty ? nil : householdID, monthKey: current)
         }
-        // Intent claim: materialize any Siri-dictated requests queued while
-        // we were away. Runs after a synchronous rollover rebuild so rows
-        // land in the current month; on the rare deferred rebuild (a sync
-        // was in flight) they land in the previous store and roll forward
-        // with its persisted snapshot — never lost, never doubled (claimAll
-        // is atomic, and the sheet prefills rather than re-adding).
-        QuickAddInbox.drain(into: store)
+        // Intent claim (P0-1, belt): materialize any Siri-dictated requests
+        // queued while we were away. Runs after a synchronous rollover
+        // rebuild so rows land in the current month; on the rare deferred
+        // rebuild (a sync was in flight) they land in the previous store
+        // and roll forward with its persisted snapshot — never lost, never
+        // doubled (the claim is atomic, and the QuickAddSheet-appear path
+        // no-ops when the inbox is already empty). Unresolvable names are
+        // reported, not guessed: the sheet surfaces them as a banner.
+        _ = claimQuickAddInbox(into: store)
       }
       .onChange(of: householdID) { _, newID in
         // QR join switches households — swap in fresh stores for the new
