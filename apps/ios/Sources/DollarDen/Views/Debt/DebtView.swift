@@ -7,10 +7,10 @@ import SwiftUI
 // MARK: - Debts tab (plan 04 §2: Dual Debt Engine)
 //
 // Avalanche vs Snowball toggle with payoff-date + interest-saved delta, a
-// what-if extra-$ slider, a payoff timeline, Baby Steps 1–7 tracker with
+// what-if extra-$ slider, a payoff timeline, Milestones 1–7 tracker with
 // net-worth + retirement projection, the gamified Age-of-Money card with
 // Buffer ring + windfall CTA, and debt-free confetti. All math is local
-// (`DebtMath`, `BabyStepMath`, AoM selectors); debts sync via the
+// (`DebtMath`, `MilestoneMath`, AoM selectors); debts sync via the
 // month-scoped `loan` envelope.
 
 public struct DebtView: View {
@@ -25,7 +25,7 @@ public struct DebtView: View {
   @State private var celebrating = false
   @State private var confettiBurst = 0
 
-  // Baby Steps inputs (device-local memory; debts read live from the store).
+  // Milestone inputs (device-local memory; debts read live from the store).
   @AppStorage("debt.assetsCents") private var assetsCents: Int = 0
   @AppStorage("debt.monthlyInvestCents") private var monthlyInvestCents: Int = 0
   @AppStorage("debt.emergencyMonths") private var emergencyMonths: Double = 0
@@ -96,7 +96,7 @@ public struct DebtView: View {
   }
 
   /// Debts column: strategy/what-if/timeline (when debts exist), the debt
-  /// list, the Age-of-Money card, and Baby Steps. Factored out of `body`
+  /// list, the Age-of-Money card, and Milestones. Factored out of `body`
   /// so the navigation/scroll chrome stays thin.
   public var contentVStack: some View {
     VStack(spacing: 16) {
@@ -109,20 +109,20 @@ public struct DebtView: View {
       }
       debtsCard
       ageOfMoneyCard.id("debt-aom")
-      babyStepsCard.id("debt-babysteps")
+      milestonesCard.id("debt-milestones")
     }
     .padding()
   }
 
   /// Screenshot scroll target from the launch args (`dd-scroll=strategy |
-  /// aom | babysteps`). `nil` in normal use — the tab opens at the top.
+  /// aom | milestones`). `nil` in normal use — the tab opens at the top.
   static var screenshotScrollTarget: String? {
     for arg in ProcessInfo.processInfo.arguments where arg.hasPrefix("dd-scroll=") {
       let section = String(arg.dropFirst("dd-scroll=".count))
       switch section {
       case "strategy": return "debt-strategy"
       case "aom": return "debt-aom"
-      case "babysteps": return "debt-babysteps"
+      case "milestones": return "debt-milestones"
       default: return nil
       }
     }
@@ -421,29 +421,29 @@ public struct DebtView: View {
     }
   }
 
-  // MARK: - Baby Steps + net worth + retirement
+  // MARK: - Milestones + net worth + retirement
 
   private var checkedSteps: Set<Int> {
     (try? JSONDecoder().decode(Set<Int>.self, from: checkedStepsData)) ?? []
   }
 
-  private func toggleStep(_ step: BabyStep) {
+  private func toggleStep(_ step: Milestone) {
     var set = checkedSteps
     if set.contains(step.rawValue) { set.remove(step.rawValue) } else { set.insert(step.rawValue) }
     checkedStepsData = (try? JSONEncoder().encode(set)) ?? Data()
   }
 
   private var netWorthCents: Int {
-    BabyStepMath.netWorth(
+    MilestoneMath.netWorth(
       assetsCents: max(assetsCents, 0), debtsCents: store.totalDebtCents)
   }
 
-  private var babyStepsCard: some View {
+  private var milestonesCard: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text("Baby Steps")
+      Text("Milestones")
         .font(.headline)
         .accessibilityAddTraits(.isHeader)
-      let suggested = BabyStepMath.suggestedStep(
+      let suggested = MilestoneMath.suggestedStep(
         starterSaved: checkedSteps.contains(1) || starterFundSaved,
         nonMortgageDebtCents: max(store.totalDebtCents - mortgageOwedCents, 0),
         emergencyMonths: emergencyMonths, investing: investing15,
@@ -451,7 +451,7 @@ public struct DebtView: View {
       Text("You're on \(suggested.title): \(suggested.headline)")
         .font(.subheadline.bold())
         .foregroundStyle(.green)
-      ForEach(BabyStep.allCases, id: \.rawValue) { step in
+      ForEach(Milestone.allCases, id: \.rawValue) { step in
         Button { toggleStep(step) } label: {
           HStack {
             Image(
@@ -550,7 +550,7 @@ public struct DebtView: View {
               monthlyInvestCents = Money.parseCents(new) ?? 0
             }
           Spacer()
-          let fv = BabyStepMath.retirementFV(
+          let fv = MilestoneMath.retirementFV(
             currentCents: Double(max(assetsCents, 0)),
             monthlyCents: Double(max(monthlyInvestCents, 0)),
             annualReturnPercent: 7, years: 30)

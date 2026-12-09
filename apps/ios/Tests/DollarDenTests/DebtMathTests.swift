@@ -4,7 +4,7 @@ import XCTest
 @testable import DollarDen
 
 /// Plan 04 §2–§3 validation: debt payoff math (Avalanche vs Snowball +
-/// what-if), Baby Steps / net-worth / retirement, Age-of-Money + Buffer,
+/// what-if), Milestones / net-worth / retirement, Age-of-Money + Buffer,
 /// and the month-scoped `loan` store lane (CRUD + LWW + snapshot).
 @MainActor
 final class DebtMathTests: XCTestCase {
@@ -155,41 +155,41 @@ final class DebtMathTests: XCTestCase {
     XCTAssertEqual(plan.totalInterest, 0)
   }
 
-  // MARK: - Baby Steps + net worth + retirement
+  // MARK: - Milestones + net worth + retirement
 
   func testSuggestedStepLadder() {
     XCTAssertEqual(
-      BabyStepMath.suggestedStep(
+      MilestoneMath.suggestedStep(
         starterSaved: false, nonMortgageDebtCents: 0, emergencyMonths: 6,
         investing: true, collegeSaving: true, mortgageOwedCents: 0),
       .one)
     XCTAssertEqual(
-      BabyStepMath.suggestedStep(
+      MilestoneMath.suggestedStep(
         starterSaved: true, nonMortgageDebtCents: 50_000, emergencyMonths: 6,
         investing: true, collegeSaving: true, mortgageOwedCents: 0),
       .two)
     XCTAssertEqual(
-      BabyStepMath.suggestedStep(
+      MilestoneMath.suggestedStep(
         starterSaved: true, nonMortgageDebtCents: 0, emergencyMonths: 1,
         investing: false, collegeSaving: false, mortgageOwedCents: 100_000),
       .three)
     XCTAssertEqual(
-      BabyStepMath.suggestedStep(
+      MilestoneMath.suggestedStep(
         starterSaved: true, nonMortgageDebtCents: 0, emergencyMonths: 6,
         investing: false, collegeSaving: false, mortgageOwedCents: 0),
       .four)
     XCTAssertEqual(
-      BabyStepMath.suggestedStep(
+      MilestoneMath.suggestedStep(
         starterSaved: true, nonMortgageDebtCents: 0, emergencyMonths: 6,
         investing: true, collegeSaving: false, mortgageOwedCents: 0),
       .five)
     XCTAssertEqual(
-      BabyStepMath.suggestedStep(
+      MilestoneMath.suggestedStep(
         starterSaved: true, nonMortgageDebtCents: 0, emergencyMonths: 6,
         investing: true, collegeSaving: true, mortgageOwedCents: 100_000),
       .six)
     XCTAssertEqual(
-      BabyStepMath.suggestedStep(
+      MilestoneMath.suggestedStep(
         starterSaved: true, nonMortgageDebtCents: 0, emergencyMonths: 6,
         investing: true, collegeSaving: true, mortgageOwedCents: 0),
       .seven)
@@ -197,22 +197,22 @@ final class DebtMathTests: XCTestCase {
 
   func testNetWorth() {
     XCTAssertEqual(
-      BabyStepMath.netWorth(assetsCents: 500_000, debtsCents: 200_000), 300_000)
+      MilestoneMath.netWorth(assetsCents: 500_000, debtsCents: 200_000), 300_000)
     XCTAssertEqual(
-      BabyStepMath.netWorth(assetsCents: 0, debtsCents: 200_000), -200_000)
+      MilestoneMath.netWorth(assetsCents: 0, debtsCents: 200_000), -200_000)
   }
 
   func testRetirementFVZeroReturnIsLinear() {
     // No growth: current + monthly × months, exactly.
     XCTAssertEqual(
-      BabyStepMath.retirementFV(
+      MilestoneMath.retirementFV(
         currentCents: 100_000, monthlyCents: 10_000,
         annualReturnPercent: 0, years: 10),
       100_000 + 10_000 * 120, accuracy: 0.5)
   }
 
   func testRetirementFVGrowsAboveContributions() {
-    let fv = BabyStepMath.retirementFV(
+    let fv = MilestoneMath.retirementFV(
       currentCents: 0, monthlyCents: 100_000,
       annualReturnPercent: 7, years: 30)
     XCTAssertGreaterThan(fv, Double(100_000 * 360))

@@ -1031,7 +1031,7 @@ public struct Loan: Codable, Equatable, Identifiable {
 
 /// Payoff order: Avalanche pays the highest APR first (cheapest —
 /// YNAB math), Snowball the smallest balance first (fastest win —
-/// Ramsey momentum).
+/// smallest-balance momentum).
 public enum DebtStrategy: String, Codable, CaseIterable {
   case avalanche, snowball
 
@@ -1267,23 +1267,23 @@ public enum DebtMath {
   }
 }
 
-// MARK: - Baby Steps + net worth + retirement (plan 04 §2)
+// MARK: - Milestones + net worth + retirement (plan 04 §2)
 
-/// Dave Ramsey Baby Steps 1–7 (tracker; the store never auto-marks — the
+/// Money milestones 1–7 (tracker; the store never auto-marks — the
 /// user checks steps off, the app only *suggests* the current step from
 /// balances).
-public enum BabyStep: Int, Codable, CaseIterable {
+public enum Milestone: Int, Codable, CaseIterable {
   case one = 1, two, three, four, five, six, seven
 
   public var title: String {
     switch self {
-    case .one: return "Baby Step 1"
-    case .two: return "Baby Step 2"
-    case .three: return "Baby Step 3"
-    case .four: return "Baby Step 4"
-    case .five: return "Baby Step 5"
-    case .six: return "Baby Step 6"
-    case .seven: return "Baby Step 7"
+    case .one: return "Milestone 1"
+    case .two: return "Milestone 2"
+    case .three: return "Milestone 3"
+    case .four: return "Milestone 4"
+    case .five: return "Milestone 5"
+    case .six: return "Milestone 6"
+    case .seven: return "Milestone 7"
     }
   }
 
@@ -1300,20 +1300,20 @@ public enum BabyStep: Int, Codable, CaseIterable {
   }
 }
 
-/// Baby-step + projection math (plan 04 §2). Pure.
-public enum BabyStepMath {
+/// Milestone + projection math (plan 04 §2). Pure.
+public enum MilestoneMath {
   /// Suggest the current step from balances. Manual check-offs live in the
   /// view (`@AppStorage`); this is the suggestion only.
   /// - `starterSaved`: $1,000 starter fund in place.
   /// - `nonMortgageDebtCents`: Σ non-mortgage loan balances.
-  /// - `emergencyMonths`: funded months of expenses (3–6 completes BS3).
+  /// - `emergencyMonths`: funded months of expenses (3–6 completes M3).
   /// - `investing`: investing 15% for retirement.
   /// - `collegeSaving`: kids' college funded (or no kids — pass `true`).
-  /// - `mortgageOwedCents`: 0 completes BS6.
+  /// - `mortgageOwedCents`: 0 completes M6.
   public static func suggestedStep(
     starterSaved: Bool, nonMortgageDebtCents: Int, emergencyMonths: Double,
     investing: Bool, collegeSaving: Bool, mortgageOwedCents: Int
-  ) -> BabyStep {
+  ) -> Milestone {
     if !starterSaved { return .one }
     if nonMortgageDebtCents > 0 { return .two }
     if emergencyMonths < 3.0 { return .three }
