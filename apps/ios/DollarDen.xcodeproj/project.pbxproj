@@ -22,6 +22,7 @@
 		2E3FA98B6237DDD97FB61F78 /* AppGroups.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACFD026781DA93778F5C0008 /* AppGroups.swift */; };
 		2FBFA2F0718AA1EFD717E0DD /* TodayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75B6A7AE6BE26269F937D3BF /* TodayView.swift */; };
 		CFB64B8E32D90E2C9C3CE8A6 /* BeginnerHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E62A3FF2BC2CC7FF0A2EB083 /* BeginnerHomeView.swift */; };
+		CCF3C86752ED48E3A918DB29 /* Onboarding.swift in Sources */ = {isa = PBXBuildFile; fileRef = F50A357EF68348808978ADA2 /* Onboarding.swift */; };
 		395DB2A650B0F815291690CC /* YearInReviewCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2CB9E4EBF52174507009CB2 /* YearInReviewCard.swift */; };
 		3D1E56D7C594ECDF3A09B0CC /* DollarDenApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B92148A30F468FBBDB19BD3C /* DollarDenApp.swift */; };
 		3D6C1B127DBBA735CD56FC4A /* WaterfallSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9CD25FFF3E9D67701E7A0E7 /* WaterfallSheets.swift */; };
@@ -54,6 +55,7 @@
 		E140ABE84B3281B85B6588D6 /* ReportsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 541DBAC2596D7FAD2FD00E42 /* ReportsView.swift */; };
 		E87231C6F0FD4EBD96DC7E7B /* MoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 308515E4E9E974FA3708F267 /* MoreView.swift */; };
 		EDE3F9608541585D553F8B84 /* InsightsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C56D40AE0C4CD4D4FF24B4E4 /* InsightsView.swift */; };
+		D154BA3E7D7A497CACC654B5 /* TrustDelight.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3D64605A2EE40ACB718196D /* TrustDelight.swift */; };
 		0D4C511F3D47442C8395D4A2 /* DeviceInviteSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE0A518110BE4247AA7401BF /* DeviceInviteSupport.swift */; };
 		EE130D46F1C37E30E167F5F9 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = F59854105274734B8D83C89A /* Models.swift */; };
 		EFDCB685AA2BEC49E134DF2A /* BudgetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15A0210BE547681A9C6193E5 /* BudgetStore.swift */; };
@@ -97,6 +99,7 @@
 		751F4A08D7996DCA1932F87E /* AutomationUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationUI.swift; sourceTree = "<group>"; };
 		75B6A7AE6BE26269F937D3BF /* TodayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayView.swift; sourceTree = "<group>"; };
 		E62A3FF2BC2CC7FF0A2EB083 /* BeginnerHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeginnerHomeView.swift; sourceTree = "<group>"; };
+		F50A357EF68348808978ADA2 /* Onboarding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Onboarding.swift; sourceTree = "<group>"; };
 		868617359D02994699878D3C /* ImportFlowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportFlowView.swift; sourceTree = "<group>"; };
 		88227F82192F8EA69543A441 /* DollarDen.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DollarDen.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		962C0379F3C882C0361E4A4F /* TransactionDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransactionDetailView.swift; sourceTree = "<group>"; };
@@ -111,6 +114,7 @@
 		B92148A30F468FBBDB19BD3C /* DollarDenApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DollarDenApp.swift; sourceTree = "<group>"; };
 		BE8BFFB8A9698A3F0DFDF7ED /* TemplateParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateParser.swift; sourceTree = "<group>"; };
 		C56D40AE0C4CD4D4FF24B4E4 /* InsightsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightsView.swift; sourceTree = "<group>"; };
+		C3D64605A2EE40ACB718196D /* TrustDelight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrustDelight.swift; sourceTree = "<group>"; };
 		C863ECC049DEDAB1A5687DE3 /* Config.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Config.swift; sourceTree = "<group>"; };
 		CA47408FEE31FD516C06AB69 /* SyncClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncClient.swift; sourceTree = "<group>"; };
 		D03877ECCE6975AD6316D972 /* DeviceAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceAuth.swift; sourceTree = "<group>"; };
@@ -216,6 +220,7 @@
 			isa = PBXGroup;
 			children = (
 				C56D40AE0C4CD4D4FF24B4E4 /* InsightsView.swift */,
+				C3D64605A2EE40ACB718196D /* TrustDelight.swift */,
 				541DBAC2596D7FAD2FD00E42 /* ReportsView.swift */,
 				A2CB9E4EBF52174507009CB2 /* YearInReviewCard.swift */,
 			);
@@ -260,6 +265,7 @@
 			children = (
 				75B6A7AE6BE26269F937D3BF /* TodayView.swift */,
 				E62A3FF2BC2CC7FF0A2EB083 /* BeginnerHomeView.swift */,
+				F50A357EF68348808978ADA2 /* Onboarding.swift */,
 			);
 			path = Today;
 			sourceTree = "<group>";
@@ -480,6 +486,7 @@
 				1C0BB20CCC2B59957D2D4417 /* ImportKit.swift in Sources */,
 				651E3F56B58753AF6107F464 /* Insights.swift in Sources */,
 				EDE3F9608541585D553F8B84 /* InsightsView.swift in Sources */,
+				D154BA3E7D7A497CACC654B5 /* TrustDelight.swift in Sources */,
 				9F1768B8FA7327E25E273E53 /* LogCoffeeIntent.swift in Sources */,
 				FB65B738809427B7797BACA5 /* LogExpenseIntent.swift in Sources */,
 				EE130D46F1C37E30E167F5F9 /* Models.swift in Sources */,
@@ -501,6 +508,7 @@
 				F4A29F19A134FD96A8B5DFD5 /* TodaySnapshot.swift in Sources */,
 				2FBFA2F0718AA1EFD717E0DD /* TodayView.swift in Sources */,
 				CFB64B8E32D90E2C9C3CE8A6 /* BeginnerHomeView.swift in Sources */,
+				CCF3C86752ED48E3A918DB29 /* Onboarding.swift in Sources */,
 				D3947A316B9D9983352936B4 /* TransactionDetailView.swift in Sources */,
 				FC4B923075E77F2FE5100180 /* TransactionQuery.swift in Sources */,
 				CF6A553078730EC12E96643B /* TransactionsView.swift in Sources */,
