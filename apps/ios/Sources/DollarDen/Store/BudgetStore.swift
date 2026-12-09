@@ -485,22 +485,68 @@ public final class BudgetStore: ObservableObject {
     }
   }
 
+  /// Batch import commit (plan 02 §5): N rows → existing envelopes, ONE
+  /// outbox write + ONE snapshot persist (1000 rows <2s on-device). Mirrors
+  /// `addTransaction` semantics per row (payee link, spent bump, index) but
+  /// pays the I/O once. Rows with `amountCents == 0` are skipped; negative
+  /// amounts (inflows) ride as negative-amount ordinary rows — the apply
+  /// and edit paths accept signed rows, so income survives sync and stays
+  /// editable. FIDs embed in `note` as `⟦fid:…⟧` for exact dedupe. One
+  /// clock for the batch (rows share `updatedAt`; ids already order them).
+  /// Returns committed count.
+  @discardableResult
+  public func commitImportedTransactions(_ rows: [ImportedRow], accountID: UUID) -> Int {
+    guard account(id: accountID) != nil else { return 0 }
+    var writes: [(change: OutboxChange, monthKey: String)] = []
+    var sidecars: [OutboxChange] = []
+    var committed = 0
+    let clock = Date()
+    for row in rows {
+      guard row.amountCents != 0 else { continue }
+      var tx = BudgetTransaction(
+        date: row.date, payee: row.payee, amountCents: row.amountCents,
+        note: ImportDedupe.noteWithFID(memo: row.memo, fid: row.financialID),
+        checkNumber: row.checkNumber,
+        importedName: row.payee, accountID: accountID,
+        updatedAt: clock)
+      let cars = preparePayeeLink(for: &tx, fillCategory: true, clock: tx.updatedAt)
+      sidecars.append(contentsOf: cars)
+      transactions.append(tx)
+      bumpSpent(for: tx, sign: +1)
+      indexUpsert(tx)
+      writes.append((.transaction(tx), month.monthKey))
+      committed += 1
+    }
+    guard committed > 0 else { return 0 }
+    outbox.append(contentsOf: sidecars.map { ($0, "") } + writes)
+    if !sidecars.isEmpty { savePayeeLedger() }
+    persistSnapshot()
+    return committed
+  }
+
   /// Split gate (plan 08 §3): `nil`/empty = unsplit (valid); otherwise at
-  /// most 20 children (`SplitTransactionError`-style cap), non-negative
-  /// amounts, Σ children == parent amount exactly. Never silent corruption:
-  /// violations refuse the whole mutation (no-op, nothing enqueued).
+  /// most 20 children (`SplitTransactionError`-style cap), sign-consistent
+  /// amounts (non-negative under a non-negative parent, non-positive under
+  /// a negative/income parent — plan 02 §5), Σ children == parent amount
+  /// exactly. Never silent corruption: violations refuse the whole mutation
+  /// (no-op, nothing enqueued).
   private func validatedSplits(_ splits: [TransactionSplit]?, amountCents: Int) -> Bool {
     guard let splits, !splits.isEmpty else { return true }
     guard splits.count <= 20 else { return false }
-    guard splits.allSatisfy({ $0.amountCents >= 0 }) else { return false }
+    if amountCents >= 0 {
+      guard splits.allSatisfy({ $0.amountCents >= 0 }) else { return false }
+    } else {
+      guard splits.allSatisfy({ $0.amountCents <= 0 }) else { return false }
+    }
     return splits.reduce(0, { $0 + $1.amountCents }) == amountCents
   }
 
   /// Replace the transaction with `tx.id`, adjusting category `spent` by the
   /// old→new delta (split parents fan out per child; both legs guard missing
   /// categories, like `addTransaction`).
-  /// Unknown ids, negative amounts, and split-invariant violations are a
-  /// no-op. Bumps `updatedAt` so the edit wins LWW against concurrent remote
+  /// Unknown ids and split-invariant violations are a no-op (negative
+  /// amounts are ordinary income rows — plan 02 §5 — and stay editable).
+  /// Bumps `updatedAt` so the edit wins LWW against concurrent remote
   /// versions, and enqueues the full row (plan 01: check-number edits ride
   /// the existing transaction envelope).
   ///
@@ -521,7 +567,9 @@ public final class BudgetStore: ObservableObject {
   public func updateTransaction(_ tx: BudgetTransaction) {
     guard let idx = transactions.firstIndex(where: { $0.id == tx.id }) else { return }
     let old = transactions[idx]
-    guard tx.amountCents >= 0 || tx.transferID != nil || old.transferID != nil else { return }
+    // Signed amounts (plan 02 §5): ordinary income rows carry negatives
+    // and stay editable like any row — no sign gate here (the entry UI
+    // validates separately; transfers keep pair atomicity below).
     guard validatedSplits(tx.splits, amountCents: tx.amountCents) else { return }
     bumpSpent(for: old, sign: -1)
     var next = tx
@@ -1241,6 +1289,12 @@ public final class BudgetStore: ObservableObject {
       if tx.categoryID == nil && !tx.isOpeningBalance && tx.transferID == nil {
         expungedUnassignedCents += tx.amountCents
       }
+      // Plan 02 §5: a permanently removed bank row keeps its fid in the
+      // deleted ledger, so future imports stay excluded unless the user
+      // opts into Re-import deleted.
+      if let fid = ImportDedupe.fidTag(in: tx) {
+        DeletedFIDStore.record([fid])
+      }
       transactions.remove(at: idx)
       indexRemove(id: id)
       mutated = true
@@ -1951,7 +2005,7 @@ public final class BudgetStore: ObservableObject {
   }
 
   /// Derived balance (plan 04 §3): `startingBalance − Σ month spend` over
-  /// linked rows, with transfer legs signed (out negative, in positive).
+  /// linked rows, with transfer legs signed (out positive, in negative).
   /// Opening entries are markers, never deltas. `nil` for unknown or deleted
   /// accounts. Never stored — same rule as category leftovers.
   public func currentBalance(accountID: UUID) -> Int? {
@@ -3211,9 +3265,12 @@ public final class BudgetStore: ObservableObject {
     case .structure(let payload):
       return applyStructurePayloadInMemory(payload)
     case .transaction(var tx):
-      // Transfer in-legs carry negative amounts (signed pair, plan 04/08);
-      // ordinary rows stay non-negative.
-      guard tx.amountCents >= 0 || tx.transferID != nil else { return false }
+      // Signed amounts (plan 02 §5): transfer in-legs AND imported income
+      // rows carry negatives. No sign gate — spent/balance math is
+      // algebraic (`balance −= amount`, `spent += amount`), so negatives
+      // raise balances and reduce category spend exactly like the local
+      // commit path. Zero-amount rows still materialize (they round-trip
+      // dedupe tags); the local entry UI keeps its own non-negative rule.
       // Split gate, same as the local boundary (plan 08): malformed remote
       // rows (sum/cap/sign, or splits on system rows) never materialize.
       guard validatedSplits(tx.splits, amountCents: tx.amountCents) else { return false }

@@ -36,6 +36,8 @@ public struct AccountDetailView: View {
   @State private var deleteDraft = ""
   @State private var fundDetailID: UUID?
   @State private var assigning = false
+  @State private var showingImport = false
+  @State private var showingExport = false
 
   public init(store: BudgetStore, accountID: UUID, onDismissDetail: @escaping () -> Void = {}) {
     self.store = store
@@ -167,6 +169,16 @@ public struct AccountDetailView: View {
         }
       }
       Section("Recent transactions") {
+        HStack {
+          Button("Import file") { showingImport = true }
+            .buttonStyle(.plain)
+            .foregroundStyle(.green)
+          Spacer()
+          Button("Export CSV") { showingExport = true }
+            .buttonStyle(.plain)
+            .foregroundStyle(.blue)
+        }
+        .font(.footnote.bold())
         if recent.isEmpty {
           Text("Nothing here yet — new entries in this account appear here.")
             .font(.footnote)
@@ -280,6 +292,30 @@ public struct AccountDetailView: View {
           onDismissDetail()
         })
     }
+    .sheet(isPresented: $showingImport) {
+      ImportFlowView(store: store, accountID: account.id)
+    }
+    .sheet(isPresented: $showingExport) {
+      let txs = store.runQuery(
+        TransactionQuery(accountIDs: [account.id], scope: .alive)
+      ).allItems.filter { !$0.isOpeningBalance }
+      ExportCSVShareSheet(
+        csv: ImportExport.csv(transactions: txs, accountNickname: account.nickname),
+        filename: "\(Self.exportSafeName(account.nickname))-export.csv")
+    }
+  }
+
+  /// Export filename guard (plan 02 §5 review P2-6): nicknames are
+  /// user-typed and may contain slashes or control characters — flatten
+  /// separators and cap the length so the ShareSheet temp write never
+  /// escapes its directory or fails on an empty name.
+  static func exportSafeName(_ nickname: String) -> String {
+    let flat = nickname
+      .replacingOccurrences(of: "/", with: "-")
+      .replacingOccurrences(of: "\\", with: "-")
+      .trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
+    if flat.isEmpty { return "account" }
+    return String(flat.prefix(64))
   }
 
   /// Default close receiver (plan 13 review P2-10): the smart default

@@ -88,6 +88,29 @@ public func entryValidation(
   }
 }
 
+/// Sign contract for the edit sheet (plan 02 §5 P0-1): the amount field
+/// always edits the MAGNITUDE (unsigned, so `entryValidation` stays a pure
+/// magnitude check), and save re-applies the stored sign. Imported income
+/// rides as negative ordinary rows; manual income rides as positive rows in
+/// an income-group category — preserving the stored sign round-trips both
+/// without flipping -$2600 to +$2600 on a payee rename. Transfers keep
+/// their own magnitude-only rule (see `save`, pair atomicity preserved).
+public func preservedSignAmount(magnitudeCents: Int, originalAmountCents: Int) -> Int {
+  originalAmountCents < 0 ? -magnitudeCents : magnitudeCents
+}
+
+/// Split children for the same contract: magnitudes from the rows take the
+/// stored parent's sign, so a negative (income) parent keeps non-positive
+/// children and passes `validatedSplits`. Pure for testing.
+public func preservedSignSplits(_ rows: [SplitDraft], originalAmountCents: Int) -> [TransactionSplit] {
+  let sign = originalAmountCents < 0 ? -1 : 1
+  return rows.map { row in
+    TransactionSplit(
+      categoryID: row.categoryID,
+      amountCents: sign * abs(centsFromDollars(row.amountText) ?? 0))
+  }
+}
+
 /// Whether a category id lives in an income group. Pure for testing.
 public func isIncomeCategoryID(_ id: UUID?, in month: BudgetMonth) -> Bool {
   guard let id else { return false }
@@ -524,8 +547,11 @@ public struct TransactionEntrySheet: View {
       categoryID = existing.categoryID
       if let splits = existing.splits, !splits.isEmpty {
         useSplits = true
+        // Magnitudes only (see `preservedSignSplits`): a negative parent's
+        // children seed unsigned so the magnitude guard passes, and save
+        // re-applies the stored sign.
         splitRows = splits.map {
-          SplitDraft(categoryID: $0.categoryID, amountText: dollarsText(cents: $0.amountCents))
+          SplitDraft(categoryID: $0.categoryID, amountText: dollarsText(cents: abs($0.amountCents)))
         }
       }
       accountID = existing.accountID
@@ -571,17 +597,19 @@ public struct TransactionEntrySheet: View {
       }
       next.accountID = accountID
       if type == .spending, useSplits {
-        next.splits = splitRows.map { row in
-          TransactionSplit(
-            categoryID: row.categoryID,
-            amountCents: centsFromDollars(row.amountText) ?? 0)
-        }
+        // Sign-preserving (P0-1): magnitudes take the stored row's sign so
+        // an imported-income split edit round-trips (see
+        // `preservedSignSplits`).
+        next.splits = preservedSignSplits(splitRows, originalAmountCents: original.amountCents)
         next.categoryID = nil
       } else {
         next.splits = nil
         next.categoryID = categoryID
       }
-      next.amountCents = cents
+      // Sign-preserving (P0-1): the field edits the magnitude; the stored
+      // sign rides through, so renaming an imported -$2600 row never flips
+      // it to +$2600 (and manual positive income stays positive).
+      next.amountCents = preservedSignAmount(magnitudeCents: cents, originalAmountCents: original.amountCents)
       next.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
       next.checkNumber = BudgetTransaction.normalizeCheckNumber(checkNumber)
       next.cleared = cleared
