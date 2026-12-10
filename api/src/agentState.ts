@@ -97,6 +97,10 @@ export interface HouseholdState {
   // row is not double-counted.
   expungedSpentByTx: Map<string, ExpungedSpentEntry>;
   months: Map<string, MonthDescriptor>;
+  // Month-scoped payloads received while their month was closed, in seq
+  // order per month; replayed when a reopen descriptor lands (iOS
+  // deferred queue). Entries for months that never reopen stay parked.
+  deferred: Map<string, { payload: V2Payload; envelopeUpdatedAt: string }[]>;
   skipped: number; // envelopes that failed to open/decode (never logged)
   // Envelope ids (header.id, else `row:<rowid>`) whose ciphertext last
   // failed Poly1305 auth. A later successful open of the same envelope id
@@ -119,6 +123,7 @@ export function emptyState(): HouseholdState {
     fundCarryover: new Set(),
     expungedSpentByTx: new Map(),
     months: new Map(),
+    deferred: new Map(),
     skipped: 0,
     failedEnvelopes: new Set(),
     droppedPlans: 0,
@@ -270,11 +275,16 @@ export function applyPayload(
 ): void {
   const { monthKey, change } = payload;
   if (monthKey === '' && MONTH_SCOPED_KINDS.has(change.kind)) return;
-  // Closed-month replay parking: month-scoped ops for a closed month are
-  // skipped entirely. Documented divergence: ops between close->reopen
-  // stay parked in this TS seq replay; iOS replays them on reopen.
+  // Closed-month replay parking (SyncEngine deferred queue): month-scoped
+  // ops arriving while their month is closed are buffered per month and
+  // replayed in seq order when a reopen descriptor lands (see 'month').
   // Household kinds + month descriptors are unaffected.
-  if (MONTH_SCOPED_KINDS.has(change.kind) && isMonthClosed(state, monthKey)) return;
+  if (MONTH_SCOPED_KINDS.has(change.kind) && isMonthClosed(state, monthKey)) {
+    const q = state.deferred.get(monthKey) ?? [];
+    q.push({ payload, envelopeUpdatedAt });
+    state.deferred.set(monthKey, q);
+    return;
+  }
   switch (change.kind) {
     case 'account': {
       const cur = state.accounts.get(change.account.id);
@@ -408,6 +418,7 @@ export function applyPayload(
       // Household-scoped (payload monthKey '' on the wire): store by the
       // descriptor's own monthKey, MonthStore LWW with closed-wins-on-tie.
       const desc = change.month;
+      const wasClosed = isMonthClosed(state, desc.monthKey);
       const cur = state.months.get(desc.monthKey);
       if (
         !cur ||
@@ -417,6 +428,15 @@ export function applyPayload(
           cur.state !== 'closed')
       ) {
         state.months.set(desc.monthKey, desc);
+      }
+      // Reopen replay: drain this month's deferred queue in seq order
+      // (SyncEngine.replayDeferred), now that the month is open again.
+      if (wasClosed && !isMonthClosed(state, desc.monthKey)) {
+        const queued = state.deferred.get(desc.monthKey) ?? [];
+        state.deferred.delete(desc.monthKey);
+        for (const entry of queued) {
+          applyPayload(state, entry.payload, entry.envelopeUpdatedAt);
+        }
       }
       return;
     }
@@ -511,25 +531,6 @@ function deterministicUuid(domain: string, key: string): string {
   return `${raw.slice(0, 8)}-${raw.slice(8, 12)}-${raw.slice(12, 16)}-${raw.slice(16, 20)}-${raw.slice(20)}`;
 }
 
-// Live payee by id following merge forwarding (payee(id:), Swift:1557-1566):
-// tombstoned rows with mergedInto resolve to their winner, transitively.
-// No hop cap; a seen-set breaks cycles, and a cycle returns the original
-// (anchor) row so callers treat the link as known rather than stubbing it.
-function livePayeeForwarding(state: HouseholdState, id: string): Payee | null {
-  const anchor = state.payees.get(id);
-  let current: string | undefined = id;
-  const seen = new Set<string>();
-  while (current !== undefined) {
-    if (seen.has(current)) return anchor ?? null;
-    seen.add(current);
-    const row = state.payees.get(current);
-    if (!row) return null;
-    if (!row.tombstone) return row;
-    current = row.mergedInto;
-  }
-  return null;
-}
-
 function livePayeeDirect(state: HouseholdState, id: string): Payee | null {
   const row = state.payees.get(id);
   return row && !row.tombstone ? row : null;
@@ -567,13 +568,15 @@ function synthesizePayeeLink(state: HouseholdState, t: Transaction): void {
   const display = t.payee.trim();
   const raw = display || (t.importedName ?? '').trim();
   if (t.payeeID !== undefined) {
-    // Known-link branch: a forwarded-live payee exists (directly, through
-    // mergedInto forwarding, or as the anchor row of a forwarding cycle) —
-    // store the tx VERBATIM, no forwarded-name rewrite.
-    if (livePayeeForwarding(state, t.payeeID)) return;
-    // Stub branch (Swift:3721-3722): no live forwarded row — materialize a
-    // distantPast row named from the display string verbatim. Fires
-    // regardless of whether the text is empty — the real row replaces it via LWW.
+    // Known-link branch (Swift:3721): the id exists in the ledger at all
+    // (tombstoned rows included — cachedAliasLookup().all) — store the tx
+    // VERBATIM. Forwarding/live-ness is irrelevant remotely; stubbing a
+    // tombstoned link would resurrect the deleted payee.
+    if (state.payees.has(t.payeeID)) return;
+    // Stub branch (Swift:3722): id absent from the ledger altogether —
+    // materialize a distantPast row named from the display string
+    // verbatim. Fires regardless of whether the text is empty — the real
+    // row replaces it via LWW.
     state.payees.set(t.payeeID, {
       id: t.payeeID,
       name: t.payee,

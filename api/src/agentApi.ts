@@ -240,25 +240,33 @@ function optInt(body: Obj, key: string, dflt: number): number {
 // wall clock, every existing clock it succeeds, and every stamp this
 // isolate has already issued — rapid successive writes in the same
 // millisecond can never reuse (and thus lose LWW to) a clock.
-let lastStampMs = 0;
+// Per-household monotonic high-water marks (capped): a far-future clock
+// in one household must not push every other household's stamps forward.
+const lastStampByHousehold = new Map<string, number>();
+const MAX_STAMP_HOUSEHOLDS = 1024;
 
-function monotonicStamp(...existing: (string | undefined)[]): string {
-  let t = Math.max(Date.now(), lastStampMs + 1);
+function monotonicStamp(householdHash: string, ...existing: (string | undefined)[]): string {
+  const key = householdHash || '';
+  let t = Math.max(Date.now(), (lastStampByHousehold.get(key) ?? 0) + 1);
   for (const iso of existing) {
     if (iso === undefined) continue;
     const parsed = Date.parse(iso);
     if (!Number.isNaN(parsed)) t = Math.max(t, parsed + 1);
   }
-  lastStampMs = t;
+  if (!lastStampByHousehold.has(key) && lastStampByHousehold.size >= MAX_STAMP_HOUSEHOLDS) {
+    const oldest = lastStampByHousehold.keys().next().value;
+    if (oldest !== undefined) lastStampByHousehold.delete(oldest);
+  }
+  lastStampByHousehold.set(key, t);
   return new Date(t).toISOString();
 }
 
-function stampAfter(existingIso: string | undefined): string {
-  return monotonicStamp(existingIso);
+function stampAfter(existingIso: string | undefined, householdHash = ''): string {
+  return monotonicStamp(householdHash, existingIso);
 }
 
-function stampAfter2(a: string | undefined, b: string | undefined): string {
-  return monotonicStamp(a, b);
+function stampAfter2(a: string | undefined, b: string | undefined, householdHash = ''): string {
+  return monotonicStamp(householdHash, a, b);
 }
 
 function uuidFromBytes16(bytes: Uint8Array): string {
@@ -508,6 +516,8 @@ function txMatches(sent: Transaction, row: Transaction | undefined): boolean {
     && row.isOpeningBalance === sent.isOpeningBalance
     && row.categoryID === sent.categoryID
     && row.accountID === sent.accountID
+    && row.transferID === sent.transferID
+    && row.transferAccountID === sent.transferAccountID
     && row.checkNumber === sent.checkNumber
     && row.deletedAt === sent.deletedAt
     && splitsKey(row.splits) === splitsKey(sent.splits);
@@ -562,7 +572,7 @@ function resolveMergeTarget(state: HouseholdState, intoId: string, sourceId: str
 // ---------------------------------------------------------------------------
 // Entity body parsers (REST -> domain)
 
-function parseAccountBody(body: Obj, base: Account | null): Account {
+function parseAccountBody(body: Obj, base: Account | null, householdHash = ''): Account {
   const isCreate = base === null;
   const kind = body['kind'] !== undefined ? reqString(body, 'kind') : base?.kind;
   if (kind === undefined || !KINDS.has(kind)) fail(400, 'invalid-payload');
@@ -598,7 +608,7 @@ function parseAccountBody(body: Obj, base: Account | null): Account {
     startingBalance: body['startingBalance'] !== undefined ? optInt(body, 'startingBalance', 0) : (base?.startingBalance ?? 0),
     offBudget: optBool(body, 'offBudget', base?.offBudget ?? false),
     tombstone: optBool(body, 'tombstone', base?.tombstone ?? false),
-    updatedAt: stampAfter(base?.updatedAt),
+    updatedAt: stampAfter(base?.updatedAt, householdHash),
   };
   if (subtype !== undefined) account.subtype = subtype;
   if (body['closedAt'] !== undefined) {
@@ -616,7 +626,7 @@ function parseAccountBody(body: Obj, base: Account | null): Account {
   return account;
 }
 
-function parsePayeeBody(body: Obj, base: Payee | null): Payee {
+function parsePayeeBody(body: Obj, base: Payee | null, householdHash = ''): Payee {
   const name = (body['name'] !== undefined ? reqString(body, 'name') : base?.name)?.trim();
   if (name === undefined || name === '') fail(400, 'invalid-payload');
   const payee: Payee = {
@@ -624,7 +634,7 @@ function parsePayeeBody(body: Obj, base: Payee | null): Payee {
     name,
     favorite: optBool(body, 'favorite', base?.favorite ?? false),
     tombstone: optBool(body, 'tombstone', base?.tombstone ?? false),
-    updatedAt: stampAfter(base?.updatedAt),
+    updatedAt: stampAfter(base?.updatedAt, householdHash),
   };
   if (body['defaultCategoryID'] === null) {
     // explicit clear
@@ -667,6 +677,7 @@ function parseTransactionBody(
   body: Obj,
   base: Transaction | null,
   existingMonthKey?: string,
+  householdHash = '',
 ): { tx: Transaction; monthKey: string } {
   const dateRaw = body['date'] !== undefined ? body['date'] : base?.date;
   const date = parseIsoDate(dateRaw);
@@ -682,7 +693,7 @@ function parseTransactionBody(
     note: body['note'] !== undefined ? optString(body, 'note') ?? '' : (base?.note ?? ''),
     cleared: optBool(body, 'cleared', base?.cleared ?? false),
     isOpeningBalance: optBool(body, 'isOpeningBalance', base?.isOpeningBalance ?? false),
-    updatedAt: stampAfter(base?.updatedAt),
+    updatedAt: stampAfter(base?.updatedAt, householdHash),
   };
 
   const clearable = ['categoryID', 'payeeID', 'accountID', 'transferID', 'transferAccountID'] as const;
@@ -886,11 +897,11 @@ async function handleAccounts(
     if (method === 'POST') {
       const state = await freshState(env, ctx);
       assertWritableState(state);
-      const account = parseAccountBody(bodyObj(body), null);
+      const account = parseAccountBody(bodyObj(body), null, ctx.householdHash);
       const existing = state.accounts.get(account.id);
       if (existing && !existing.tombstone) fail(409, 'already-exists');
       assertNicknameFree(state, account.nickname, account.id);
-      account.updatedAt = stampAfter(existing?.updatedAt);
+      account.updatedAt = stampAfter(existing?.updatedAt, ctx.householdHash);
       // iOS addAccount always appends the opening-balance transaction in the
       // same outbox batch (BudgetStore.addAccount), even at zero: mirror it.
       const b = bodyObj(body);
@@ -941,7 +952,7 @@ async function handleAccounts(
     if (!existing || existing.tombstone) fail(404, 'not-found');
     if (accountBalance(state, lid) !== 0) fail(400, 'nonzero-balance');
     const closedAt = parseIsoDate(bodyObj(body ?? {})['closedAt'] ?? new Date().toISOString()) ?? fail(400, 'invalid-payload');
-    const account: Account = { ...existing, closedAt, updatedAt: stampAfter(existing.updatedAt) };
+    const account: Account = { ...existing, closedAt, updatedAt: stampAfter(existing.updatedAt, ctx.householdHash) };
     await sealAndStore(env, ctx, [{ monthKey: '', change: { kind: 'account', account } }]);
     const { conflict } = await verifyOrConflict(env, ctx, s => {
       const row = s.accounts.get(account.id);
@@ -965,7 +976,7 @@ async function handleAccounts(
     if (!existing || existing.tombstone) fail(404, 'not-found');
     const b = bodyObj(body);
     if (b['id'] !== undefined && (typeof b['id'] !== 'string' || lowUuid(b['id']) !== lid)) fail(400, 'invalid-payload');
-    const account = parseAccountBody(b, existing);
+    const account = parseAccountBody(b, existing, ctx.householdHash);
     assertNicknameFree(state, account.nickname, lid);
     await sealAndStore(env, ctx, [{ monthKey: '', change: { kind: 'account', account } }]);
     const { conflict } = await verifyOrConflict(env, ctx, s => {
@@ -985,7 +996,7 @@ async function handleAccounts(
       ...existing,
       tombstone: true,
       closedAt: existing.closedAt ?? new Date().toISOString(),
-      updatedAt: stampAfter(existing.updatedAt),
+      updatedAt: stampAfter(existing.updatedAt, ctx.householdHash),
     };
     await sealAndStore(env, ctx, [{ monthKey: '', change: { kind: 'account', account } }]);
     const { conflict } = await verifyOrConflict(env, ctx, s => {
@@ -1012,10 +1023,10 @@ async function handlePayees(
     if (method === 'POST') {
       const state = await freshState(env, ctx);
       assertWritableState(state);
-      const payee = parsePayeeBody(bodyObj(body), null);
+      const payee = parsePayeeBody(bodyObj(body), null, ctx.householdHash);
       const existing = state.payees.get(payee.id);
       if (existing && !existing.tombstone) fail(409, 'already-exists');
-      payee.updatedAt = stampAfter(existing?.updatedAt);
+      payee.updatedAt = stampAfter(existing?.updatedAt, ctx.householdHash);
       await sealAndStore(env, ctx, [{ monthKey: '', change: { kind: 'payee', payee } }]);
       const { conflict } = await verifyOrConflict(env, ctx, s => {
         const row = s.payees.get(payee.id);
@@ -1054,7 +1065,7 @@ async function handlePayees(
         ...tx,
         payeeID: resolvedId,
         payee: target.name,
-        updatedAt: stampAfter(tx.updatedAt),
+        updatedAt: stampAfter(tx.updatedAt, ctx.householdHash),
       };
       items.push({
         monthKey: txMonth,
@@ -1067,12 +1078,12 @@ async function handlePayees(
     const movedAliasIds: string[] = [];
     for (const alias of state.aliases.values()) {
       if (alias.tombstone || alias.payeeID !== lid) continue;
-      const moved: PayeeAlias = { ...alias, payeeID: resolvedId, updatedAt: stampAfter(alias.updatedAt) };
+      const moved: PayeeAlias = { ...alias, payeeID: resolvedId, updatedAt: stampAfter(alias.updatedAt, ctx.householdHash) };
       items.push({ monthKey: '', change: { kind: 'payeeAlias', alias: moved } });
       movedAliasIds.push(alias.id);
       reassignedAliases += 1;
     }
-    const payee: Payee = { ...source, mergedInto: resolvedId, tombstone: true, updatedAt: stampAfter(source.updatedAt) };
+    const payee: Payee = { ...source, mergedInto: resolvedId, tombstone: true, updatedAt: stampAfter(source.updatedAt, ctx.householdHash) };
     items.push({ monthKey: '', change: { kind: 'payee', payee } });
     await sealAndStore(env, ctx, items);
     const { conflict } = await verifyOrConflict(env, ctx, s => {
@@ -1102,7 +1113,7 @@ async function handlePayees(
     if (!existing || existing.tombstone) fail(404, 'not-found');
     const b = bodyObj(body);
     if (b['id'] !== undefined && (typeof b['id'] !== 'string' || lowUuid(b['id']) !== lid)) fail(400, 'invalid-payload');
-    const payee = parsePayeeBody(b, existing);
+    const payee = parsePayeeBody(b, existing, ctx.householdHash);
     await sealAndStore(env, ctx, [{ monthKey: '', change: { kind: 'payee', payee } }]);
     const { conflict } = await verifyOrConflict(env, ctx, s => {
       const row = s.payees.get(payee.id);
@@ -1116,7 +1127,7 @@ async function handlePayees(
     assertWritableState(state);
     const existing = state.payees.get(lid);
     if (!existing || existing.tombstone) fail(404, 'not-found');
-    const payee: Payee = { ...existing, tombstone: true, updatedAt: stampAfter(existing.updatedAt) };
+    const payee: Payee = { ...existing, tombstone: true, updatedAt: stampAfter(existing.updatedAt, ctx.householdHash) };
     await sealAndStore(env, ctx, [{ monthKey: '', change: { kind: 'payee', payee } }]);
     const { conflict } = await verifyOrConflict(env, ctx, s => {
       const row = s.payees.get(payee.id);
@@ -1161,7 +1172,7 @@ async function handleAliases(
       const alias: PayeeAlias = {
         id, payeeID, pattern, match, position,
         tombstone: false,
-        updatedAt: stampAfter(existing?.updatedAt),
+        updatedAt: stampAfter(existing?.updatedAt, ctx.householdHash),
       };
       await sealAndStore(env, ctx, [{ monthKey: '', change: { kind: 'payeeAlias', alias } }]);
       const { conflict } = await verifyOrConflict(env, ctx, s => {
@@ -1187,7 +1198,7 @@ async function handleAliases(
     assertWritableState(state);
     const existing = state.aliases.get(lid);
     if (!existing || existing.tombstone) fail(404, 'not-found');
-    const alias: PayeeAlias = { ...existing, tombstone: true, updatedAt: stampAfter(existing.updatedAt) };
+    const alias: PayeeAlias = { ...existing, tombstone: true, updatedAt: stampAfter(existing.updatedAt, ctx.householdHash) };
     await sealAndStore(env, ctx, [{ monthKey: '', change: { kind: 'payeeAlias', alias } }]);
     const { conflict } = await verifyOrConflict(env, ctx, s => {
       const row = s.aliases.get(alias.id);
@@ -1247,11 +1258,11 @@ async function handleTransactions(
     if (method === 'POST') {
       const state = await freshState(env, ctx);
       assertWritableState(state);
-      const { tx, monthKey } = parseTransactionBody(bodyObj(body), null);
+      const { tx, monthKey } = parseTransactionBody(bodyObj(body), null, undefined, ctx.householdHash);
       assertMonthOpen(state, monthKey);
       const existing = state.transactions.get(tx.id);
       if (existing && existing.deletedAt === undefined) fail(409, 'already-exists');
-      tx.updatedAt = stampAfter2(existing?.updatedAt, state.txTombstones.get(tx.id));
+      tx.updatedAt = stampAfter2(existing?.updatedAt, state.txTombstones.get(tx.id), ctx.householdHash);
       await sealAndStore(env, ctx, [{ monthKey, change: { kind: 'transaction', transaction: tx } }]);
       const { conflict } = await verifyOrConflict(env, ctx, s => {
         const row = s.transactions.get(tx.id);
@@ -1280,7 +1291,7 @@ async function handleTransactions(
     const existingMonthKey = txMonthOf(state, existing);
     const b = bodyObj(body);
     if (b['id'] !== undefined && (typeof b['id'] !== 'string' || lowUuid(b['id']) !== lid)) fail(400, 'invalid-payload');
-    const { tx, monthKey } = parseTransactionBody(b, existing, existingMonthKey);
+    const { tx, monthKey } = parseTransactionBody(b, existing, existingMonthKey, ctx.householdHash);
     assertMonthOpen(state, monthKey);
     await sealAndStore(env, ctx, [{ monthKey, change: { kind: 'transaction', transaction: tx } }]);
     const { conflict } = await verifyOrConflict(env, ctx, s => {
@@ -1297,7 +1308,7 @@ async function handleTransactions(
     if (!existing) fail(404, 'not-found');
     const monthKey = txMonthOf(state, existing);
     assertMonthOpen(state, monthKey);
-    const at = stampAfter(existing.updatedAt);
+    const at = stampAfter(existing.updatedAt, ctx.householdHash);
     await sealAndStore(env, ctx, [{ monthKey, change: { kind: 'deleteTransaction', id: lid, at } }]);
     const { conflict } = await verifyOrConflict(env, ctx, s => ({
       ok: !s.transactions.has(lid) && s.txTombstones.get(lid) === at,
@@ -1367,6 +1378,11 @@ async function handleBudgets(
     }
     if (plans.length === 0) fail(400, 'invalid-payload');
     if (plans.length > 500) fail(413, 'batch-too-large');
+    // Duplicate categoryID entries: last wins (one sealed op per category),
+    // so post-seal verification against the final planned value holds.
+    const dedupedPlans = [...new Map(plans.map(p => [p.categoryID, p])).values()];
+    plans.length = 0;
+    plans.push(...dedupedPlans);
     const state = await freshState(env, ctx);
     assertWritableState(state);
     assertMonthOpen(state, monthKey);
@@ -1436,6 +1452,18 @@ async function handleBudgets(
       Math.max(0, fromPlannedBefore - (spentBefore.get(from) ?? 0)),
       Math.max(0, (spentBefore.get(to) ?? 0) - toPlannedBefore),
     );
+    // opId retry short-circuit: if this exact operation already landed
+    // (deterministic envelope id present in the store), do NOT seal
+    // again — re-sealing would re-sequence the cover and double-move on
+    // watermark/iOS views. Return the current budget as-is.
+    if (envelopeId !== undefined) {
+      const existing = await (env.DB as never as {
+        prepare(s: string): { bind(...a: unknown[]): { first(): Promise<unknown> } };
+      }).prepare('SELECT id FROM e2e_envelopes WHERE household_hash = ? AND id = ?')
+        .bind(ctx.householdHash, envelopeId)
+        .first();
+      if (existing) return ok({ budget: budgetView(state, monthKey) });
+    }
     await sealAndStore(env, ctx, [{ monthKey, change: { kind: 'cover', from, to, cents }, envelopeId }]);
     const { state: after, conflict } = await verifyOrConflict(env, ctx, s => {
       const afterView = budgetView(s, monthKey);
@@ -1465,7 +1493,7 @@ async function handleBudgets(
     assertMonthOpen(state, monthKey);
     const entry = state.budgets.get(monthKey);
     const existing = entry?.structure;
-    const structure = parseStructureBody(b, stampAfter(entry?.structureVersion || existing?.updatedAt));
+    const structure = parseStructureBody(b, stampAfter(entry?.structureVersion || existing?.updatedAt, ctx.householdHash));
     // Union tombstone marks: a PUT must never resurrect marks the stored
     // structure already carries (dedupe by id, keep the later `at`).
     structure.deletedGroupIDs = mergeMarks(existing?.deletedGroupIDs ?? [], structure.deletedGroupIDs);

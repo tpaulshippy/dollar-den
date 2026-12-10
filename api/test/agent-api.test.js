@@ -1218,6 +1218,57 @@ describe('agent REST API', () => {
     assert.deepEqual(await plannedOf(), { a: 13345, b: 6655 });
   });
 
+  it('cover opId under cents clamp: retry does not re-seal or double-move', async () => {
+    const { agent } = await setupHousehold(env);
+    const groupId = crypto.randomUUID();
+    const catA = crypto.randomUUID();
+    const catB = crypto.randomUUID();
+    const put = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/structure', {
+      body: {
+        groups: [{
+          id: groupId, name: 'Living',
+          categories: [
+            { id: catA, name: 'Groceries', planned: 10000 },
+            { id: catB, name: 'Household', planned: 10000 },
+          ],
+        }],
+      },
+    });
+    assert.equal(put.status, 200);
+    // Overspend catA by 40000: the cover hole (40000) and source remaining
+    // (10000) both exceed the 3000 cover, so the clamp is cents-limited —
+    // a naive re-seal WOULD move another 3000.
+    const tx = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { date: '2026-01-10T00:00:00.000Z', payee: 'Market', amountCents: 50000, categoryID: catA },
+    });
+    assert.equal(tx.status, 201);
+    const plannedOf = async () => {
+      const res = await agentRequest(env, agent, 'GET', '/agent/budgets/2026-01');
+      const cats = (await res.json()).data.budget.groups[0].categories;
+      return {
+        a: cats.find(c => c.id === catA).planned,
+        b: cats.find(c => c.id === catB).planned,
+      };
+    };
+    const first = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/cover', {
+      body: { from: catB, to: catA, cents: 3000, opId: 'big-cover-1' },
+    });
+    assert.equal(first.status, 200);
+    assert.deepEqual(await plannedOf(), { a: 13000, b: 7000 });
+
+    const retry = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/cover', {
+      body: { from: catB, to: catA, cents: 3000, opId: 'big-cover-1' },
+    });
+    assert.equal(retry.status, 200);
+    assert.deepEqual(await plannedOf(), { a: 13000, b: 7000 });
+
+    const again = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/cover', {
+      body: { from: catB, to: catA, cents: 3000, opId: 'big-cover-2' },
+    });
+    assert.equal(again.status, 200);
+    assert.deepEqual(await plannedOf(), { a: 16000, b: 4000 });
+  });
+
   it('merge into an already-merged payee forwards to the live winner', async () => {
     const { agent } = await setupHousehold(env);
     const winner = (await (await agentRequest(env, agent, 'POST', '/agent/payees', { body: { name: 'Winner' } })).json()).data.payee;

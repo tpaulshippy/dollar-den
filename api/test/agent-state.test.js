@@ -645,7 +645,7 @@ describe('agentState', () => {
     assert.equal(computeSpent(state, MONTH).get(C1), 750);
   });
 
-  it('closed-month parking: month-scoped ops park while closed and stay parked after reopen (documented divergence)', () => {
+  it('closed-month parking: month-scoped ops park while closed and replay on reopen (deferred queue)', () => {
     const state = emptyState();
     const monthDesc = (s, updatedAt) => ({
       kind: 'month',
@@ -664,12 +664,13 @@ describe('agentState', () => {
     apply(state, MONTH, { kind: 'income', cents: 9999 });
     assert.equal(state.budgets.has(MONTH), false);
 
-    // Reopen: month descriptors apply, but parked ops are NOT replayed in
-    // this TS seq replay (iOS replays on reopen — documented divergence).
+    // Reopen: the deferred queue replays in seq order (iOS replayDeferred).
     apply(state, '', monthDesc('open', T3));
     assert.equal(isMonthClosed(state, MONTH), false);
-    assert.equal(state.transactions.has(ID(1301)), false);
-    assert.equal(derivedPlannedIncome(state, MONTH, 4242), 4242);
+    assert.equal(state.transactions.has(ID(1301)), true);
+    assert.equal(state.budgets.get(MONTH).plannedIncome, 9999);
+    assert.equal(derivedPlannedIncome(state, MONTH, state.budgets.get(MONTH).plannedIncome), 9999);
+    assert.equal(state.deferred.has(MONTH), false);
   });
 
   it('payee synthesis: known/forwarded links store the tx verbatim (whitespace preserved, cycles never stub)', () => {
@@ -691,6 +692,14 @@ describe('agentState', () => {
     assert.equal(stored.payee, '  Anything  ');
     assert.equal(stored.payeeID, ID(1404));
     assert.equal(state.payees.get(ID(1404)).tombstone, true);
+
+    // Plain tombstone (no mergedInto): presence in the ledger is enough —
+    // the stub branch must NOT resurrect the deleted payee.
+    applyPayee({ id: ID(1409), name: 'Deleted Co', favorite: false, tombstone: true, updatedAt: T2 });
+    applyTx(state, mkTx({ id: ID(1410), payeeID: ID(1409), payee: 'Deleted Co', amountCents: 100, updatedAt: T3 }));
+    assert.equal(state.payees.get(ID(1409)).tombstone, true);
+    assert.equal(state.payees.get(ID(1409)).updatedAt, T2);
+    assert.equal(state.transactions.get(ID(1410)).payeeID, ID(1409));
 
     // Forwarding cycle: returns the anchor row — verbatim, no stub.
     applyPayee({ id: ID(1406), name: 'Loop A', favorite: false, tombstone: true, mergedInto: ID(1407), updatedAt: T2 });
