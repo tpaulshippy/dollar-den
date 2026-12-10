@@ -261,7 +261,9 @@ describe('agent REST API', () => {
     assert.equal((await fetched.json()).data.account.nickname, 'Everyday');
 
     const list = await agentRequest(env, agent, 'GET', '/agent/accounts');
-    assert.equal((await list.json()).data.accounts.length, 1);
+    const listData = (await list.json()).data;
+    assert.equal(listData.accounts.length, 1);
+    assert.equal(listData.degraded, undefined); // only present when degraded
 
     const immutable = await agentRequest(env, agent, 'PATCH', `/agent/accounts/${account.id}`, {
       body: { institutionName: 'Other Bank' },
@@ -374,6 +376,10 @@ describe('agent REST API', () => {
     };
     const put = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/structure', { body: structure });
     assert.equal(put.status, 200);
+    // Happy-path content verify: the adopted structure's clock is the
+    // one we sent, surfaced on the response budget view.
+    const putBudget = (await put.json()).data.budget;
+    assert.ok(typeof putBudget.structureUpdatedAt === 'string' && putBudget.structureUpdatedAt.length > 0);
 
     const income = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/income', {
       body: { plannedIncome: 500000 },
@@ -649,6 +655,14 @@ describe('agent REST API', () => {
       body: { monthKey: '2026-02' },
     });
     assert.equal(badMove.status, 400);
+
+    // Cap-then-retrim: 31 chars + space + more caps to 31 chars + space,
+    // which the second trim removes.
+    const capped = await agentRequest(env, agent, 'PATCH', `/agent/transactions/${tx.id}`, {
+      body: { checkNumber: `${'x'.repeat(31)} yyy` },
+    });
+    assert.equal(capped.status, 200);
+    assert.equal((await capped.json()).data.transaction.checkNumber, 'x'.repeat(31));
   });
 
   it('recreate over tombstone with future clock succeeds', async () => {
@@ -689,7 +703,10 @@ describe('agent REST API', () => {
       kind: 'transaction',
       transaction: {
         ...tx, deletedAt: trashedAt,
-        updatedAt: new Date(Date.now() + 5000).toISOString(),
+        // Far-future: isolate-monotonic agent stamps inherit the +60s
+        // future-clock fixtures earlier in this file, so the iOS trash
+        // write must be newer than the agent-created row to win LWW.
+        updatedAt: new Date(Date.now() + 600_000).toISOString(),
       },
     });
     assert.equal(iosTrash.status, 200);
@@ -879,6 +896,22 @@ describe('agent REST API', () => {
       body: { groups: [{ id: g1, name: 'One', categories: [{ id: cat, name: 'A', planned: 100 }] }] },
     });
     assert.equal(okPut.status, 200);
+
+    // colorHex present but non-string is a 400, not silently dropped.
+    const badColor = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-03/structure', {
+      body: { groups: [{ id: g1, name: 'One', categories: [{ id: cat, name: 'A', colorHex: 123456 }] }] },
+    });
+    assert.equal(badColor.status, 400);
+
+    // Tombstone mark with a present-but-unparseable `at` is a 400, not
+    // silently stamped "now".
+    const badMark = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-03/structure', {
+      body: {
+        groups: [{ id: g1, name: 'One', categories: [{ id: cat, name: 'A' }] }],
+        deletedCategoryIDs: [{ id: crypto.randomUUID(), at: 'not-a-date' }],
+      },
+    });
+    assert.equal(badMark.status, 400);
   });
 
   it('budget GET: income-only month is 404 structure-unknown; cover without structure 400', async () => {
@@ -963,7 +996,7 @@ describe('agent REST API', () => {
     assert.equal((await last.json()).reason, 'too-many-requests');
   });
 
-  it('chunking: 505-category structure + 505 bulk plans seal across batches', async () => {
+  it('plans cap: 505 bulk plans -> 413 batch-too-large (nothing sealed)', async () => {
     const { agent } = await setupHousehold(env);
     const groupId = crypto.randomUUID();
     const categories = Array.from({ length: 505 }, () => crypto.randomUUID());
@@ -980,11 +1013,65 @@ describe('agent REST API', () => {
     const plans = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/plan', {
       body: { plans: categories.map(categoryID => ({ categoryID, cents: 100 })) },
     });
-    assert.equal(plans.status, 200);
-    const budget = (await plans.json()).data.budget;
+    assert.equal(plans.status, 413);
+    assert.equal((await plans.json()).reason, 'batch-too-large');
+
+    const budgetRes = await agentRequest(env, agent, 'GET', '/agent/budgets/2026-01');
+    const budget = (await budgetRes.json()).data.budget;
     assert.equal(budget.groups[0].categories.length, 505);
-    assert.equal(budget.groups[0].categories[0].planned, 100);
-    assert.equal(budget.groups[0].categories[504].planned, 100);
+    assert.equal(budget.groups[0].categories[0].planned, 0);
+    assert.equal(budget.groups[0].categories[504].planned, 0);
+  });
+
+  it('chunking: merge of 505 transactions seals across batches -> 200', async () => {
+    const { agent, householdHash } = await setupHousehold(env);
+    const winner = (await (await agentRequest(env, agent, 'POST', '/agent/payees', { body: { name: 'Winner' } })).json()).data.payee;
+    const loser = (await (await agentRequest(env, agent, 'POST', '/agent/payees', { body: { name: 'Loser Bulk' } })).json()).data.payee;
+
+    // Seal 505 loser transactions directly into D1 (an iOS-shaped batch
+    // would need 505 signed requests; direct inserts keep this fast and
+    // exercise the merge seal chunking at 500).
+    const kid = await deriveKid(SYNC_CODE);
+    const insert = env.DB.prepare(
+      `INSERT INTO e2e_envelopes
+         (household_hash, id, updated_at, device_id, deleted, header, nonce, ciphertext)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const nowIso = new Date().toISOString();
+    const firstTxId = crypto.randomUUID();
+    for (let i = 0; i < 505; i += 1) {
+      const txId = i === 0 ? firstTxId : crypto.randomUUID();
+      const sealed = sealPayload(SYNC_CODE, '2026-01', {
+        kind: 'transaction',
+        transaction: {
+          id: txId, date: '2026-01-10T00:00:00.000Z', payee: 'Loser Bulk',
+          amountCents: 100, note: '', cleared: true, isOpeningBalance: false,
+          updatedAt: nowIso, payeeID: loser.id,
+        },
+      });
+      const envelopeId = upUuid(crypto.randomUUID());
+      const header = JSON.stringify({
+        v: 1, alg: 'ChaChaPoly-256', kid, householdHash,
+        id: envelopeId, entity: 'outbox', updatedAt: nowIso,
+        deviceId: upUuid(agent.deviceId), deleted: false,
+      });
+      insert.bind(
+        householdHash, envelopeId, nowIso, upUuid(agent.deviceId), 0,
+        header, sealed.nonce, sealed.ciphertext,
+      ).run();
+    }
+
+    const merged = await agentRequest(env, agent, 'POST', `/agent/payees/${loser.id}/merge`, {
+      body: { intoId: winner.id },
+    });
+    assert.equal(merged.status, 200);
+    const data = (await merged.json()).data;
+    assert.equal(data.payee.mergedInto, winner.id);
+    assert.equal(data.reassignedTransactions, 505);
+
+    const movedTx = await agentRequest(env, agent, 'GET', `/agent/transactions/${firstTxId}`);
+    assert.equal(movedTx.status, 200);
+    assert.equal((await movedTx.json()).data.transaction.payeeID, winner.id);
   });
 
   it('undecryptable state: garbage envelope -> writes 409 undecryptable-state, reads still 200', async () => {
@@ -1011,6 +1098,9 @@ describe('agent REST API', () => {
 
     const read = await agentRequest(env, agent, 'GET', '/agent/accounts');
     assert.equal(read.status, 200);
+    const readData = (await read.json()).data;
+    assert.equal(readData.degraded, true); // undecryptable rows flag reads
+    assert.ok(Array.isArray(readData.accounts));
 
     const write = await agentRequest(env, agent, 'POST', '/agent/accounts', {
       body: { kind: 'cash', nickname: 'Wallet' },
@@ -1061,5 +1151,144 @@ describe('agent REST API', () => {
     assert.equal((await agentRequest(env, agent, 'GET', '/agent/transactions?categoryID=nope')).status, 400);
     assert.equal((await agentRequest(env, agent, 'GET', '/agent/transactions?payeeID=nope')).status, 400);
     assert.equal((await agentRequest(env, agent, 'GET', '/agent/payee-aliases?payeeID=nope')).status, 400);
+  });
+
+  it('cover opId: same opId retries once (idempotent), new opId moves subject to clamp', async () => {
+    const { agent } = await setupHousehold(env);
+    const groupId = crypto.randomUUID();
+    const catA = crypto.randomUUID();
+    const catB = crypto.randomUUID();
+    const put = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/structure', {
+      body: {
+        groups: [{
+          id: groupId, name: 'Living',
+          categories: [
+            { id: catA, name: 'Groceries', planned: 10000 },
+            { id: catB, name: 'Household', planned: 10000 },
+          ],
+        }],
+      },
+    });
+    assert.equal(put.status, 200);
+
+    const tx = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { date: '2026-01-10T00:00:00.000Z', payee: 'Market', amountCents: 12345, categoryID: catA },
+    });
+    assert.equal(tx.status, 201);
+
+    const badOpId = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/cover', {
+      body: { from: catB, to: catA, cents: 5000, opId: 'x'.repeat(129) },
+    });
+    assert.equal(badOpId.status, 400);
+
+    const plannedOf = async () => {
+      const res = await agentRequest(env, agent, 'GET', '/agent/budgets/2026-01');
+      const cats = (await res.json()).data.budget.groups[0].categories;
+      return {
+        a: cats.find(c => c.id === catA).planned,
+        b: cats.find(c => c.id === catB).planned,
+      };
+    };
+
+    // First cover clamps to the 2345 hole.
+    const first = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/cover', {
+      body: { from: catB, to: catA, cents: 5000, opId: 'cover-op-1' },
+    });
+    assert.equal(first.status, 200);
+    assert.deepEqual(await plannedOf(), { a: 12345, b: 7655 });
+
+    // Retry with the same opId: identical envelope id + content, stored
+    // once — planned values must not move a second time.
+    const retry = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/cover', {
+      body: { from: catB, to: catA, cents: 5000, opId: 'cover-op-1' },
+    });
+    assert.equal(retry.status, 200);
+    assert.deepEqual(await plannedOf(), { a: 12345, b: 7655 });
+
+    // A different opId is a new operation: it moves again, subject to
+    // the clamp — open a fresh 1000 hole first.
+    const tx2 = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { date: '2026-01-11T00:00:00.000Z', payee: 'Market', amountCents: 1000, categoryID: catA },
+    });
+    assert.equal(tx2.status, 201);
+    const second = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/cover', {
+      body: { from: catB, to: catA, cents: 5000, opId: 'cover-op-2' },
+    });
+    assert.equal(second.status, 200);
+    assert.deepEqual(await plannedOf(), { a: 13345, b: 6655 });
+  });
+
+  it('merge into an already-merged payee forwards to the live winner', async () => {
+    const { agent } = await setupHousehold(env);
+    const winner = (await (await agentRequest(env, agent, 'POST', '/agent/payees', { body: { name: 'Winner' } })).json()).data.payee;
+    const middle = (await (await agentRequest(env, agent, 'POST', '/agent/payees', { body: { name: 'Middle' } })).json()).data.payee;
+    const loser = (await (await agentRequest(env, agent, 'POST', '/agent/payees', { body: { name: 'Loser' } })).json()).data.payee;
+
+    const firstMerge = await agentRequest(env, agent, 'POST', `/agent/payees/${middle.id}/merge`, {
+      body: { intoId: winner.id },
+    });
+    assert.equal(firstMerge.status, 200);
+
+    const txRes = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { date: '2026-01-10T00:00:00.000Z', payee: 'Loser', amountCents: 777, payeeID: loser.id },
+    });
+    assert.equal(txRes.status, 201);
+    const tx = (await txRes.json()).data.transaction;
+    const aliasRes = await agentRequest(env, agent, 'POST', '/agent/payee-aliases', {
+      body: { payeeID: loser.id, pattern: 'LOSER*', match: 'contains' },
+    });
+    assert.equal(aliasRes.status, 201);
+
+    // intoId is the already-merged middle payee: forwarding resolves to
+    // the winner, and everything lands on the winner.
+    const merged = await agentRequest(env, agent, 'POST', `/agent/payees/${loser.id}/merge`, {
+      body: { intoId: middle.id },
+    });
+    assert.equal(merged.status, 200);
+    const data = (await merged.json()).data;
+    assert.equal(data.payee.mergedInto, winner.id);
+    assert.equal(data.payee.tombstone, true);
+    assert.equal(data.reassignedTransactions, 1);
+    assert.equal(data.reassignedAliases, 1);
+
+    const movedTx = await agentRequest(env, agent, 'GET', `/agent/transactions/${tx.id}`);
+    const moved = (await movedTx.json()).data.transaction;
+    assert.equal(moved.payeeID, winner.id);
+    assert.equal(moved.payee, 'Winner');
+    const winnerAliases = await agentRequest(env, agent, 'GET', `/agent/payee-aliases?payeeID=${winner.id}`);
+    assert.equal((await winnerAliases.json()).data.aliases.length, 1);
+  });
+
+  it('merge with a transaction in a closed month -> 409 month-closed (nothing moves)', async (t) => {
+    const { agent, host, householdHash } = await setupHousehold(env);
+    const winner = (await (await agentRequest(env, agent, 'POST', '/agent/payees', { body: { name: 'Winner' } })).json()).data.payee;
+    const loser = (await (await agentRequest(env, agent, 'POST', '/agent/payees', { body: { name: 'Loser' } })).json()).data.payee;
+    const txRes = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { date: '2026-01-15T12:00:00.000Z', payee: 'Loser', amountCents: 500, payeeID: loser.id },
+    });
+    assert.equal(txRes.status, 201);
+    const tx = (await txRes.json()).data.transaction;
+
+    const sealed = await iosPutClosedMonth(env, host, householdHash);
+    assert.equal(sealed.status, 200);
+    const probe = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { date: '2026-01-20T12:00:00.000Z', payee: 'Late', amountCents: 100 },
+    });
+    if (probe.status === 201) {
+      t.skip('month descriptor decoder/materializer not landed yet');
+      return;
+    }
+
+    const merged = await agentRequest(env, agent, 'POST', `/agent/payees/${loser.id}/merge`, {
+      body: { intoId: winner.id },
+    });
+    assert.equal(merged.status, 409);
+    assert.equal((await merged.json()).reason, 'month-closed');
+
+    // Whole merge refused: loser still live, transaction unmoved.
+    const loserRes = await agentRequest(env, agent, 'GET', `/agent/payees/${loser.id}`);
+    assert.equal(loserRes.status, 200);
+    const afterTx = await agentRequest(env, agent, 'GET', `/agent/transactions/${tx.id}`);
+    assert.equal((await afterTx.json()).data.transaction.payeeID, loser.id);
   });
 });

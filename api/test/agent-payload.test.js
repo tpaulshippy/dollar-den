@@ -26,6 +26,7 @@ import {
   normalizeColorHex,
   openPayload,
   openPayloadDetailed,
+  parseCanonicalIso,
   parseIsoDate,
   sealPayload,
   splitsValid,
@@ -280,6 +281,43 @@ describe('account taxonomy (Models.swift Account.init)', () => {
     assert.equal(decodeAccount({ ...base, kind: 'banking', subtype: 'vault' }), null);
     assert.equal(decodeAccount({ nickname: 'x', kind: 'cash' }), null);
   });
+  it('strict tiers: present-but-wrong-type nulls, missing takes defaults', () => {
+    // Missing optional tiers -> Swift defaults (0 / false / distantPast).
+    assert.deepEqual(decodeAccount({ id: ACC, kind: 'banking', nickname: 'Everyday' }), {
+      id: low(ACC), kind: 'banking', subtype: 'other', nickname: 'Everyday',
+      institutionName: '', startingBalance: 0, offBudget: false, tombstone: false,
+      updatedAt: DISTANT_PAST_ISO,
+    });
+    assert.equal(decodeAccount({ ...base, kind: 'banking', startingBalance: 1.5 }), null);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', startingBalance: '100' }), null);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', startingBalance: NaN }), null);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', offBudget: 'no' }), null);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', offBudget: 1 }), null);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', tombstone: 'yes' }), null);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', tombstone: 0 }), null);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', updatedAt: 'now' }), null);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', updatedAt: Infinity }), null);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', updatedAt: NaN }), null);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', closedAt: '2026-01-15' }), null);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', closedAt: Infinity }), null);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', subtype: 42 }), null);
+    assert.equal(decodeAccount({ ...base, kind: 'cash', subtype: 42 }), null);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', institutionName: 42 }), null);
+    // Valid present values are kept verbatim.
+    const full = decodeAccount({
+      ...base, kind: 'banking', subtype: 'savings', startingBalance: 500,
+      offBudget: true, tombstone: true, closedAt: AT_SW,
+    });
+    assert.equal(full.startingBalance, 500);
+    assert.equal(full.offBudget, true);
+    assert.equal(full.tombstone, true);
+    assert.equal(full.closedAt, AT);
+    assert.equal(full.subtype, 'savings');
+    // Null counts as absent (decodeIfPresent), not wrong-type.
+    assert.equal(decodeAccount({ ...base, kind: 'banking', startingBalance: null }).startingBalance, 0);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', closedAt: null }).closedAt, undefined);
+    assert.equal(decodeAccount({ ...base, kind: 'banking', updatedAt: null }).updatedAt, DISTANT_PAST_ISO);
+  });
 });
 
 describe('strict decoders: payee / alias / category / group / structure', () => {
@@ -288,6 +326,36 @@ describe('strict decoders: payee / alias / category / group / structure', () => 
     assert.equal(decodePayee({ id: PAYEE1, name: 3 }), null);
     assert.equal(decodePayee({ id: PAYEE1, name: '' }).name, '');
     assert.equal(decodePayee({ name: 'x' }), null);
+  });
+
+  it('payee strict tiers: present-but-wrong-type nulls, missing defaults', () => {
+    assert.deepEqual(decodePayee({ id: PAYEE1, name: 'Grocer' }), {
+      id: low(PAYEE1), name: 'Grocer', favorite: false, tombstone: false,
+      updatedAt: DISTANT_PAST_ISO,
+    });
+    assert.equal(decodePayee({ id: PAYEE1, name: 'x', favorite: 'yes' }), null);
+    assert.equal(decodePayee({ id: PAYEE1, name: 'x', favorite: 1 }), null);
+    assert.equal(decodePayee({ id: PAYEE1, name: 'x', tombstone: 'no' }), null);
+    assert.equal(decodePayee({ id: PAYEE1, name: 'x', tombstone: 0 }), null);
+    assert.equal(decodePayee({ id: PAYEE1, name: 'x', updatedAt: 'now' }), null);
+    assert.equal(decodePayee({ id: PAYEE1, name: 'x', updatedAt: Infinity }), null);
+    assert.equal(decodePayee({ id: PAYEE1, name: 'x', updatedAt: NaN }), null);
+    assert.equal(decodePayee({ id: PAYEE1, name: 'x', defaultCategoryID: 'bogus' }), null);
+    assert.equal(decodePayee({ id: PAYEE1, name: 'x', defaultCategoryID: 42 }), null);
+    assert.equal(decodePayee({ id: PAYEE1, name: 'x', mergedInto: 'bogus' }), null);
+    assert.equal(decodePayee({ id: PAYEE1, name: 'x', mergedInto: 42 }), null);
+    const full = decodePayee({
+      id: PAYEE1, name: 'x', favorite: true, tombstone: true, updatedAt: AT_SW,
+      defaultCategoryID: CAT1, mergedInto: PAYEE1,
+    });
+    assert.deepEqual(full, {
+      id: low(PAYEE1), name: 'x', favorite: true, tombstone: true, updatedAt: AT,
+      defaultCategoryID: low(CAT1), mergedInto: low(PAYEE1),
+    });
+    // Null counts as absent (decodeIfPresent), not wrong-type.
+    assert.equal(decodePayee({ id: PAYEE1, name: 'x', favorite: null }).favorite, false);
+    assert.equal(decodePayee({ id: PAYEE1, name: 'x', defaultCategoryID: null }).defaultCategoryID, undefined);
+    assert.equal(decodePayee({ id: PAYEE1, name: 'x', mergedInto: null }).mergedInto, undefined);
   });
 
   it('payeeAlias: every field required and typed', () => {
@@ -341,16 +409,33 @@ describe('strict decoders: payee / alias / category / group / structure', () => 
     });
   });
 
-  it('structure requires groups, updatedAt number, both mark arrays', () => {
+  it('structure requires groups + updatedAt; absent marks default to []', () => {
     assert.ok(decodeStructure(goldStructure()));
     const noGroups = goldStructure(); delete noGroups.groups;
     assert.equal(decodeStructure(noGroups), null);
     const noUpdated = goldStructure(); delete noUpdated.updatedAt;
     assert.equal(decodeStructure(noUpdated), null);
+    // Absent mark keys decode to [] (Swift decodeIfPresent default), in
+    // either or both positions; the other key still decodes normally.
     const noMarks = goldStructure(); delete noMarks.deletedGroupIDs;
-    assert.equal(decodeStructure(noMarks), null);
+    assert.deepEqual(decodeStructure(noMarks).deletedGroupIDs, []);
+    assert.deepEqual(decodeStructure(noMarks).deletedCategoryIDs, []);
     const noMarks2 = goldStructure(); delete noMarks2.deletedCategoryIDs;
-    assert.equal(decodeStructure(noMarks2), null);
+    assert.deepEqual(decodeStructure(noMarks2).deletedCategoryIDs, []);
+    assert.equal(decodeStructure(noMarks2).deletedGroupIDs.length, 2);
+    const noMarksBoth = goldStructure();
+    delete noMarksBoth.deletedGroupIDs; delete noMarksBoth.deletedCategoryIDs;
+    const both = decodeStructure(noMarksBoth);
+    assert.ok(both);
+    assert.deepEqual(both.deletedGroupIDs, []);
+    assert.deepEqual(both.deletedCategoryIDs, []);
+    // Null mark keys also count as absent (decodeIfPresent).
+    assert.deepEqual(decodeStructure(goldStructure({ deletedGroupIDs: null })).deletedGroupIDs, []);
+    assert.deepEqual(decodeStructure(goldStructure({ deletedCategoryIDs: null })).deletedCategoryIDs, []);
+    // Present but not an array fails the whole payload.
+    assert.equal(decodeStructure(goldStructure({ deletedGroupIDs: 'nope' })), null);
+    assert.equal(decodeStructure(goldStructure({ deletedCategoryIDs: 42 })), null);
+    assert.equal(decodeStructure(goldStructure({ deletedGroupIDs: {} })), null);
     assert.equal(decodeStructure(goldStructure({ updatedAt: 'now' })), null);
     // Malformed marks fail the whole payload.
     assert.equal(decodeStructure(goldStructure({ deletedGroupIDs: [{ id: CAT1, at: 'now' }] })), null);
@@ -471,6 +556,17 @@ describe('parseIsoDate strictness', () => {
     assert.equal(parseIsoDate('2026-01-15T12:30:05'), '2026-01-15T12:30:05.000Z');
     assert.equal(parseIsoDate('2026-01-15T12:30:05+05:30'), '2026-01-15T07:00:05.000Z');
     assert.equal(parseIsoDate('2026-01-15T12:30:05-02:00'), '2026-01-15T14:30:05.000Z');
+    // Lowercase 't' separator and 'z' suffix are accepted.
+    assert.equal(parseIsoDate('2026-01-15t12:30:05Z'), '2026-01-15T12:30:05.000Z');
+    assert.equal(parseIsoDate('2026-01-15T12:30:05z'), '2026-01-15T12:30:05.000Z');
+    assert.equal(parseIsoDate('2026-01-15t12:30:05.123z'), '2026-01-15T12:30:05.123Z');
+    assert.equal(parseIsoDate('2026-01-15t12:30z'), '2026-01-15T12:30:00.000Z');
+    // ±HHMM offsets (no colon) normalize to ±HH:MM and convert identically.
+    assert.equal(parseIsoDate('2026-01-15T12:30:05+0530'), '2026-01-15T07:00:05.000Z');
+    assert.equal(parseIsoDate('2026-01-15T12:30:05-0200'), '2026-01-15T14:30:05.000Z');
+    assert.equal(parseIsoDate('2026-01-15T12:30:05.123+0530'), '2026-01-15T07:00:05.123Z');
+    assert.equal(parseIsoDate('2026-01-15t12:30:05+0530'), '2026-01-15T07:00:05.000Z');
+    assert.equal(parseIsoDate('2026-01-15T12:30+0530'), '2026-01-15T07:00:00.000Z');
   });
   it('rejects non-ISO shapes and impossible components', () => {
     const bad = [
@@ -478,14 +574,53 @@ describe('parseIsoDate strictness', () => {
       '2026-01-00', '2026-01-32', '2026-1-15', '2026/01/15', '',
       '2026-01-15 12:30:05', '2026-01-15T24:00:00Z', '2026-01-15T12:60:00Z',
       '2026-01-15T12:30:60Z', '2026-01-15T12:30:05+24:00',
-      '2026-01-15T12:30:05+05:60', '2026-01-15T12:30:05.123+0530',
-      '2026-01-15T12Z', '2026-01-15T12:30:05z', ' 2026-01-15',
+      '2026-01-15T12:30:05+05:60', '2026-01-15T12:30:05+2400',
+      '2026-01-15T12:30:05+0560', '2026-01-15T12:30:05+053',
+      '2026-01-15T12:30:05+05', '2026-01-15T12:30:05.123+05:3',
+      '2026-02-30T12:00:00Z', '2026-02-30t12:00:00z',
+      '2026-01-15T12Z', ' 2026-01-15',
       '2026-01-15T12:30:05Zjunk',
     ];
     for (const b of bad) assert.equal(parseIsoDate(b), null, JSON.stringify(b));
     assert.equal(parseIsoDate(null), null);
     assert.equal(parseIsoDate(42), null);
     assert.equal(parseIsoDate(undefined), null);
+  });
+});
+
+describe('parseCanonicalIso (header fallback helper)', () => {
+  it('accepts only exact millis-Z canonical strings that round-trip', () => {
+    assert.equal(parseCanonicalIso('2026-01-15T12:30:05.123Z'), '2026-01-15T12:30:05.123Z');
+    assert.equal(parseCanonicalIso('2026-01-15T12:30:05.000Z'), '2026-01-15T12:30:05.000Z');
+    assert.equal(parseCanonicalIso(AT), AT);
+    assert.equal(parseCanonicalIso('2024-02-29T00:00:00.000Z'), '2024-02-29T00:00:00.000Z');
+  });
+  it('rejects looser ISO shapes parseIsoDate accepts, and impossible dates', () => {
+    const bad = [
+      '2026-01-15T12:30:05Z', // missing millis
+      '2026-01-15T12:30:05.1Z',
+      '2026-01-15T12:30:05.12Z',
+      '2026-01-15T12:30:05.1234Z',
+      '2026-01-15t12:30:05.123Z', // lowercase t: parseIsoDate ok, canonical no
+      '2026-01-15T12:30:05.123z',
+      '2026-01-15T12:30:05.123+00:00',
+      '2026-01-15T12:30:05.123+0000',
+      '2026-01-15T12:30:05.123',
+      '2026-01-15',
+      '2026-02-30T12:00:00.000Z',
+      '2026-02-29T12:00:00.000Z', // 2026 is not a leap year
+      '2026-01-15T24:00:00.000Z',
+      '2026-01-15T12:60:00.000Z',
+      '2026-01-15T12:30:60.000Z',
+      '2026-13-15T12:30:05.123Z',
+      '', 'Jan 15 2026', ' 2026-01-15T12:30:05.123Z',
+      '2026-01-15T12:30:05.123Zjunk',
+    ];
+    for (const b of bad) assert.equal(parseCanonicalIso(b), null, JSON.stringify(b));
+    assert.equal(parseCanonicalIso(null), null);
+    assert.equal(parseCanonicalIso(42), null);
+    assert.equal(parseCanonicalIso(undefined), null);
+    assert.equal(parseCanonicalIso({}), null);
   });
 });
 

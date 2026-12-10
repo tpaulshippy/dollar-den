@@ -80,7 +80,11 @@ same `403 household-mismatch` (no oracle). The 64-hex household hash
 alone grants nothing on these routes.
 
 Responses mirror the rest of the API: `{"status":"ok","data":…}` or
-`{"status":"error","reason":"…"}`.
+`{"status":"error","reason":"…"}`. If some envelopes currently fail to
+decrypt under the presented secret, reads still succeed but carry
+`"degraded": true` in `data` (state may be incomplete — investigate key
+rotation/corruption before trusting creates); writes refuse with
+`409 undecryptable-state` until the offending envelopes are replaced.
 
 ## Endpoints (Phase 1)
 
@@ -117,7 +121,7 @@ your own clock; re-read before patching (see LWW below).
 | `GET /agent/budgets/:monthKey` | `{monthKey, plannedIncome, groups:[{id,name,categories:[{id,name,planned,spent,carryover,isHidden,goalDef?,emoji?,colorHex?}]}], deletedGroupIDs, deletedCategoryIDs, structureUpdatedAt}`. `spent` is **derived** from transactions (splits counted per split category; opening-balance and transfer legs excluded, trashed rows included — as on iOS); iOS treats structure-carried `spent` as non-authoritative too. `plannedIncome` is derived from live income-expectation rows when present (scalar otherwise). Unknown month → 404; month known but no structure ever announced (legacy months predating structure sync) → `404 structure-unknown` — set the structure first (see caveat below) |
 | `PUT /agent/budgets/:monthKey/income` | `{plannedIncome}` (or `{cents}`) absolute set |
 | `PUT /agent/budgets/:monthKey/plan` | `{categoryID, cents}` or `{plans:[{categoryID,cents},…]}`; unknown category → `400 unknown-category` (set structure first) |
-| `PUT /agent/budgets/:monthKey/cover` | `{from, to, cents}` move planned `from`→`to`; iOS clamps to source remaining and target overspend hole, so an un-overspent target is a no-op — check the GET afterwards |
+| `PUT /agent/budgets/:monthKey/cover` | `{from, to, cents, opId?}` move planned `from`→`to`; iOS clamps to source remaining and target overspend hole, so an un-overspent target is a no-op — check the returned budget afterwards. `opId` (≤128 chars) makes retries idempotent: the same opId+payload re-seals the identical envelope id instead of moving money twice |
 | `PUT /agent/budgets/:monthKey/structure` | `{groups:[…]}` full month structure (group/category names, order, hidden, planned defaults); server stamps the structure clock |
 
 ### Payees & aliases
@@ -147,7 +151,8 @@ envelope machinery when added.
 | 404 | `not-found` | Unknown route, or row absent/tombstoned |
 | 405 | `method-not-allowed` | Wrong verb for a known route |
 | 409 | `already-exists`, `write-conflict`, `month-closed`, `undecryptable-state` | Create raced an existing live id (re-read and PATCH instead); `write-conflict` = a newer write from iOS/another agent won the row clock between your read and seal (response carries the winning row in `data.current` — merge and retry); `month-closed` = the target month is closed on iOS (reopen it there first); `undecryptable-state` = some envelopes don't decrypt under the presented secret (key-generation mismatch/corruption) — writes fail closed rather than stamping against an invisible base |
-| 413 | `payload-too-large`, `household-too-large` | Body >1 MiB, or household exceeds the 5000-envelope in-memory materialization cap for one request |
+| 413 | `payload-too-large`, `household-too-large`, `batch-too-large` | Body >1 MiB; household exceeds the materialization caps (5000 envelopes / 16 MiB ciphertext); or a bulk `plans[]` over 500 entries |
+| 429 | `too-many-requests` | Per-IP/device request budget exceeded; slow down and retry with a fresh timestamp |
 
 ## LWW & tombstone rules agents must respect
 
@@ -173,7 +178,10 @@ envelope machinery when added.
 - Revoke a lost agent: any device bound to the same household can revoke
   it — the agent itself (`POST /devices/:id/revoke` signed by the agent),
   or an enrolled iOS device (the operator never needs the agent's private
-  key). Revocation is instant and does not affect iOS devices.
+  key). Revocation is instant and does not affect iOS devices. Note the
+  symmetry: there are no roles — a compromised agent device can likewise
+  revoke other household devices, so treat device-key compromise as a
+  household incident (re-enroll clean devices afterwards).
 
 ## Local development
 
@@ -209,8 +217,14 @@ secret and don't log it.)
   hole-filling transaction. The agent API replays in envelope order
   (sender semantics); always re-read the budget after a cover.
 - **Clock-less budget ops** (income/plan/cover) have no payload clock in
-  the sync protocol — protected by arrival order like iOS; identical
-  envelope replays are storage-level no-ops beyond re-sequencing.
+  the sync protocol. A bound device re-PUTting a captured envelope
+  re-sequences it (a stale plan/income can override newer ones in replay
+  order on every client, iOS included; a re-applied cover can move money
+  twice). This is inherent to the existing sync envelope semantics and
+  unchanged here. Mitigations: covers accept an optional client `opId`
+  — retrying the same `{opId, from, to, cents}` re-seals the *identical*
+  envelope id, which iOS dedupes and the agent store holds once; use it
+  for any cover you might retry after a dropped response.
 - **Sub-millisecond row clocks** from iOS are truncated to milliseconds
   in agent responses; two writes <1 ms apart on one row resolve by
   arrival order here instead of exact clock order.

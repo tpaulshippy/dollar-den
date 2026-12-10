@@ -70,14 +70,15 @@ export function swiftDate(v: unknown): string {
 
 const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
-// Accept only YYYY-MM-DD or an ISO datetime with a T separator,
-// HH:MM(:SS(.fff)?)? and an optional Z/±HH:MM offset. A missing offset is
-// treated as UTC. Returns canonical millis-Z ISO, or null when invalid
-// (including impossible calendar dates such as 2026-02-30).
+// Accept only YYYY-MM-DD or an ISO datetime with a T separator (lowercase
+// 't' also accepted), HH:MM(:SS(.fff)?)? and an optional Z/z/±HH:MM/±HHMM
+// offset (±HHMM is normalized to ±HH:MM before the offset is applied). A
+// missing offset is treated as UTC. Returns canonical millis-Z ISO, or
+// null when invalid (including impossible calendar dates such as 2026-02-30).
 export function parseIsoDate(v: unknown): string | null {
   if (typeof v !== 'string' || v.length === 0) return null;
   const m =
-    /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}:\d{2})?)?$/.exec(
+    /^(\d{4})-(\d{2})-(\d{2})(?:[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?([Zz]|[+-]\d{2}:\d{2}|[+-]\d{4})?)?$/.exec(
       v,
     );
   if (!m) return null;
@@ -102,8 +103,11 @@ export function parseIsoDate(v: unknown): string | null {
   if (hh > 23 || mm > 59 || ss > 59) return null;
   const fracMs = m[7] === undefined ? 0 : Number((m[7] + '000').slice(0, 3));
   let offsetMs = 0;
-  const off = m[8];
-  if (off !== undefined && off !== 'Z') {
+  const offRaw = m[8];
+  if (offRaw !== undefined && offRaw !== 'Z' && offRaw !== 'z') {
+    // Normalize ±HHMM to ±HH:MM (the canonical offset form).
+    const off =
+      offRaw.length === 5 ? offRaw.slice(0, 3) + ':' + offRaw.slice(3) : offRaw;
     const sign = off[0] === '-' ? -1 : 1;
     const oh = Number(off.slice(1, 3));
     const om = Number(off.slice(4, 6));
@@ -118,6 +122,20 @@ export function parseIsoDate(v: unknown): string | null {
   }
   const out = new Date(ms - offsetMs);
   return Number.isNaN(out.getTime()) ? null : out.toISOString();
+}
+
+const CANONICAL_ISO_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+// Header fallback helper for the state lane: accept only an already-canonical
+// millis-Z ISO string (exactly `Date#toISOString()` shape) that round-trips
+// through Date.parse unchanged. Anything else (non-string, looser ISO shapes,
+// impossible dates/times that Date.parse rolls over) yields null.
+export function parseCanonicalIso(s: unknown): string | null {
+  if (typeof s !== 'string' || !CANONICAL_ISO_RE.test(s)) return null;
+  const ms = Date.parse(s);
+  if (Number.isNaN(ms)) return null;
+  return new Date(ms).toISOString() === s ? s : null;
 }
 
 export function isInt(v: unknown): v is number {
@@ -537,18 +555,6 @@ export function encodeChange(c: Change): Obj {
 // to their default only when the key is absent/null, and a present value of
 // the wrong type also fails the decode (null), exactly as Swift throws.
 
-function str(v: unknown, dflt = ''): string {
-  return typeof v === 'string' ? v : dflt;
-}
-
-function num(v: unknown, dflt = 0): number {
-  return typeof v === 'number' && Number.isFinite(v) ? v : dflt;
-}
-
-function bool(v: unknown, dflt = false): boolean {
-  return typeof v === 'boolean' ? v : dflt;
-}
-
 function optUuid(v: unknown): string | undefined {
   return typeof v === 'string' && UUID_RE.test(v) ? lowUuid(v) : undefined;
 }
@@ -575,11 +581,20 @@ export function decodeAccount(o: Obj): Account | null {
   if (typeof o['id'] !== 'string' || !UUID_RE.test(o['id'])) return null;
   if (typeof o['kind'] !== 'string' || !ACCOUNT_KINDS.has(o['kind'])) return null;
   if (typeof o['nickname'] !== 'string') return null;
+  // Strict tiers mirroring Models.swift Account.init(from:) (decodeIfPresent
+  // ?? default): a present-but-wrong-type value fails the decode (null);
+  // a missing/null key falls back to the default. `institutionName` is
+  // likewise strictly typed in Swift (decodeIfPresent(String) ?? "").
+  if (present(o, 'institutionName') && typeof o['institutionName'] !== 'string') return null;
+  if (present(o, 'startingBalance') && !isIntNum(o['startingBalance'])) return null;
+  if (present(o, 'offBudget') && typeof o['offBudget'] !== 'boolean') return null;
+  if (present(o, 'tombstone') && typeof o['tombstone'] !== 'boolean') return null;
+  if (present(o, 'updatedAt') && !isFinNum(o['updatedAt'])) return null;
+  if (present(o, 'closedAt') && !isFinNum(o['closedAt'])) return null;
   const kind = o['kind'] as string;
   const subtypeRaw = o['subtype'];
   if (
-    subtypeRaw !== undefined &&
-    subtypeRaw !== null &&
+    present(o, 'subtype') &&
     (typeof subtypeRaw !== 'string' || !BANKING_SUBTYPES.has(subtypeRaw))
   ) {
     return null;
@@ -591,16 +606,21 @@ export function decodeAccount(o: Obj): Account | null {
     id: lowUuid(o['id']),
     kind,
     nickname: o['nickname'] as string,
-    institutionName: kind === 'cash' ? '' : str(o['institutionName']),
-    startingBalance: num(o['startingBalance']),
-    offBudget: bool(o['offBudget']),
-    tombstone: bool(o['tombstone']),
-    updatedAt: swiftDate(o['updatedAt']),
+    institutionName:
+      kind === 'cash'
+        ? ''
+        : present(o, 'institutionName')
+          ? (o['institutionName'] as string)
+          : '',
+    startingBalance: present(o, 'startingBalance') ? (o['startingBalance'] as number) : 0,
+    offBudget: present(o, 'offBudget') ? (o['offBudget'] as boolean) : false,
+    tombstone: present(o, 'tombstone') ? (o['tombstone'] as boolean) : false,
+    updatedAt: present(o, 'updatedAt') ? swiftDate(o['updatedAt']) : DISTANT_PAST_ISO,
   };
   if (kind === 'banking') {
     a.subtype = typeof subtypeRaw === 'string' && subtypeRaw !== '' ? subtypeRaw : 'other';
   }
-  if (typeof o['closedAt'] === 'number') a.closedAt = swiftDate(o['closedAt']);
+  if (present(o, 'closedAt')) a.closedAt = swiftDate(o['closedAt']);
   return a;
 }
 
@@ -608,17 +628,33 @@ export function decodePayee(o: Obj): Payee | null {
   if (!isObj(o)) return null;
   if (typeof o['id'] !== 'string' || !UUID_RE.test(o['id'])) return null;
   if (typeof o['name'] !== 'string') return null;
+  // Strict tiers mirroring Models.swift Payee.init(from:) (decodeIfPresent
+  // ?? default): present-but-wrong-type fails the decode (null); missing
+  // keys take the defaults.
+  if (present(o, 'favorite') && typeof o['favorite'] !== 'boolean') return null;
+  if (present(o, 'tombstone') && typeof o['tombstone'] !== 'boolean') return null;
+  if (present(o, 'updatedAt') && !isFinNum(o['updatedAt'])) return null;
+  if (
+    present(o, 'defaultCategoryID') &&
+    (typeof o['defaultCategoryID'] !== 'string' || !UUID_RE.test(o['defaultCategoryID']))
+  ) {
+    return null;
+  }
+  if (
+    present(o, 'mergedInto') &&
+    (typeof o['mergedInto'] !== 'string' || !UUID_RE.test(o['mergedInto']))
+  ) {
+    return null;
+  }
   const p: Payee = {
     id: lowUuid(o['id']),
     name: o['name'] as string,
-    favorite: bool(o['favorite']),
-    tombstone: bool(o['tombstone']),
-    updatedAt: swiftDate(o['updatedAt']),
+    favorite: present(o, 'favorite') ? (o['favorite'] as boolean) : false,
+    tombstone: present(o, 'tombstone') ? (o['tombstone'] as boolean) : false,
+    updatedAt: present(o, 'updatedAt') ? swiftDate(o['updatedAt']) : DISTANT_PAST_ISO,
   };
-  const dc = optUuid(o['defaultCategoryID']);
-  if (dc !== undefined) p.defaultCategoryID = dc;
-  const mi = optUuid(o['mergedInto']);
-  if (mi !== undefined) p.mergedInto = mi;
+  if (present(o, 'defaultCategoryID')) p.defaultCategoryID = lowUuid(o['defaultCategoryID'] as string);
+  if (present(o, 'mergedInto')) p.mergedInto = lowUuid(o['mergedInto'] as string);
   return p;
 }
 
@@ -785,18 +821,25 @@ function decodeMarksStrict(v: unknown): TombstoneMark[] | null {
 }
 
 // Legacy tolerant entry point kept for existing callers: malformed marks
-// yield []. decodeStructure uses the strict variant (null payload).
+// yield []. decodeStructure uses the strict field variant below: absent
+// (or null) mark keys decode to [] (Swift decodeIfPresent default), while
+// present-but-malformed marks fail the whole payload (null).
 export function decodeMarks(v: unknown): TombstoneMark[] {
   return decodeMarksStrict(v) ?? [];
+}
+
+function decodeMarksField(o: Obj, key: string): TombstoneMark[] | null {
+  if (!present(o, key)) return [];
+  return decodeMarksStrict(o[key]);
 }
 
 export function decodeStructure(o: Obj): MonthStructure | null {
   if (!isObj(o)) return null;
   if (!Array.isArray(o['groups'])) return null;
   if (!isFinNum(o['updatedAt'])) return null;
-  const deletedGroupIDs = decodeMarksStrict(o['deletedGroupIDs']);
+  const deletedGroupIDs = decodeMarksField(o, 'deletedGroupIDs');
   if (!deletedGroupIDs) return null;
-  const deletedCategoryIDs = decodeMarksStrict(o['deletedCategoryIDs']);
+  const deletedCategoryIDs = decodeMarksField(o, 'deletedCategoryIDs');
   if (!deletedCategoryIDs) return null;
   const groups: CategoryGroup[] = [];
   for (const g of o['groups'] as unknown[]) {

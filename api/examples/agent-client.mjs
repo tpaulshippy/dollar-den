@@ -87,7 +87,7 @@ const host = makeDevice('ios-phone');
 const agent = makeDevice('agent');
 console.log(`backend: ${BASE}`);
 console.log(`householdId: ${householdId}`);
-console.log(`householdHash (derived): ${householdHash}`);
+console.log(`householdHash (derived, masked): ${householdHash.slice(0, 16)}…`);
 console.log(`kid: ${kid}`);
 
 show('host device enrolls (open first claim)', await call('POST', '/devices', {

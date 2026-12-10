@@ -28,7 +28,7 @@
 //     invite-invalid), binding is rebound, 200.
 //   revoked -> 410, key mismatch -> 409 (both before any household logic).
 
-import { authenticateDevice } from './deviceAuth.js';
+import { authenticateDevice, readBodyCapped } from './deviceAuth.js';
 import { decodeB64Strict, E2E_HASH_RE, UUID_V4_RE } from './e2e.js';
 
 // --- Minimal per-IP rate limiting (v2-only; replaces the deleted auth.js
@@ -119,11 +119,15 @@ function clientIp(req) {
 async function readJsonObject(req) {
   let text;
   try {
-    text = await req.text();
+    // Capped streaming read (was unbounded req.text() before the length
+    // check): enroll is per-IP rate-limited, but each read now aborts at
+    // the cap instead of buffering the whole body first.
+    const bytes = await readBodyCapped(req, MAX_JSON_BYTES);
+    if (!bytes) return { invalid: true };
+    text = new TextDecoder().decode(bytes);
   } catch {
     return { invalid: true };
   }
-  if (text.length > MAX_JSON_BYTES) return { invalid: true };
   if (!text) return { body: {} };
   try {
     const body = JSON.parse(text);

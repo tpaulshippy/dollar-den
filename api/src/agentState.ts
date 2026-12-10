@@ -13,8 +13,10 @@
 //   remote payee-link synthesis (BudgetStore.swift:3717-3726): a nil
 //   payeeID resolves-or-creates deterministically, an unknown payeeID
 //   stubs a distantPast row. deleteTransaction expunges rows with `at`
-//   newer than the row's updatedAt (cascade to the transfer partner leg),
-//   recording the tombstone either way.
+//   newer than the row's updatedAt (unconditional cascade via the mutual
+//   transferID pointer to the partner leg), recording the tombstone
+//   either way; expunged spent persists in a per-tx ledger until the tx
+//   resurrects.
 // - structure: adopted only when its `updatedAt` beats the budget's
 //   structureVersion clock (plan/cover applications bump that clock to
 //   their envelope time, mirroring iOS `structureVersion` bumps — but
@@ -49,6 +51,7 @@ import {
   type V2Payload,
   DISTANT_PAST_ISO,
   openPayloadDetailed,
+  parseCanonicalIso,
   splitsValid,
 } from './agentPayload.ts';
 
@@ -65,6 +68,11 @@ export interface BudgetState {
   // structure-sender value (iOS preserves local spent on adopt).
 }
 
+export interface ExpungedSpentEntry {
+  monthKey: string;
+  amounts: Map<string, number>; // categoryID -> cents expunged with the tx
+}
+
 export interface HouseholdState {
   accounts: Map<string, Account>;
   payees: Map<string, Payee>;
@@ -77,10 +85,23 @@ export interface HouseholdState {
   txTombstones: Map<string, string>;
   budgets: Map<string, BudgetState>;
   expectations: Map<string, IncomeExpectation>;
+  // Funds keyed `${monthKey}:${id}` (payload monthKey scope).
   funds: Map<string, FundState>;
+  // Sticky fund carryover keys `${monthKey}:${categoryID}`: added when a
+  // winning fund row isFund && !tombstone, never removed (mirrors the iOS
+  // flip-on-only carryover; unmake/tombstone do not clear it).
+  fundCarryover: Set<string>;
+  // Per-tx expunged-spent ledger: deleting a tx keeps its spent
+  // contribution in server-derived spent (iOS expunge keeps folded spent);
+  // resurrection of the same tx id deletes its ledger entry so the live
+  // row is not double-counted.
+  expungedSpentByTx: Map<string, ExpungedSpentEntry>;
   months: Map<string, MonthDescriptor>;
   skipped: number; // envelopes that failed to open/decode (never logged)
-  authFailures: number; // envelopes whose ciphertext failed Poly1305 auth
+  // Envelope ids (header.id, else `row:<rowid>`) whose ciphertext last
+  // failed Poly1305 auth. A later successful open of the same envelope id
+  // (re-PUT) clears it, so undecryptability self-heals.
+  failedEnvelopes: Set<string>;
   droppedPlans: number; // plan ops naming a category absent from the structure
 }
 
@@ -95,38 +116,51 @@ export function emptyState(): HouseholdState {
     budgets: new Map(),
     expectations: new Map(),
     funds: new Map(),
+    fundCarryover: new Set(),
+    expungedSpentByTx: new Map(),
     months: new Map(),
     skipped: 0,
-    authFailures: 0,
+    failedEnvelopes: new Set(),
     droppedPlans: 0,
   };
+}
+
+export function hasUndecryptable(state: HouseholdState): boolean {
+  return state.failedEnvelopes.size > 0;
 }
 
 export function isMonthClosed(state: HouseholdState, monthKey: string): boolean {
   return state.months.get(monthKey)?.state === 'closed';
 }
 
-// Derived planned income (iOS reconcileDerivedIncome): when live
-// expectation rows exist for the month, the derived sum wins over the
-// legacy scalar — held-for-next-month rows are excluded, so an all-held
-// month derives 0 rather than falling back to the scalar.
+// Derived planned income (iOS reconcileDerivedIncome): when ANY
+// expectation rows exist for the month (live or tombstoned), the derived
+// sum wins over the legacy scalar — held-for-next-month rows are excluded,
+// so an all-held or all-tombstoned month derives 0 rather than falling
+// back to the scalar.
 export function derivedPlannedIncome(
   state: HouseholdState,
   monthKey: string,
   scalar: number,
 ): number {
-  let live = 0;
+  let any = false;
   let sum = 0;
   for (const row of state.expectations.values()) {
-    if (row.tombstone || row.monthKey !== monthKey) continue;
-    live += 1;
-    if (!row.heldForNextMonth) sum += row.expectedAmount;
+    if (row.monthKey !== monthKey) continue;
+    any = true;
+    if (!row.tombstone && !row.heldForNextMonth) sum += row.expectedAmount;
   }
-  return live > 0 ? sum : scalar;
+  return any ? sum : scalar;
 }
 
-export function fundCarryover(state: HouseholdState, categoryID: string): boolean {
-  const fund = state.funds.get(categoryID);
+export function fundCarryover(
+  state: HouseholdState,
+  monthKey: string,
+  categoryID: string,
+): boolean {
+  const key = `${monthKey}:${categoryID}`;
+  if (state.fundCarryover.has(key)) return true;
+  const fund = state.funds.get(key);
   return fund !== undefined && !fund.tombstone && fund.isFund;
 }
 
@@ -140,6 +174,10 @@ export const MAX_MATERIALIZE_BYTES = 16 * 1024 * 1024;
 
 const CACHE_CAP = 16;
 const stateCache = new WeakMap<object, Map<string, { state: HouseholdState; seq: number }>>();
+// Single-flight loads: concurrent loadState calls for the same (db, hash)
+// share one in-flight execution, so a cover/plan envelope can never be
+// double-applied by two overlapping replays over the watermark.
+const inFlight = new WeakMap<object, Map<string, Promise<HouseholdState>>>();
 
 export function invalidateStateCache(db: object, householdHash: string): void {
   stateCache.get(db)?.delete(householdHash);
@@ -163,6 +201,10 @@ function isSystemRow(t: Transaction): boolean {
 
 function spentOf(state: HouseholdState, monthKey: string, categoryID: string): number {
   let total = 0;
+  for (const entry of state.expungedSpentByTx.values()) {
+    if (entry.monthKey !== monthKey) continue;
+    total += entry.amounts.get(categoryID) ?? 0;
+  }
   for (const [id, t] of state.transactions) {
     if (isSystemRow(t)) continue;
     if ((state.txMonth.get(id) ?? monthOfDate(t.date)) !== monthKey) continue;
@@ -173,6 +215,25 @@ function spentOf(state: HouseholdState, monthKey: string, categoryID: string): n
     }
   }
   return total;
+}
+
+// Spent contribution of one row (system rows excluded whole-row; splits
+// fan out per child category), recorded into the expunged-spent ledger
+// under the row's tx month at delete time so computeSpent keeps counting
+// expunged rows exactly as before the delete.
+function recordExpungedSpent(state: HouseholdState, t: Transaction): void {
+  if (isSystemRow(t)) return;
+  const amounts = new Map<string, number>();
+  if (t.splits && t.splits.length > 0) {
+    for (const s of t.splits) {
+      if (s.categoryID) amounts.set(s.categoryID, (amounts.get(s.categoryID) ?? 0) + s.amountCents);
+    }
+  } else if (t.categoryID) {
+    amounts.set(t.categoryID, t.amountCents);
+  }
+  if (amounts.size === 0) return;
+  const monthKey = state.txMonth.get(t.id) ?? monthOfDate(t.date);
+  state.expungedSpentByTx.set(t.id, { monthKey, amounts });
 }
 
 export function monthOfDate(iso: string): string {
@@ -209,6 +270,11 @@ export function applyPayload(
 ): void {
   const { monthKey, change } = payload;
   if (monthKey === '' && MONTH_SCOPED_KINDS.has(change.kind)) return;
+  // Closed-month replay parking: month-scoped ops for a closed month are
+  // skipped entirely. Documented divergence: ops between close->reopen
+  // stay parked in this TS seq replay; iOS replays them on reopen.
+  // Household kinds + month descriptors are unaffected.
+  if (MONTH_SCOPED_KINDS.has(change.kind) && isMonthClosed(state, monthKey)) return;
   switch (change.kind) {
     case 'account': {
       const cur = state.accounts.get(change.account.id);
@@ -301,6 +367,11 @@ export function applyPayload(
       synthesizePayeeLink(state, t);
       state.transactions.set(t.id, t);
       state.txMonth.set(t.id, monthKey);
+      // Resurrection after an expunge: drop the tx's expunged-spent ledger
+      // entry so its (possibly new) live contribution is not double-counted.
+      // A plain REPLACE of a live row has no tombstone and leaves any
+      // ledger untouched (the old version's spent drops out of the live sum).
+      if (tomb !== undefined) state.expungedSpentByTx.delete(t.id);
       state.txTombstones.delete(t.id);
       return;
     }
@@ -310,7 +381,12 @@ export function applyPayload(
     }
     case 'incomeExpectation': {
       const row = change.expectation;
+      // Guard BEFORE LWW: blank names / non-positive amounts / off-month
+      // rows are rejected with no store or clock effect (a newer blank
+      // row can never overwrite or tombstone a live expectation).
       if (row.monthKey !== monthKey) return;
+      if (typeof row.name !== 'string' || row.name.trim() === '') return;
+      if (!(row.expectedAmount > 0)) return;
       budgetFor(state, monthKey);
       const cur = state.expectations.get(row.id);
       if (!cur || row.updatedAt > cur.updatedAt) {
@@ -320,9 +396,11 @@ export function applyPayload(
     }
     case 'fund': {
       const fund = change.fund;
-      const cur = state.funds.get(fund.id);
+      const key = `${monthKey}:${fund.id}`;
+      const cur = state.funds.get(key);
       if (!cur || fund.updatedAt > cur.updatedAt) {
-        state.funds.set(fund.id, fund);
+        state.funds.set(key, fund);
+        if (fund.isFund && !fund.tombstone) state.fundCarryover.add(key);
       }
       return;
     }
@@ -406,12 +484,10 @@ function mergeStructure(b: BudgetState, payload: MonthStructure): void {
 // - nil: preparePayeeLink(silent:true, clock:.distantPast) resolves-or-
 //   creates from the display/imported text ("Coffee" mints the same
 //   deterministic payee on every device).
-// - set but unknown to the ledger: a stub payee row is appended from the
-//   display string so links never dangle; the real row LWW-wins later.
-// - set and known: stored as-is (the linked-name fast path inside
-//   preparePayeeLink is unreachable remotely); the only canonicalization
-//   kept is the mergedInto-forwarded live name when it already equals the
-//   incoming text, mirroring preparePayeeLink's early exit.
+// - set with no live forwarded payee: a stub payee row is appended from
+//   the display string verbatim so links never dangle; the real row
+//   LWW-wins later.
+// - set with a forwarded-live payee: stored VERBATIM (no rewrite).
 // System rows (opening balances, transfer legs) never link in either path.
 
 function deterministicUuid(domain: string, key: string): string {
@@ -437,11 +513,14 @@ function deterministicUuid(domain: string, key: string): string {
 
 // Live payee by id following merge forwarding (payee(id:), Swift:1557-1566):
 // tombstoned rows with mergedInto resolve to their winner, transitively.
-// Capped at 8 hops (and cycle-safe) for a total, bounded walk.
+// No hop cap; a seen-set breaks cycles, and a cycle returns the original
+// (anchor) row so callers treat the link as known rather than stubbing it.
 function livePayeeForwarding(state: HouseholdState, id: string): Payee | null {
+  const anchor = state.payees.get(id);
   let current: string | undefined = id;
   const seen = new Set<string>();
-  for (let hops = 0; hops <= 8 && current !== undefined && !seen.has(current); hops += 1) {
+  while (current !== undefined) {
+    if (seen.has(current)) return anchor ?? null;
     seen.add(current);
     const row = state.payees.get(current);
     if (!row) return null;
@@ -457,32 +536,25 @@ function livePayeeDirect(state: HouseholdState, id: string): Payee | null {
 }
 
 // Ordered alias resolution (matchPayee, Swift:1597-1623): exact aliases
-// first (case-insensitive), then contains aliases in position order.
+// first (case-insensitive, Map insertion order — first wins), then contains
+// aliases stable-sorted by position (ties keep insertion order).
 // Tombstoned aliases and aliases targeting tombstoned payees never win.
-// Deterministic: exact candidates scan in alias-id order, contains in
-// (position, id) order, independent of map iteration order.
 function matchAliasPayee(state: HouseholdState, raw: string): Payee | null {
   const needle = raw.toLowerCase();
-  const byId = (x: PayeeAlias, y: PayeeAlias): number =>
-    x.id < y.id ? -1 : x.id > y.id ? 1 : 0;
-  const exact = [...state.aliases.values()]
-    .filter(
-      a => !a.tombstone && a.match === 'exact' && a.pattern.toLowerCase() === needle,
-    )
-    .sort(byId);
-  for (const alias of exact) {
+  for (const alias of state.aliases.values()) {
+    if (alias.tombstone || alias.match !== 'exact') continue;
+    if (alias.pattern.toLowerCase() !== needle) continue;
     const hit = livePayeeDirect(state, alias.payeeID);
     if (hit) return hit;
   }
-  const contains = [...state.aliases.values()]
-    .filter(
-      a =>
-        !a.tombstone &&
-        a.match === 'contains' &&
-        a.pattern !== '' &&
-        needle.includes(a.pattern.toLowerCase()),
-    )
-    .sort((x, y) => x.position - y.position || byId(x, y));
+  const contains = [...state.aliases.values()].filter(
+    a =>
+      !a.tombstone &&
+      a.match === 'contains' &&
+      a.pattern !== '' &&
+      needle.includes(a.pattern.toLowerCase()),
+  );
+  contains.sort((x, y) => x.position - y.position);
   for (const alias of contains) {
     const hit = livePayeeDirect(state, alias.payeeID);
     if (hit) return hit;
@@ -495,14 +567,13 @@ function synthesizePayeeLink(state: HouseholdState, t: Transaction): void {
   const display = t.payee.trim();
   const raw = display || (t.importedName ?? '').trim();
   if (t.payeeID !== undefined) {
-    if (state.payees.has(t.payeeID)) {
-      const linked = livePayeeForwarding(state, t.payeeID);
-      if (linked && raw !== '' && linked.name === raw) t.payee = linked.name;
-      return;
-    }
-    // Stub branch (Swift:3721-3722): unknown link id materializes a
-    // distantPast row named from the display string. Fires regardless of
-    // whether the text is empty — the real row replaces it via LWW.
+    // Known-link branch: a forwarded-live payee exists (directly, through
+    // mergedInto forwarding, or as the anchor row of a forwarding cycle) —
+    // store the tx VERBATIM, no forwarded-name rewrite.
+    if (livePayeeForwarding(state, t.payeeID)) return;
+    // Stub branch (Swift:3721-3722): no live forwarded row — materialize a
+    // distantPast row named from the display string verbatim. Fires
+    // regardless of whether the text is empty — the real row replaces it via LWW.
     state.payees.set(t.payeeID, {
       id: t.payeeID,
       name: t.payee,
@@ -556,23 +627,26 @@ function recordTombstone(state: HouseholdState, id: string, atIso: string): void
 }
 
 // Expunge one transaction (tombstone recorded either way) and cascade to
-// its transfer partner: deleting one leg of a transfer pair deletes the
-// other under the same clock rule (partner removed only when `at` beats
-// the partner's updatedAt). An unknown target records its tombstone but
-// cascades nothing — its transferID is unknowable.
+// its transfer partner. Transfer legs carry mutual transferID pointers
+// (BudgetStore.createTransfer: A's transferID is B's id and vice versa),
+// so the partner is state.transactions.get(deletedTx.transferID); when it
+// exists (and is not the deleted row itself) it is expunged
+// unconditionally under the same `at` — no partner-clock gate. An unknown
+// target records its tombstone but cascades nothing (its transferID is
+// unknowable). Every expunged row first records its spent contribution
+// into the expunged-spent ledger.
 function applyDelete(state: HouseholdState, id: string, atIso: string): void {
   const cur = state.transactions.get(id);
   if (cur && atIso <= cur.updatedAt) return;
   const deletedTx = cur;
+  if (cur) recordExpungedSpent(state, cur);
   state.transactions.delete(id);
   state.txMonth.delete(id);
   recordTombstone(state, id, atIso);
   if (!deletedTx || deletedTx.transferID === undefined) return;
-  const partners = [...state.transactions.values()]
-    .filter(t => t.id !== id && t.transferID === deletedTx.transferID)
-    .sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
-  const partner = partners[0];
-  if (!partner || atIso <= partner.updatedAt) return;
+  const partner = state.transactions.get(deletedTx.transferID);
+  if (!partner || partner.id === id) return;
+  recordExpungedSpent(state, partner);
   state.transactions.delete(partner.id);
   state.txMonth.delete(partner.id);
   recordTombstone(state, partner.id, atIso);
@@ -600,14 +674,6 @@ interface EnvelopeRow {
   ciphertext: string;
 }
 
-// Canonical envelope-header timestamp gate: exactly
-// YYYY-MM-DDTHH:MM:SS.mmmZ and a real date, else null.
-function strictParse(v: unknown): string | null {
-  if (typeof v !== 'string') return null;
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v)) return null;
-  return Number.isNaN(Date.parse(v)) ? null : v;
-}
-
 // Structural D1 shim: prepare/bind with all() (row fetch) and first()
 // (preflight aggregate). Compatible with the agentApi env.DB as never cast.
 export interface StateDb {
@@ -624,7 +690,29 @@ export interface StateDb {
   };
 }
 
-export async function loadState(
+export function loadState(
+  db: StateDb,
+  householdHash: string,
+  key: Uint8Array,
+  opts: { fresh?: boolean } = {},
+): Promise<HouseholdState> {
+  const dbObj = db as object;
+  let perDbFlight = inFlight.get(dbObj);
+  if (!perDbFlight) {
+    perDbFlight = new Map();
+    inFlight.set(dbObj, perDbFlight);
+  }
+  const existing = perDbFlight.get(householdHash);
+  if (existing) return existing;
+  let promise!: Promise<HouseholdState>;
+  promise = loadStateImpl(db, householdHash, key, opts).finally(() => {
+    if (perDbFlight.get(householdHash) === promise) perDbFlight.delete(householdHash);
+  });
+  perDbFlight.set(householdHash, promise);
+  return promise;
+}
+
+async function loadStateImpl(
   db: StateDb,
   householdHash: string,
   key: Uint8Array,
@@ -633,83 +721,123 @@ export async function loadState(
   // opts.fresh is accepted for call-site compatibility but ignored: the
   // watermark cache always re-reads D1 for rows past the stored seq.
   void opts;
-  const pre = await db
-    .prepare(
-      `SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(ciphertext)), 0) AS bytes
-       FROM e2e_envelopes WHERE household_hash = ?`,
-    )
-    .bind(householdHash)
-    .first();
-  const n = Number(pre?.n ?? 0);
-  const bytes = Number(pre?.bytes ?? 0);
-  if (n > MAX_ENVELOPES || bytes > MAX_MATERIALIZE_BYTES) {
-    throw new HouseholdTooLargeError();
-  }
-  const cached = stateCache.get(db as object)?.get(householdHash);
-  const state = cached?.state ?? emptyState();
-  let seq = cached?.seq ?? 0;
-  for (;;) {
-    const { results } = await db
-      .prepare(
-        `SELECT rowid, header, nonce, ciphertext FROM e2e_envelopes
-         WHERE household_hash = ? AND rowid > ? ORDER BY rowid ASC LIMIT ?`,
-      )
-      .bind(householdHash, seq, 500)
-      .all();
-    const rows = results ?? [];
-    if (rows.length === 0) break;
-    for (const row of rows) {
-      const rowid = Number(row.rowid);
-      if (rowid > seq) seq = rowid;
-      try {
-        const parsed: unknown = JSON.parse(row.header);
-        const header: Record<string, unknown> =
-          typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-            ? (parsed as Record<string, unknown>)
-            : {};
-        const { payload, authFailed } = openPayloadDetailed(key, row.nonce, row.ciphertext);
-        if (authFailed) {
-          state.authFailures += 1;
-          state.skipped += 1;
-          continue;
-        }
-        if (!payload) {
-          state.skipped += 1;
-          continue;
-        }
-        if (header['deleted'] === true) {
-          // Header-tombstone conversion (iOS SyncEngine): only a
-          // transaction payload becomes a delete (at the header clock);
-          // a deleteTransaction payload applies normally; anything else
-          // is suppressed whole-envelope.
-          if (payload.change.kind === 'transaction') {
-            const tx = payload.change.transaction;
-            applyDelete(state, tx.id, strictParse(header['updatedAt']) ?? tx.updatedAt);
-          } else if (payload.change.kind === 'deleteTransaction') {
-            applyPayload(state, payload, strictParse(header['updatedAt']) ?? '');
-          }
-          continue;
-        }
-        applyPayload(state, payload, strictParse(header['updatedAt']) ?? '');
-      } catch {
-        state.skipped += 1;
-      }
-    }
-    if (rows.length < 500) break;
-  }
-  let perDb = stateCache.get(db as object);
+  const dbObj = db as object;
+  let perDb = stateCache.get(dbObj);
   if (!perDb) {
     perDb = new Map();
-    stateCache.set(db as object, perDb);
+    stateCache.set(dbObj, perDb);
   }
-  perDb.delete(householdHash);
-  perDb.set(householdHash, { state, seq });
-  while (perDb.size > CACHE_CAP) {
-    const oldest = perDb.keys().next().value;
-    if (oldest === undefined) break;
-    perDb.delete(oldest);
+  // Get-or-create the cache entry up front: entry.seq is advanced after
+  // each successful batch, and ANY throw below deletes the entry so the
+  // next load rebuilds fresh from seq 0 (replay-from-scratch is idempotent)
+  // instead of trusting a partially-mutated state at a stale watermark.
+  let entry = perDb.get(householdHash);
+  if (!entry) {
+    entry = { state: emptyState(), seq: 0 };
+    perDb.set(householdHash, entry);
   }
-  return state;
+  const state = entry.state;
+  let seq = entry.seq;
+  try {
+    const pre = await db
+      .prepare(
+        `SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(ciphertext)), 0) AS bytes
+         FROM e2e_envelopes WHERE household_hash = ?`,
+      )
+      .bind(householdHash)
+      .first();
+    const n = Number(pre?.n ?? 0);
+    const bytes = Number(pre?.bytes ?? 0);
+    if (n > MAX_ENVELOPES || bytes > MAX_MATERIALIZE_BYTES) {
+      throw new HouseholdTooLargeError();
+    }
+    let fetchedCount = 0;
+    let fetchedBytes = 0;
+    for (;;) {
+      const { results } = await db
+        .prepare(
+          `SELECT rowid, header, nonce, ciphertext FROM e2e_envelopes
+           WHERE household_hash = ? AND rowid > ? ORDER BY rowid ASC LIMIT ?`,
+        )
+        .bind(householdHash, seq, 500)
+        .all();
+      const rows = results ?? [];
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        fetchedCount += 1;
+        fetchedBytes += typeof row.ciphertext === 'string' ? row.ciphertext.length : 0;
+        if (fetchedCount > MAX_ENVELOPES || fetchedBytes > MAX_MATERIALIZE_BYTES) {
+          throw new HouseholdTooLargeError();
+        }
+        const rowid = Number(row.rowid);
+        if (rowid > seq) seq = rowid;
+        let envelopeId = `row:${rowid}`;
+        try {
+          const parsed: unknown = JSON.parse(row.header);
+          const header: Record<string, unknown> =
+            typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+              ? (parsed as Record<string, unknown>)
+              : {};
+          if (typeof header['id'] === 'string' && header['id'] !== '') {
+            envelopeId = header['id'];
+          }
+          const { payload, authFailed } = openPayloadDetailed(key, row.nonce, row.ciphertext);
+          if (authFailed) {
+            state.failedEnvelopes.add(envelopeId);
+            state.skipped += 1;
+            continue;
+          }
+          // Successful open (payload, or unsupported-schema null) clears
+          // any prior auth failure for this envelope id (re-PUT self-heal).
+          state.failedEnvelopes.delete(envelopeId);
+          if (!payload) {
+            state.skipped += 1;
+            continue;
+          }
+          if (header['deleted'] === true) {
+            // Header-tombstone conversion (iOS SyncEngine): only a
+            // transaction payload becomes a delete (at the canonical
+            // header clock, else now — mirroring the Swift Date()
+            // fallback); a deleteTransaction payload applies normally;
+            // anything else is suppressed whole-envelope.
+            if (payload.change.kind === 'transaction') {
+              const tx = payload.change.transaction;
+              applyDelete(
+                state,
+                tx.id,
+                parseCanonicalIso(header['updatedAt']) ?? new Date().toISOString(),
+              );
+            } else if (payload.change.kind === 'deleteTransaction') {
+              applyPayload(state, payload, parseCanonicalIso(header['updatedAt']) ?? '');
+            }
+            continue;
+          }
+          applyPayload(state, payload, parseCanonicalIso(header['updatedAt']) ?? '');
+        } catch {
+          state.skipped += 1;
+        }
+      }
+      entry.seq = seq;
+      if (rows.length < 500) break;
+    }
+    // Store back only if no existing entry, or the new watermark does not
+    // regress behind the existing entry's seq.
+    const current = perDb.get(householdHash);
+    if (!current || seq >= current.seq) {
+      entry.seq = seq;
+      perDb.delete(householdHash);
+      perDb.set(householdHash, entry);
+      while (perDb.size > CACHE_CAP) {
+        const oldest = perDb.keys().next().value;
+        if (oldest === undefined) break;
+        perDb.delete(oldest);
+      }
+    }
+    return state;
+  } catch (err) {
+    if (perDb.get(householdHash) === entry) perDb.delete(householdHash);
+    throw err;
+  }
 }
 
 // Server-derived spent per category for a budget month (response shaping).
@@ -717,6 +845,12 @@ export async function loadState(
 // (deletedAt set) still do.
 export function computeSpent(state: HouseholdState, monthKey: string): Map<string, number> {
   const spent = new Map<string, number>();
+  for (const entry of state.expungedSpentByTx.values()) {
+    if (entry.monthKey !== monthKey) continue;
+    for (const [categoryID, cents] of entry.amounts) {
+      spent.set(categoryID, (spent.get(categoryID) ?? 0) + cents);
+    }
+  }
   for (const [id, t] of state.transactions) {
     if (isSystemRow(t)) continue;
     if ((state.txMonth.get(id) ?? monthOfDate(t.date)) !== monthKey) continue;

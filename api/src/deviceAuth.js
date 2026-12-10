@@ -27,7 +27,7 @@ const MAX_AUTH_BODY_BYTES = 8 * 1024 * 1024;
 
 // Reads a request body with a hard byte cap. Returns the bytes, or null
 // when the cap is exceeded (stream aborted, remainder unread).
-async function readBodyCapped(req, cap) {
+export async function readBodyCapped(req, cap) {
   if (!req.body) return new Uint8Array(0);
   const reader = req.body.getReader();
   const chunks = [];
