@@ -5,14 +5,107 @@ import SwiftUI
   import UIKit
 #endif
 
+// MARK: - Beginner palette (file-private, dynamic)
+//
+// Finch-inspired nature palette for the Beginner lens only — the full app
+// keeps the global DenA11y tokens. Colors resolve per trait collection
+// (light/dark + Increase Contrast) so both modes stay native; the
+// non-UIKit (macOS test) fallback uses the light values, like DenA11y.
+#if canImport(UIKit)
+  private func beginnerDynamicUIColor(
+    light: UInt32, dark: UInt32, lightHigh: UInt32, darkHigh: UInt32
+  ) -> UIColor {
+    UIColor(dynamicProvider: { traits in
+      let hex: UInt32
+      switch (traits.userInterfaceStyle, traits.accessibilityContrast) {
+      case (.dark, .high): hex = darkHigh
+      case (.dark, _): hex = dark
+      case (_, .high): hex = lightHigh
+      default: hex = light
+      }
+      return UIColor(
+        red: CGFloat((hex >> 16) & 0xFF) / 255,
+        green: CGFloat((hex >> 8) & 0xFF) / 255,
+        blue: CGFloat(hex & 0xFF) / 255,
+        alpha: 1)
+    })
+  }
+
+  private extension UIColor {
+    static var beginnerBackground: UIColor {
+      beginnerDynamicUIColor(light: 0xCDEBF7, dark: 0x0F2637, lightHigh: 0xCDEBF7, darkHigh: 0x081B29)
+    }
+    static var beginnerCard: UIColor {
+      beginnerDynamicUIColor(light: 0xFFFDF6, dark: 0x1C3D55, lightHigh: 0xFFFFFF, darkHigh: 0x26536F)
+    }
+    static var beginnerInset: UIColor {
+      beginnerDynamicUIColor(light: 0xE4F4E6, dark: 0x22485F, lightHigh: 0xD9F0DC, darkHigh: 0x2F5D7A)
+    }
+    static var beginnerInk: UIColor {
+      beginnerDynamicUIColor(light: 0x14406B, dark: 0xEAF6FF, lightHigh: 0x0A2E52, darkHigh: 0xFFFFFF)
+    }
+    static var beginnerMuted: UIColor {
+      beginnerDynamicUIColor(light: 0x33587A, dark: 0xA9C6DE, lightHigh: 0x224A6B, darkHigh: 0xD6EBFA)
+    }
+    static var beginnerAccent: UIColor {
+      beginnerDynamicUIColor(light: 0x256B29, dark: 0x7ED491, lightHigh: 0x1B5E20, darkHigh: 0xA7E8B5)
+    }
+    static var beginnerAccentFill: UIColor {
+      // Deep leaf in both modes so white bold prominent-button text passes.
+      beginnerDynamicUIColor(light: 0x256B29, dark: 0x256B29, lightHigh: 0x1B5E20, darkHigh: 0x1B5E20)
+    }
+    static var beginnerCoral: UIColor {
+      beginnerDynamicUIColor(light: 0xC2512F, dark: 0xFFA987, lightHigh: 0xA63E1F, darkHigh: 0xFFC4A8)
+    }
+    static var beginnerCoralTint: UIColor {
+      beginnerDynamicUIColor(light: 0xFFE3D6, dark: 0x6B3A2E, lightHigh: 0xFFD9C4, darkHigh: 0x7A4433)
+    }
+    static var beginnerWarning: UIColor {
+      beginnerDynamicUIColor(light: 0x9A5B00, dark: 0xFFB84D, lightHigh: 0x7A4700, darkHigh: 0xFFCC80)
+    }
+    static var beginnerDanger: UIColor {
+      beginnerDynamicUIColor(light: 0xB3261E, dark: 0xFF9D94, lightHigh: 0x8F1D16, darkHigh: 0xFFB4A8)
+    }
+  }
+
+  private extension Color {
+    static var beginnerBackground: Color { Color(uiColor: .beginnerBackground) }
+    static var beginnerCard: Color { Color(uiColor: .beginnerCard) }
+    static var beginnerInset: Color { Color(uiColor: .beginnerInset) }
+    static var beginnerInk: Color { Color(uiColor: .beginnerInk) }
+    static var beginnerMuted: Color { Color(uiColor: .beginnerMuted) }
+    static var beginnerAccent: Color { Color(uiColor: .beginnerAccent) }
+    static var beginnerAccentFill: Color { Color(uiColor: .beginnerAccentFill) }
+    static var beginnerCoral: Color { Color(uiColor: .beginnerCoral) }
+    static var beginnerCoralTint: Color { Color(uiColor: .beginnerCoralTint) }
+    static var beginnerWarning: Color { Color(uiColor: .beginnerWarning) }
+    static var beginnerDanger: Color { Color(uiColor: .beginnerDanger) }
+  }
+#else
+  private extension Color {
+    static var beginnerBackground: Color { Color(red: 205 / 255, green: 235 / 255, blue: 247 / 255, opacity: 1) }
+    static var beginnerCard: Color { Color(red: 255 / 255, green: 253 / 255, blue: 246 / 255, opacity: 1) }
+    static var beginnerInset: Color { Color(red: 228 / 255, green: 244 / 255, blue: 230 / 255, opacity: 1) }
+    static var beginnerInk: Color { Color(red: 20 / 255, green: 64 / 255, blue: 107 / 255, opacity: 1) }
+    static var beginnerMuted: Color { Color(red: 51 / 255, green: 88 / 255, blue: 122 / 255, opacity: 1) }
+    static var beginnerAccent: Color { Color(red: 37 / 255, green: 107 / 255, blue: 41 / 255, opacity: 1) }
+    static var beginnerAccentFill: Color { Color(red: 37 / 255, green: 107 / 255, blue: 41 / 255, opacity: 1) }
+    static var beginnerCoral: Color { Color(red: 194 / 255, green: 81 / 255, blue: 47 / 255, opacity: 1) }
+    static var beginnerCoralTint: Color { Color(red: 255 / 255, green: 227 / 255, blue: 214 / 255, opacity: 1) }
+    static var beginnerWarning: Color { Color(red: 154 / 255, green: 91 / 255, blue: 0 / 255, opacity: 1) }
+    static var beginnerDanger: Color { Color(red: 179 / 255, green: 38 / 255, blue: 30 / 255, opacity: 1) }
+  }
+#endif
+
 // MARK: - Beginner lens (issue #26)
 //
 // Adult first-budget home: one screen, real balances, no shame copy, no
 // fake currency/stars/pets. All math derives from the store (open banking/
 // cash wallets, live funds, transactions) via `BeginnerMath`; the full
 // five-tab app sees the same data when the user graduates. Visual tokens
-// follow `TodayView` + `DenA11y` (denBase/denCard/denCardSubtle, 12pt card
-// corners, 44pt minimum targets, static heatmap, `.denFullCard()` sheets).
+// follow `TodayView` spacing/card structure but use the file-private
+// beginner palette above (12pt card corners, 44pt minimum targets,
+// static heatmap, `.denFullCard()` sheets).
 
 /// Wallet kinds offered in Beginner. Credit cards are deliberately absent:
 /// in Beginner a wallet is only a place real income/spending is logged.
@@ -34,8 +127,23 @@ private enum BeginnerWalletKind: String, CaseIterable, Identifiable {
     switch self {
     case .cash: return "banknote"
     case .checking: return "building.columns"
-    case .savings: return "dollarsign.circle"
-    case .other: return "ellipsis.circle"
+    case .savings: return "piggy.bank"
+    case .other: return "building.columns"
+    }
+  }
+
+  /// Wallet-row glyph by the account's actual kind/subtype (money-market
+  /// keeps its own chart glyph even though its picker title reads “Other”).
+  static func rowSymbol(for account: Account) -> String {
+    switch account.kind {
+    case .cash: return "banknote"
+    case .creditCard: return "building.columns"
+    case .banking:
+      switch account.subtype {
+      case .savings: return "piggy.bank"
+      case .moneyMarket: return "chart.line.uptrend.xyaxis"
+      case .checking, .other, nil: return "building.columns"
+      }
     }
   }
 
@@ -101,6 +209,70 @@ private func beginnerAnnounce(_ message: String) {
   #endif
 }
 
+/// SF Symbols for history rows and reason chips, matched on the saved
+/// payee/chip text (stored payees are free text, so unknown entries fall
+/// back gracefully). Decorative only — rows/chips keep their text labels
+/// and VoiceOver strings, so icons never carry meaning alone.
+private enum BeginnerEntryIcon {
+  private static let spendingByChip: [String: String] = [
+    "groceries": "cart.fill",
+    "eating out": "fork.knife",
+    "transport": "car.fill",
+    "bills": "doc.fill",
+    "shopping": "bag.fill",
+    "health": "heart.fill",
+    "something fun": "sparkles",
+    "fun": "sparkles",
+  ]
+
+  private static let incomeByChip: [String: String] = [
+    "paycheck": "briefcase.fill",
+    "side work": "wrench.and.screwdriver.fill",
+    "benefits": "checkmark.seal.fill",
+    "refund": "arrow.counterclockwise.circle.fill",
+    "sold something": "tag.fill",
+  ]
+
+  private static func normalized(_ text: String) -> String {
+    text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  }
+
+  /// History leading icon: income always down-arrow (accent tint);
+  /// spending matches a known chip, else muted up-arrow fallback.
+  static func history(payee: String, isIncome: Bool) -> (symbol: String, tinted: Bool) {
+    if isIncome { return ("arrow.down.circle.fill", true) }
+    if let symbol = spendingByChip[normalized(payee)] {
+      return (symbol, true)
+    }
+    return ("arrow.up.circle.fill", false)
+  }
+
+  /// Quick-log chip icon, or nil (e.g. “Other”) for no icon.
+  static func chip(_ chip: String, kind: BeginnerLogKind) -> String? {
+    switch kind {
+    case .spending: return spendingByChip[normalized(chip)]
+    case .income: return incomeByChip[normalized(chip)]
+    }
+  }
+}
+
+/// Small tinted tile for leading row icons. Sizes with Dynamic Type
+/// (padding around the glyph, no fixed frame) and stays decorative.
+private struct BeginnerIconTile: View {
+  var symbol: String
+  var tint: Color = .beginnerAccent
+
+  var body: some View {
+    Image(systemName: symbol)
+      .font(.subheadline)
+      .foregroundStyle(tint)
+      .padding(.horizontal, 9)
+      .padding(.vertical, 8)
+      .background(Circle().fill(Color.beginnerInset))
+      .accessibilityHidden(true)
+  }
+}
+
 /// Income vs spending for the quick-log sheet (entry button picks the kind;
 /// there is no in-sheet toggle to flip a sign by mistake).
 private enum BeginnerLogKind {
@@ -143,7 +315,6 @@ public struct BeginnerHomeView: View {
   @AppStorage(BeginnerMode.defaultWalletIDKey) private var defaultWalletIDString = ""
   @AppStorage("dd.discreetAmounts") private var discreet = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.sizeCategory) private var sizeCategory
 
   @State private var onboardingDone: Bool
   @State private var logKind: BeginnerLogKind = .spending
@@ -153,6 +324,15 @@ public struct BeginnerHomeView: View {
   @State private var showingGraduate = false
   @State private var toast: BeginnerToast?
   @State private var toastGeneration = 0
+  /// Dollar-bill wander phases (hero decoration): independent autoreversing
+  /// toggles per axis so the path meanders instead of looping mechanically.
+  /// The trailing bill runs its own phases at different durations.
+  @State private var billPhaseX = false
+  @State private var billPhaseY = false
+  @State private var billPhaseRotation = false
+  @State private var trailPhaseX = false
+  @State private var trailPhaseY = false
+  @State private var trailPhaseRotation = false
 
   public init(store: BudgetStore, onGraduate: @escaping () -> Void) {
     self.store = store
@@ -184,10 +364,6 @@ public struct BeginnerHomeView: View {
 
   private var daysLeft: Int {
     BeginnerMath.daysLeft(monthKey: store.month.monthKey)
-  }
-
-  private var perDayCents: Int {
-    BeginnerMath.perDayCents(totalCents: totalCents, daysLeft: daysLeft)
   }
 
   private var incomeCategoryIDs: Set<UUID> {
@@ -325,7 +501,6 @@ public struct BeginnerHomeView: View {
           VStack(spacing: 16) {
             greetingHeader
             heroCard
-            streakPill
             actionButtons
             recentCard
             goalsCard
@@ -336,7 +511,7 @@ public struct BeginnerHomeView: View {
           }
           .padding()
         }
-        .background(Color.denBase)
+        .background(Color.beginnerBackground)
         .navigationTitle("Home")
 
         if let toast {
@@ -356,228 +531,212 @@ public struct BeginnerHomeView: View {
   }
 
   private var greetingHeader: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      Text(greeting)
-        .font(.title2.bold())
-        .accessibilityAddTraits(.isHeader)
-      Text(monthTitle(store.month.monthKey))
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(greeting) \(monthTitle(store.month.monthKey)).")
+    Text(greeting)
+      .font(.title2.bold())
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityAddTraits(.isHeader)
+      .accessibilityLabel(greeting)
   }
 
   // MARK: Hero
 
   private var heroCard: some View {
     VStack(alignment: .leading, spacing: 8) {
-      // Label + amount + pace read as one VoiceOver element; the goal line
-      // below stays a separate button so it remains operable.
-      VStack(alignment: .leading, spacing: 8) {
-        Text("Left to spend")
-          .font(.subheadline)
-          .foregroundStyle(.secondary)
+      Text(masked(totalCents))
+        .font(.largeTitle.bold())
+        .monospacedDigit()
+        .minimumScaleFactor(0.6)
+        .lineLimit(1)
+        .foregroundStyle(heroTint)
+        .accessibilityLabel(heroAccessibilityLabel)
+        .accessibilityAddTraits(.isHeader)
 
-        Text(masked(totalCents))
-          .font(.largeTitle.bold())
-          .monospacedDigit()
-          .minimumScaleFactor(0.6)
-          .lineLimit(1)
-          .foregroundStyle(heroTint)
-
-        if history.isEmpty && store.liveFunds.isEmpty {
-          Text("Nothing logged yet. Add income or a starting balance and this screen will show what's left to spend.")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        } else {
-          Text("≈ \(masked(perDayCents))/day for the next \(daysLeft) day\(daysLeft == 1 ? "" : "s")")
-            .font(.subheadline)
-            .monospacedDigit()
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      .accessibilityElement(children: .combine)
-      .accessibilityLabel(heroAccessibilityLabel)
-      .accessibilityAddTraits(.isHeader)
-
-      if let goal = primaryGoal {
-        Button { showingGoals = true } label: {
-          Text(goalLine(goal))
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .buttonStyle(.plain)
-        .frame(minHeight: 44)
-        .accessibilityLabel(goalLine(goal))
-        .accessibilityHint("Open My goals")
-      } else {
-        Button("No goal yet") { showingGoals = true }
-          .font(.footnote.bold())
-          .frame(minHeight: 44)
-          .accessibilityHint("Add a goal")
-      }
-
-      if let goal = primaryGoal {
-        BudgetProgressBar(progress: goal.progress, tint: .green)
+      if beginnerWallets.isEmpty && history.isEmpty {
+        Text("No money yet — add your first $ to start!")
+          .font(.footnote)
+          .foregroundStyle(Color.beginnerMuted)
+          .fixedSize(horizontal: false, vertical: true)
       }
 
       if totalCents < 0 {
+        // Visual footnote only — VoiceOver already carries this text via
+        // the amount's label above, so hide the duplicate element.
         Text(overCopy)
           .font(.footnote)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(Color.beginnerMuted)
           .fixedSize(horizontal: false, vertical: true)
+          .accessibilityHidden(true)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding()
     .background(
-      RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
+      RoundedRectangle(cornerRadius: 12).fill(Color.beginnerCard))
+    .overlay(alignment: .topTrailing) {
+      billMotif
+    }
   }
 
+  /// Decorative wandering dollar bills in the hero card's top-right clear
+  /// area (the amount is left-aligned). Never interactive, never announced.
+  /// Reduce Motion: effective offsets collapse to the static pose (0 for
+  /// the lead bill, a fixed trail offset for the second) and no animation
+  /// is ever armed.
+  private var billMotif: some View {
+    ZStack {
+      dollarBill(width: 38, opacity: 0.75)
+        .offset(x: trailX, y: trailY)
+        .rotationEffect(.degrees(trailRotation))
+
+      dollarBill(width: 64, opacity: 1)
+        .offset(x: billX, y: billY)
+        .rotationEffect(.degrees(billRotation))
+    }
+    .padding(.top, -10)
+    .padding(.trailing, 18)
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+    .onAppear {
+      guard !reduceMotion else { return }
+      withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) {
+        billPhaseX = true
+      }
+      withAnimation(.easeInOut(duration: 3.4).repeatForever(autoreverses: true)) {
+        billPhaseY = true
+      }
+      withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
+        billPhaseRotation = true
+      }
+      withAnimation(.easeInOut(duration: 3.3).repeatForever(autoreverses: true)) {
+        trailPhaseX = true
+      }
+      withAnimation(.easeInOut(duration: 4.3).repeatForever(autoreverses: true)) {
+        trailPhaseY = true
+      }
+      withAnimation(.easeInOut(duration: 2.9).repeatForever(autoreverses: true)) {
+        trailPhaseRotation = true
+      }
+    }
+  }
+
+  private func dollarBill(width: CGFloat, opacity: Double) -> some View {
+    ZStack {
+      RoundedRectangle(cornerRadius: 8)
+        .fill(Color.beginnerAccentFill)
+      Text("$")
+        .font(.system(size: width * 0.58, weight: .bold))
+        .foregroundStyle(.white)
+    }
+    .frame(width: width, height: width * 36 / 64)
+    .opacity(opacity)
+    .shadow(color: Color.beginnerInk.opacity(0.18), radius: 3, x: 0, y: 2)
+  }
+
+  private var billX: CGFloat { reduceMotion ? 0 : (billPhaseX ? 14 : -14) }
+  private var billY: CGFloat { reduceMotion ? 0 : (billPhaseY ? 10 : -10) }
+  private var billRotation: Double { reduceMotion ? 0 : (billPhaseRotation ? 10 : -10) }
+  private var trailX: CGFloat { reduceMotion ? -54 : (trailPhaseX ? -40 : -68) }
+  private var trailY: CGFloat { reduceMotion ? 30 : (trailPhaseY ? 40 : 20) }
+  private var trailRotation: Double { reduceMotion ? -8 : (trailPhaseRotation ? 8 : -16) }
+
   private var heroTint: Color {
-    if totalCents < 0 { return .red }
-    if totalCents == 0, primaryGoal != nil { return .orange }
-    return .primary
+    if totalCents < 0 { return .beginnerDanger }
+    if totalCents == 0, primaryGoal != nil { return .beginnerWarning }
+    return .beginnerInk
   }
 
   /// Neutral over-state: plain math about days left, no alarm copy. The
   /// negative wallet total is the amount spent beyond what was put in.
   private var overCopy: String {
-    "You've spent \(masked(-totalCents)) more than you have in your wallets. "
-      + "That leaves $0 for the next \(daysLeft) day\(daysLeft == 1 ? "" : "s") "
-      + "until more money comes in. That's just the math — add income when it arrives, or adjust spending."
+    "You've spent \(masked(-totalCents)) more than your wallets hold. "
+      + "That leaves $0 for the next \(daysLeft) day\(daysLeft == 1 ? "" : "s"). "
+      + "Add income when it comes in, or adjust spending."
   }
 
-  private func goalLine(_ goal: BeginnerGoalProgress) -> String {
-    let percent = Int((goal.progress * 100).rounded())
-    if let target = goal.targetCents, target > 0 {
-      return "\(goal.name): \(percent)% of \(masked(target))"
-    }
-    return "\(goal.name): \(masked(max(goal.savedCents, 0))) saved"
-  }
-
+  /// Just the amount (masked when discreet); the over-state math is
+  /// appended only when the balance is negative.
   private var heroAccessibilityLabel: String {
-    var parts = ["Left to spend \(masked(totalCents))"]
-    if !(history.isEmpty && store.liveFunds.isEmpty) {
-      parts.append(
-        "About \(masked(perDayCents)) a day for the next \(daysLeft) day\(daysLeft == 1 ? "" : "s")")
+    if totalCents < 0 {
+      return "\(masked(totalCents)). \(overCopy)"
     }
-    if let goal = primaryGoal {
-      let percent = Int((goal.progress * 100).rounded())
-      if let target = goal.targetCents, target > 0 {
-        parts.append(
-          "\(goal.name), \(percent) percent of \(masked(target))")
-      } else {
-        parts.append("\(goal.name), \(masked(max(goal.savedCents, 0))) saved")
-      }
-    }
-    // The over-state footnote below is its own element; don't repeat it here.
-    return parts.joined(separator: ". ") + "."
-  }
-
-  // MARK: Streak
-
-  private var streakPill: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      HStack(spacing: 6) {
-        Image(systemName: "flame")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .accessibilityHidden(true)
-        Text(streakText)
-          .font(.caption.bold())
-          .foregroundStyle(.primary)
-      }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 6)
-      .background(
-        Capsule().fill(Color.denCardSubtle))
-      .accessibilityElement(children: .combine)
-      .accessibilityLabel(streakAccessibilityLabel)
-
-      if !streak.hasLogged || streak.isPaused {
-        Text("Miss a day and your streak pauses. It doesn't reset.")
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-      }
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
-
-  private var streakText: String {
-    if !streak.hasLogged { return "Log today to start a streak" }
-    if streak.isPaused { return "Streak paused — log today to pick it up" }
-    return "\(streak.count)-day check-in streak"
-  }
-
-  private var streakAccessibilityLabel: String {
-    if !streak.hasLogged {
-      return "Log today to start a streak. Miss a day and your streak pauses. It doesn't reset."
-    }
-    if streak.isPaused {
-      return "Check-in streak paused at \(streak.count) days. Log today to pick it up. Missing a day pauses your streak. It doesn't reset."
-    }
-    return "\(streak.count)-day check-in streak"
+    return masked(totalCents)
   }
 
   // MARK: Actions
 
   private var actionButtons: some View {
-    Group {
-      if sizeCategory.isAccessibilityCategory {
-        VStack(spacing: 12) {
-          addIncomeButton
-          logSpendingButton
-          myGoalsButton
-        }
-      } else {
-        VStack(spacing: 12) {
-          HStack(spacing: 12) {
-            addIncomeButton
-            logSpendingButton
-          }
-          myGoalsButton
+    VStack(spacing: 12) {
+      // Deterministic square tiles: the GeometryReader knows the row
+      // width, so each tile gets an explicit width x width frame.
+      // (Aspect-ratio-only sizing followed the content instead.)
+      // The reader's own height is pinned by aspect ratio
+      // (row width : tile ≈ 2.07 on 375-440pt screens, <1pt error).
+      GeometryReader { proxy in
+        let tile = (proxy.size.width - 12) / 2
+        HStack(spacing: 12) {
+          incomeTile(width: tile)
+          spendingTile(width: tile)
         }
       }
+      .aspectRatio(2.07, contentMode: .fit)
+      myGoalsButton
     }
     .frame(maxWidth: .infinity)
   }
 
-  private var addIncomeButton: some View {
+  private func incomeTile(width: CGFloat) -> some View {
     Button {
       logKind = .income
       showingLog = true
     } label: {
-      Label("Add income", systemImage: "dollarsign.circle.fill")
-        .font(.subheadline.bold())
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
+      VStack(spacing: 12) {
+        Image(systemName: "dollarsign.circle.fill")
+          .font(.largeTitle)
+          .accessibilityHidden(true)
+        Text("Add income")
+          .font(.headline)
+          .multilineTextAlignment(.center)
+          .lineLimit(2)
+          .minimumScaleFactor(0.5)
+      }
+      .padding(16)
+      .foregroundStyle(.white)
+      .frame(width: width, height: width)
+      .background(
+        RoundedRectangle(cornerRadius: 22)
+          .fill(Color.beginnerAccentFill))
+      .contentShape(RoundedRectangle(cornerRadius: 22))
     }
-    .buttonStyle(.borderedProminent)
-    .frame(minHeight: 48)
+    .buttonStyle(.plain)
     .disabled(beginnerWallets.isEmpty)
     .accessibilityLabel("Add income")
     .accessibilityHint("Log money you received")
   }
 
-  private var logSpendingButton: some View {
+  private func spendingTile(width: CGFloat) -> some View {
     Button {
       logKind = .spending
       showingLog = true
     } label: {
-      Label("Log spending", systemImage: "plus.circle.fill")
-        .font(.subheadline.bold())
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
+      VStack(spacing: 12) {
+        Image(systemName: "plus.circle.fill")
+          .font(.largeTitle)
+          .accessibilityHidden(true)
+        Text("Log spending")
+          .font(.headline)
+          .multilineTextAlignment(.center)
+          .lineLimit(2)
+          .minimumScaleFactor(0.5)
+      }
+      .padding(16)
+      .foregroundStyle(Color.beginnerAccent)
+      .frame(width: width, height: width)
+      .background(
+        RoundedRectangle(cornerRadius: 22)
+          .fill(Color.beginnerInset))
+      .contentShape(RoundedRectangle(cornerRadius: 22))
     }
-    .buttonStyle(.bordered)
-    .frame(minHeight: 48)
+    .buttonStyle(.plain)
     .disabled(beginnerWallets.isEmpty)
     .accessibilityLabel("Log spending")
     .accessibilityHint("Log money you spent")
@@ -585,13 +744,21 @@ public struct BeginnerHomeView: View {
 
   private var myGoalsButton: some View {
     Button { showingGoals = true } label: {
-      Label("My goals", systemImage: "target")
-        .font(.subheadline.bold())
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
+      HStack(spacing: 10) {
+        Image(systemName: "target")
+          .font(.title2)
+          .accessibilityHidden(true)
+        Text("My goals")
+          .font(.headline)
+      }
+      .foregroundStyle(Color.beginnerAccent)
+      .frame(maxWidth: .infinity, minHeight: 96)
+      .background(
+        RoundedRectangle(cornerRadius: 22)
+          .fill(Color.beginnerInset))
+      .contentShape(RoundedRectangle(cornerRadius: 22))
     }
-    .buttonStyle(.bordered)
-    .frame(minHeight: 48)
+    .buttonStyle(.plain)
     .accessibilityLabel("My goals")
     .accessibilityHint("See your goals and progress")
   }
@@ -600,27 +767,33 @@ public struct BeginnerHomeView: View {
 
   private var recentCard: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text("Recent")
-        .font(.headline)
-        .accessibilityAddTraits(.isHeader)
+      HStack(spacing: 6) {
+        Image(systemName: "clock.arrow.circlepath")
+          .font(.footnote)
+          .foregroundStyle(Color.beginnerMuted)
+          .accessibilityHidden(true)
+        Text("Recent")
+          .font(.title3.bold())
+          .accessibilityAddTraits(.isHeader)
+      }
 
       if history.isEmpty {
-        Text("No entries yet. Your first income or spend will appear here.")
+        Text("No entries yet.")
           .font(.footnote)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(Color.beginnerMuted)
           .fixedSize(horizontal: false, vertical: true)
       } else {
         ForEach(Array(history.enumerated()), id: \.element.id) { index, tx in
           historyRow(tx)
           if index != history.count - 1 {
-            Divider()
+            Divider().foregroundStyle(Color.beginnerMuted.opacity(0.35))
           }
         }
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.beginnerCard))
   }
 
   private func historyRow(_ tx: BudgetTransaction) -> some View {
@@ -632,21 +805,25 @@ public struct BeginnerHomeView: View {
     let amount = masked(abs(tx.amountCents))
     let signed = discreet ? amount : "\(isIncome ? "+" : "−")\(amount)"
     let dateText = tx.date.formatted(.dateTime.month(.abbreviated).day())
-    return HStack {
+    let icon = BeginnerEntryIcon.history(payee: title, isIncome: isIncome)
+    return HStack(spacing: 10) {
+      BeginnerIconTile(
+        symbol: icon.symbol,
+        tint: icon.tinted ? Color.beginnerAccent : Color.beginnerMuted)
       VStack(alignment: .leading, spacing: 1) {
         Text(title)
-          .font(.subheadline)
-          .foregroundStyle(.primary)
+          .font(.body)
+          .foregroundStyle(Color.beginnerInk)
           .lineLimit(2)
         Text("\(wallet) · \(dateText)")
           .font(.caption)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(Color.beginnerMuted)
       }
       Spacer()
       Text(signed)
         .font(.subheadline)
         .monospacedDigit()
-        .foregroundStyle(.primary)
+        .foregroundStyle(Color.beginnerInk)
     }
     .accessibilityElement(children: .combine)
     .accessibilityLabel(
@@ -658,9 +835,15 @@ public struct BeginnerHomeView: View {
   private var goalsCard: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
-        Text("My goals")
-          .font(.headline)
-          .accessibilityAddTraits(.isHeader)
+        HStack(spacing: 6) {
+          Image(systemName: "target")
+            .font(.footnote)
+            .foregroundStyle(Color.beginnerMuted)
+            .accessibilityHidden(true)
+          Text("My goals")
+            .font(.title3.bold())
+            .accessibilityAddTraits(.isHeader)
+        }
         Spacer()
         if store.liveFunds.count > 1 {
           Button("See all") { showingGoals = true }
@@ -676,22 +859,22 @@ public struct BeginnerHomeView: View {
           VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
               Text(goal.name)
-                .font(.subheadline.bold())
-                .foregroundStyle(.primary)
+                .font(.headline)
+                .foregroundStyle(Color.beginnerInk)
                 .lineLimit(2)
               Spacer()
               Text(goalAmountLine(goal))
                 .font(.subheadline)
                 .monospacedDigit()
-                .foregroundStyle(.primary)
+                .foregroundStyle(Color.beginnerInk)
             }
-            BudgetProgressBar(progress: goal.progress, tint: .green)
+            BudgetProgressBar(progress: goal.progress, tint: Color.beginnerAccent)
             if let target = goal.targetCents, target > 0 {
               Text(goal.savedCents >= target
                 ? "Target reached"
                 : "\(masked(target - max(goal.savedCents, 0))) to go")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.beginnerMuted)
             }
           }
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -705,7 +888,7 @@ public struct BeginnerHomeView: View {
         HStack {
           Text("No goal set yet")
             .font(.subheadline)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.beginnerMuted)
           Spacer()
           Button("Add a goal") { showingGoals = true }
             .font(.footnote.bold())
@@ -717,7 +900,7 @@ public struct BeginnerHomeView: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.beginnerCard))
   }
 
   private func goalAmountLine(_ goal: BeginnerGoalProgress) -> String {
@@ -741,19 +924,25 @@ public struct BeginnerHomeView: View {
   private var levelsCard: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
-        Text("Your level")
-          .font(.headline)
-          .accessibilityAddTraits(.isHeader)
+        HStack(spacing: 6) {
+          Image(systemName: "flag.fill")
+            .font(.footnote)
+            .foregroundStyle(Color.beginnerMuted)
+            .accessibilityHidden(true)
+          Text("Your level")
+            .font(.title3.bold())
+            .accessibilityAddTraits(.isHeader)
+        }
         Spacer()
         Text("Level \(currentLevel.number) of 4 · \(currentLevel.title)")
           .font(.caption)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(Color.beginnerMuted)
       }
 
       HStack(spacing: 6) {
         ForEach(levels) { level in
           RoundedRectangle(cornerRadius: 3)
-            .fill(level.isUnlocked ? Color.green : Color.secondary.opacity(0.2))
+            .fill(level.isUnlocked ? Color.beginnerAccent : Color.beginnerMuted.opacity(0.2))
             .frame(height: 6)
         }
       }
@@ -763,11 +952,11 @@ public struct BeginnerHomeView: View {
         HStack(spacing: 8) {
           Image(systemName: level.isUnlocked ? "checkmark.circle.fill" : "circle")
             .font(.subheadline)
-            .foregroundStyle(level.isUnlocked ? .green : .secondary)
+            .foregroundStyle(level.isUnlocked ? Color.beginnerAccent : Color.beginnerMuted)
             .accessibilityHidden(true)
           Text("Level \(level.number): \(level.title)")
             .font(level.number == currentLevel.number ? .subheadline.bold() : .subheadline)
-            .foregroundStyle(level.number == currentLevel.number ? .primary : .secondary)
+            .foregroundStyle(level.number == currentLevel.number ? Color.beginnerInk : Color.beginnerMuted)
           Spacer()
         }
         .accessibilityElement(children: .combine)
@@ -777,36 +966,36 @@ public struct BeginnerHomeView: View {
 
       Text(currentLevel.detail)
         .font(.footnote)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.beginnerMuted)
         .fixedSize(horizontal: false, vertical: true)
 
       if currentLevel.number == 4 && currentLevel.isUnlocked {
         Button("See the full version") { showingGraduate = true }
           .font(.footnote.bold())
-          .foregroundStyle(.secondary)
+          .foregroundStyle(Color.beginnerMuted)
           .buttonStyle(.plain)
           .frame(minHeight: 44)
           .accessibilityHint("Switch to the full version of Dollar Den")
       }
 
-      Divider()
+      Divider().foregroundStyle(Color.beginnerMuted.opacity(0.35))
 
       Text(weeklyRecapLine)
         .font(.footnote)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.beginnerMuted)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityLabel(weeklyRecapLine)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.beginnerCard))
   }
 
   private var weeklyRecapLine: String {
     let recap = BeginnerMath.weeklyRecap(
       transactions: store.transactions,
       plannedCents: plannedCents, spentCents: spentCents)
-    var line = "This week: logged \(recap.loggedDays)/7 days"
+    var line = "This week: \(recap.loggedDays)/7 days logged"
     if plannedCents > 0 {
       if spentCents <= plannedCents {
         line += " · \(masked(recap.underPlanCents)) under plan"
@@ -826,31 +1015,37 @@ public struct BeginnerHomeView: View {
   private var heatmapCard: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
-        Text("Daily rhythm")
-          .font(.headline)
-          .accessibilityAddTraits(.isHeader)
+        HStack(spacing: 6) {
+          Image(systemName: "calendar")
+            .font(.footnote)
+            .foregroundStyle(Color.beginnerMuted)
+            .accessibilityHidden(true)
+          Text("Daily rhythm")
+            .font(.title3.bold())
+            .accessibilityAddTraits(.isHeader)
+        }
         Spacer()
         Text("this month")
           .font(.caption)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(Color.beginnerMuted)
       }
       if heatDays.isEmpty || heatDays.allSatisfy({ $0.cents == 0 }) && history.isEmpty {
-        Text("No days yet. Days you log spending will show up here.")
+        Text("No days logged yet.")
           .font(.footnote)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(Color.beginnerMuted)
       } else {
         HeatmapStrip(days: heatDays)
           .accessibilityHidden(true)
         Text(heatmapLegend)
           .font(.caption)
           .monospacedDigit()
-          .foregroundStyle(.secondary)
+          .foregroundStyle(Color.beginnerMuted)
           .accessibilityLabel(heatmapLegend)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.beginnerCard))
   }
 
   private var heatmapLegend: String {
@@ -864,9 +1059,15 @@ public struct BeginnerHomeView: View {
 
   private var walletsCard: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text("Wallets")
-        .font(.headline)
-        .accessibilityAddTraits(.isHeader)
+      HStack(spacing: 6) {
+        Image(systemName: "wallet.pass")
+          .font(.footnote)
+          .foregroundStyle(Color.beginnerMuted)
+          .accessibilityHidden(true)
+        Text("Wallets")
+          .font(.title3.bold())
+          .accessibilityAddTraits(.isHeader)
+      }
 
       ForEach(Array(beginnerWallets.enumerated()), id: \.element.id) { index, wallet in
         Button {
@@ -874,12 +1075,15 @@ public struct BeginnerHomeView: View {
           beginnerAnnounce(
             "\(wallet.nickname) is now your default wallet.")
         } label: {
-          HStack(spacing: 8) {
+          HStack(spacing: 10) {
+            BeginnerIconTile(
+              symbol: BeginnerWalletKind.rowSymbol(for: wallet),
+              tint: Color.beginnerMuted)
             VStack(alignment: .leading, spacing: 1) {
               HStack(spacing: 6) {
                 Text(wallet.nickname)
                   .font(.subheadline.bold())
-                  .foregroundStyle(.primary)
+                  .foregroundStyle(Color.beginnerInk)
                   .lineLimit(2)
                 if wallet.id == defaultWalletID {
                   Text("Default")
@@ -888,19 +1092,19 @@ public struct BeginnerHomeView: View {
                     .padding(.vertical, 2)
                     .background(
                       RoundedRectangle(cornerRadius: 6)
-                        .fill(Color.denCardSubtle))
-                    .foregroundStyle(.secondary)
+                        .fill(Color.beginnerInset))
+                    .foregroundStyle(Color.beginnerMuted)
                 }
               }
               Text(BeginnerWalletKind.ofAccount(wallet).title)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.beginnerMuted)
             }
             Spacer()
             Text(masked(walletBalances[wallet.id] ?? 0))
               .font(.subheadline)
               .monospacedDigit()
-              .foregroundStyle(.primary)
+              .foregroundStyle(Color.beginnerInk)
           }
           .padding(.vertical, 4)
           .frame(minHeight: 44)
@@ -911,14 +1115,14 @@ public struct BeginnerHomeView: View {
         .accessibilityHint("Use as the default wallet for your next entry")
 
         if index != beginnerWallets.count - 1 {
-          Divider()
+          Divider().foregroundStyle(Color.beginnerMuted.opacity(0.35))
         }
       }
 
       Button { showingAddWallet = true } label: {
         Label("Add a wallet", systemImage: "plus.circle")
           .font(.footnote.bold())
-          .foregroundStyle(.green)
+          .foregroundStyle(Color.beginnerAccent)
           .frame(maxWidth: .infinity)
       }
       .buttonStyle(.plain)
@@ -928,7 +1132,7 @@ public struct BeginnerHomeView: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.beginnerCard))
   }
 
   private func walletAccessibilityLabel(_ wallet: Account) -> String {
@@ -946,13 +1150,13 @@ public struct BeginnerHomeView: View {
     VStack(alignment: .leading, spacing: 2) {
       Button("Graduate to full version") { showingGraduate = true }
         .font(.footnote.bold())
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.beginnerMuted)
         .buttonStyle(.plain)
         .frame(minHeight: 44)
         .accessibilityHint("Switch to budgets, accounts, charts, and sync settings")
-      Text("Budgets, accounts, charts, and sync settings.")
+      Text("Budgets, accounts, charts, sync.")
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.beginnerMuted)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(.top, 4)
@@ -964,7 +1168,7 @@ public struct BeginnerHomeView: View {
     HStack(spacing: 12) {
       Text(toast.message)
         .font(.footnote)
-        .foregroundStyle(.primary)
+        .foregroundStyle(Color.beginnerInk)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
       if toast.canUndo, let txID = toast.transactionID {
@@ -977,7 +1181,7 @@ public struct BeginnerHomeView: View {
           beginnerAnnounce("Undone. The entry was removed.")
         }
         .font(.footnote.bold())
-        .foregroundStyle(.green)
+        .foregroundStyle(Color.beginnerAccent)
         .buttonStyle(.plain)
         .frame(minWidth: 44, minHeight: 44)
         .accessibilityLabel("Undo")
@@ -988,8 +1192,8 @@ public struct BeginnerHomeView: View {
     .padding(.vertical, 8)
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.denCard)
-        .shadow(color: Color.primary.opacity(0.12), radius: 8, x: 0, y: 2))
+        .fill(Color.beginnerCard)
+        .shadow(color: Color.beginnerInk.opacity(0.12), radius: 8, x: 0, y: 2))
     .accessibilityElement(children: .contain)
   }
 }
@@ -1050,7 +1254,7 @@ private struct BeginnerOnboardingView: View {
         VStack(alignment: .leading, spacing: 16) {
           Text("Step \(min(step, 3)) of 3")
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.beginnerMuted)
 
           switch step {
           case 1: nameStep
@@ -1062,7 +1266,7 @@ private struct BeginnerOnboardingView: View {
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .background(Color.denBase)
+      .background(Color.beginnerBackground)
       .navigationTitle("Set up Dollar Den")
       .onAppear {
         if nameDraft.isEmpty { nameDraft = beginnerName }
@@ -1075,15 +1279,16 @@ private struct BeginnerOnboardingView: View {
       Text("What should we call you?")
         .font(.title2.bold())
         .accessibilityAddTraits(.isHeader)
-      Text("Just for this app. You can change it later.")
+      Text("Only shown here. Change anytime.")
         .font(.footnote)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.beginnerMuted)
       TextField("Your name", text: $nameDraft)
         .textFieldStyle(.roundedBorder)
         .onSubmit { continueFromName() }
         .accessibilityLabel("Your name")
       Button("Continue") { continueFromName() }
         .buttonStyle(.borderedProminent)
+        .tint(Color.beginnerAccentFill)
         .font(.subheadline.bold())
         .frame(maxWidth: .infinity)
         .frame(minHeight: 52)
@@ -1094,7 +1299,7 @@ private struct BeginnerOnboardingView: View {
         step = 2
       }
       .font(.footnote)
-      .foregroundStyle(.secondary)
+      .foregroundStyle(Color.beginnerMuted)
       .buttonStyle(.plain)
       .frame(minHeight: 44)
     }
@@ -1112,9 +1317,9 @@ private struct BeginnerOnboardingView: View {
       Text("Where's your money?")
         .font(.title2.bold())
         .accessibilityAddTraits(.isHeader)
-      Text("Pick the place you spend from most. You can add more wallets later — cash, a second account, anything.")
+      Text("Where you spend most. Add more wallets anytime.")
         .font(.footnote)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.beginnerMuted)
         .fixedSize(horizontal: false, vertical: true)
 
       VStack(spacing: 8) {
@@ -1128,15 +1333,15 @@ private struct BeginnerOnboardingView: View {
           } label: {
             HStack(spacing: 10) {
               Image(systemName: kind.icon)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.beginnerMuted)
                 .accessibilityHidden(true)
               Text(kind.title)
                 .font(.subheadline.bold())
-                .foregroundStyle(.primary)
+                .foregroundStyle(Color.beginnerInk)
               Spacer()
               if kind == walletKind {
                 Image(systemName: "checkmark")
-                  .foregroundStyle(.green)
+                  .foregroundStyle(Color.beginnerAccent)
                   .accessibilityHidden(true)
               }
             }
@@ -1145,7 +1350,7 @@ private struct BeginnerOnboardingView: View {
             .contentShape(Rectangle())
             .background(
               RoundedRectangle(cornerRadius: 10)
-                .fill(Color.denCardSubtle))
+                .fill(Color.beginnerInset))
           }
           .buttonStyle(.plain)
           .accessibilityLabel(kind.title)
@@ -1167,29 +1372,30 @@ private struct BeginnerOnboardingView: View {
         .textFieldStyle(.roundedBorder)
         .monospacedDigit()
         .accessibilityLabel("Starting balance")
-      Text("$0 is fine. You can adjust this any time.")
+      Text("$0 is fine — adjust anytime.")
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.beginnerMuted)
       if startingBalanceCents == nil {
         Text("That amount didn't parse — try like 125.50.")
           .font(.footnote)
-          .foregroundStyle(.orange)
+          .foregroundStyle(Color.beginnerWarning)
       }
 
       Button("Continue") { createWalletAndContinue() }
         .buttonStyle(.borderedProminent)
+        .tint(Color.beginnerAccentFill)
         .font(.subheadline.bold())
         .frame(maxWidth: .infinity)
         .frame(minHeight: 52)
         .disabled(startingBalanceCents == nil)
       Button("Skip for now") { createDefaultWalletAndContinue() }
         .font(.footnote)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.beginnerMuted)
         .buttonStyle(.plain)
         .frame(minHeight: 44)
       Button("Back") { step = 1 }
         .font(.footnote)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.beginnerMuted)
         .buttonStyle(.plain)
         .frame(minHeight: 44)
     }
@@ -1236,9 +1442,9 @@ private struct BeginnerOnboardingView: View {
       Text("Is there something you're saving for?")
         .font(.title2.bold())
         .accessibilityAddTraits(.isHeader)
-      Text("Totally optional. A starter goal makes the home screen more useful, but you can add one later.")
+      Text("Optional. Add one later anytime.")
         .font(.footnote)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.beginnerMuted)
         .fixedSize(horizontal: false, vertical: true)
 
       VStack(spacing: 8) {
@@ -1248,11 +1454,11 @@ private struct BeginnerOnboardingView: View {
               Text(choice.title)
                 .font(.subheadline.bold())
                 .foregroundStyle(
-                  choice == .notNow ? .secondary : .primary)
+                  choice == .notNow ? Color.beginnerMuted : Color.beginnerInk)
               Spacer()
               if choice == goalChoice {
                 Image(systemName: "checkmark")
-                  .foregroundStyle(.green)
+                  .foregroundStyle(Color.beginnerAccent)
                   .accessibilityHidden(true)
               }
             }
@@ -1261,7 +1467,7 @@ private struct BeginnerOnboardingView: View {
             .contentShape(Rectangle())
             .background(
               RoundedRectangle(cornerRadius: 10)
-                .fill(Color.denCardSubtle))
+                .fill(Color.beginnerInset))
           }
           .buttonStyle(.plain)
           .accessibilityLabel(choice.title)
@@ -1286,9 +1492,9 @@ private struct BeginnerOnboardingView: View {
           .monospacedDigit()
           .accessibilityLabel("Goal amount")
         if goalAmountCents == nil || (goalAmountCents ?? 0) <= 0 {
-          Text("Add an amount ($1 or more) to create the goal, or skip for now.")
+          Text("Add $1 or more, or skip.")
             .font(.footnote)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.beginnerMuted)
             .fixedSize(horizontal: false, vertical: true)
         }
       }
@@ -1296,7 +1502,7 @@ private struct BeginnerOnboardingView: View {
       if let goalError {
         Text(goalError)
           .font(.footnote)
-          .foregroundStyle(.orange)
+          .foregroundStyle(Color.beginnerWarning)
           .fixedSize(horizontal: false, vertical: true)
       }
 
@@ -1304,13 +1510,14 @@ private struct BeginnerOnboardingView: View {
         finishGoalStep()
       }
       .buttonStyle(.borderedProminent)
+        .tint(Color.beginnerAccentFill)
       .font(.subheadline.bold())
       .frame(maxWidth: .infinity)
       .frame(minHeight: 52)
 
       Button("Back") { step = 2 }
         .font(.footnote)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.beginnerMuted)
         .buttonStyle(.plain)
         .frame(minHeight: 44)
     }
@@ -1362,14 +1569,15 @@ private struct BeginnerOnboardingView: View {
         if let goalName = createdGoalName, let target = createdGoalTargetCents {
           Text("Goal: \(goalName) · \(Money.string(cents: target))")
         }
-        Text("Log income and spending from Home. That's the whole habit.")
+        Text("Log income and spending from Home — that's it.")
       }
       .font(.footnote)
-      .foregroundStyle(.secondary)
+      .foregroundStyle(Color.beginnerMuted)
       .fixedSize(horizontal: false, vertical: true)
 
       Button("Open my home") { onFinish() }
         .buttonStyle(.borderedProminent)
+        .tint(Color.beginnerAccentFill)
         .font(.subheadline.bold())
         .frame(maxWidth: .infinity)
         .frame(minHeight: 52)
@@ -1435,7 +1643,7 @@ private struct BeginnerQuickLogSheet: View {
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .background(Color.denBase)
+      .background(Color.beginnerBackground)
       .navigationTitle(kind.title)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -1457,7 +1665,7 @@ private struct BeginnerQuickLogSheet: View {
     VStack(alignment: .leading, spacing: 16) {
       Text(kind.typeLabel)
         .font(.caption.bold())
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.beginnerMuted)
         .accessibilityAddTraits(.isHeader)
 
       // Wallet picker
@@ -1470,16 +1678,16 @@ private struct BeginnerQuickLogSheet: View {
             HStack {
               Text(wallet.nickname)
                 .font(.subheadline.bold())
-                .foregroundStyle(.primary)
+                .foregroundStyle(Color.beginnerInk)
                 .lineLimit(2)
               Spacer()
               Text(Money.string(cents: store.currentBalance(accountID: wallet.id) ?? 0))
                 .font(.subheadline)
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.beginnerMuted)
               if wallet.id == walletID {
                 Image(systemName: "checkmark")
-                  .foregroundStyle(.green)
+                  .foregroundStyle(Color.beginnerAccent)
                   .accessibilityHidden(true)
               }
             }
@@ -1488,7 +1696,7 @@ private struct BeginnerQuickLogSheet: View {
             .contentShape(Rectangle())
             .background(
               RoundedRectangle(cornerRadius: 10)
-                .fill(Color.denCardSubtle))
+                .fill(Color.beginnerInset))
           }
           .buttonStyle(.plain)
           .accessibilityLabel(
@@ -1514,7 +1722,7 @@ private struct BeginnerQuickLogSheet: View {
       if amountCents == nil {
         Text("Enter an amount first.")
           .font(.footnote)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(Color.beginnerMuted)
       }
 
       // Reason chips
@@ -1538,6 +1746,7 @@ private struct BeginnerQuickLogSheet: View {
 
       Button("Review") { step = .confirm }
         .buttonStyle(.borderedProminent)
+        .tint(Color.beginnerAccentFill)
         .font(.subheadline.bold())
         .frame(maxWidth: .infinity)
         .frame(minHeight: 52)
@@ -1551,7 +1760,12 @@ private struct BeginnerQuickLogSheet: View {
     return Button {
       selectedChip = selected ? nil : chip
     } label: {
-      HStack(spacing: 4) {
+      HStack(spacing: 6) {
+        if let chipSymbol = BeginnerEntryIcon.chip(chip, kind: kind) {
+          Image(systemName: chipSymbol)
+            .font(.caption.bold())
+            .accessibilityHidden(true)
+        }
         if selected {
           Image(systemName: "checkmark")
             .font(.caption.bold())
@@ -1561,16 +1775,16 @@ private struct BeginnerQuickLogSheet: View {
           .font(.subheadline.bold())
           .lineLimit(2)
       }
-      .foregroundStyle(selected ? .green : .primary)
+      .foregroundStyle(selected ? Color.beginnerAccent : Color.beginnerInk)
       .padding(.horizontal, 12)
       .frame(minHeight: 44)
       .frame(maxWidth: .infinity)
       .background(
         RoundedRectangle(cornerRadius: 10)
-          .fill(Color.denCardSubtle))
+          .fill(Color.beginnerInset))
       .overlay(
         RoundedRectangle(cornerRadius: 10)
-          .stroke(selected ? Color.green : Color.clear, lineWidth: 2))
+          .stroke(selected ? Color.beginnerAccent : Color.clear, lineWidth: 2))
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -1601,12 +1815,13 @@ private struct BeginnerQuickLogSheet: View {
       if let saveError {
         Text(saveError)
           .font(.footnote)
-          .foregroundStyle(.orange)
+          .foregroundStyle(Color.beginnerWarning)
           .fixedSize(horizontal: false, vertical: true)
       }
 
       Button("Yes, add it") { save() }
         .buttonStyle(.borderedProminent)
+        .tint(Color.beginnerAccentFill)
         .font(.subheadline.bold())
         .frame(maxWidth: .infinity)
         .frame(minHeight: 52)
@@ -1614,7 +1829,7 @@ private struct BeginnerQuickLogSheet: View {
 
       Button("Back") { step = .entry }
         .font(.footnote)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.beginnerMuted)
         .buttonStyle(.plain)
         .frame(minHeight: 44)
     }
@@ -1624,12 +1839,12 @@ private struct BeginnerQuickLogSheet: View {
     HStack(alignment: .firstTextBaseline) {
       Text(label)
         .font(.subheadline)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.beginnerMuted)
       Spacer()
       Text(value)
         .font(.subheadline)
         .monospacedDigit()
-        .foregroundStyle(.primary)
+        .foregroundStyle(Color.beginnerInk)
         .lineLimit(2)
     }
   }
@@ -1707,9 +1922,9 @@ private struct BeginnerGoalsSheet: View {
             .accessibilityAddTraits(.isHeader)
 
           if store.liveFunds.isEmpty {
-            Text("No goal set yet. Add one below — a goal is just a name and a target.")
+            Text("No goal yet. Add one below.")
               .font(.footnote)
-              .foregroundStyle(.secondary)
+              .foregroundStyle(Color.beginnerMuted)
               .fixedSize(horizontal: false, vertical: true)
           } else {
             ForEach(Array(store.liveFunds.enumerated()), id: \.offset) { _, fund in
@@ -1717,7 +1932,7 @@ private struct BeginnerGoalsSheet: View {
             }
           }
 
-          Divider()
+          Divider().foregroundStyle(Color.beginnerMuted.opacity(0.35))
 
           Text("Add a goal")
             .font(.headline)
@@ -1740,12 +1955,13 @@ private struct BeginnerGoalsSheet: View {
           if let errorText {
             Text(errorText)
               .font(.footnote)
-              .foregroundStyle(.orange)
+              .foregroundStyle(Color.beginnerWarning)
               .fixedSize(horizontal: false, vertical: true)
           }
 
           Button("Add goal") { addGoal() }
             .buttonStyle(.borderedProminent)
+        .tint(Color.beginnerAccentFill)
             .font(.subheadline.bold())
             .frame(maxWidth: .infinity)
             .frame(minHeight: 52)
@@ -1755,7 +1971,7 @@ private struct BeginnerGoalsSheet: View {
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .background(Color.denBase)
+      .background(Color.beginnerBackground)
       .navigationTitle("My goals")
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -1775,22 +1991,22 @@ private struct BeginnerGoalsSheet: View {
     return VStack(alignment: .leading, spacing: 6) {
       HStack(alignment: .firstTextBaseline) {
         Text(fund.category.name)
-          .font(.subheadline.bold())
+          .font(.headline)
           .lineLimit(2)
         Spacer()
         Text(target.map { "\(masked(saved)) of \(masked($0))" } ?? "\(masked(saved)) saved")
           .font(.subheadline)
           .monospacedDigit()
       }
-      BudgetProgressBar(progress: progress, tint: .green)
+      BudgetProgressBar(progress: progress, tint: Color.beginnerAccent)
       if let target, target > 0 {
         Text(saved >= target ? "Target reached" : "\(masked(target - saved)) to go")
           .font(.footnote)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(Color.beginnerMuted)
       }
     }
     .padding()
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.denCard))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.beginnerCard))
     .accessibilityElement(children: .combine)
     .accessibilityLabel(
       target.map {
@@ -1838,9 +2054,9 @@ private struct BeginnerAddWalletSheet: View {
           Text("Add a wallet")
             .font(.title2.bold())
             .accessibilityAddTraits(.isHeader)
-          Text("A wallet is where money sits — cash in your pocket, or an account at a bank.")
+          Text("Cash, or money at a bank.")
             .font(.footnote)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.beginnerMuted)
             .fixedSize(horizontal: false, vertical: true)
 
           VStack(spacing: 8) {
@@ -1854,15 +2070,15 @@ private struct BeginnerAddWalletSheet: View {
               } label: {
                 HStack(spacing: 10) {
                   Image(systemName: option.icon)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.beginnerMuted)
                     .accessibilityHidden(true)
                   Text(option.title)
                     .font(.subheadline.bold())
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Color.beginnerInk)
                   Spacer()
                   if option == kind {
                     Image(systemName: "checkmark")
-                      .foregroundStyle(.green)
+                      .foregroundStyle(Color.beginnerAccent)
                       .accessibilityHidden(true)
                   }
                 }
@@ -1871,7 +2087,7 @@ private struct BeginnerAddWalletSheet: View {
                 .contentShape(Rectangle())
                 .background(
                   RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.denCardSubtle))
+                    .fill(Color.beginnerInset))
               }
               .buttonStyle(.plain)
               .accessibilityLabel(option.title)
@@ -1893,23 +2109,24 @@ private struct BeginnerAddWalletSheet: View {
             .textFieldStyle(.roundedBorder)
             .monospacedDigit()
             .accessibilityLabel("Starting balance")
-          Text("$0 is fine. You can adjust this any time.")
+          Text("$0 is fine — adjust anytime.")
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.beginnerMuted)
           if balanceCents == nil {
             Text("That amount didn't parse — try like 125.50.")
               .font(.footnote)
-              .foregroundStyle(.orange)
+              .foregroundStyle(Color.beginnerWarning)
           }
           if let errorText {
             Text(errorText)
               .font(.footnote)
-              .foregroundStyle(.orange)
+              .foregroundStyle(Color.beginnerWarning)
               .fixedSize(horizontal: false, vertical: true)
           }
 
           Button("Add wallet") { addWallet() }
             .buttonStyle(.borderedProminent)
+        .tint(Color.beginnerAccentFill)
             .font(.subheadline.bold())
             .frame(maxWidth: .infinity)
             .frame(minHeight: 52)
@@ -1917,14 +2134,14 @@ private struct BeginnerAddWalletSheet: View {
 
           Button("Cancel") { dismiss() }
             .font(.footnote)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.beginnerMuted)
             .buttonStyle(.plain)
             .frame(minHeight: 44)
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .background(Color.denBase)
+      .background(Color.beginnerBackground)
       .navigationTitle("Add a wallet")
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -1965,9 +2182,9 @@ private struct BeginnerGraduateSheet: View {
           Text("Switch to full Dollar Den?")
             .font(.title2.bold())
             .accessibilityAddTraits(.isHeader)
-          Text("You'll see budgets, accounts, charts, and sync settings. Your wallets, goals, and history come with you. Nothing is deleted.")
+          Text("You'll get budgets, accounts, charts, and sync. Your data comes with you — nothing is deleted.")
             .font(.footnote)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.beginnerMuted)
             .fixedSize(horizontal: false, vertical: true)
 
           Button("Switch to full version") {
@@ -1975,13 +2192,14 @@ private struct BeginnerGraduateSheet: View {
             onConfirm()
           }
           .buttonStyle(.borderedProminent)
+        .tint(Color.beginnerAccentFill)
           .font(.subheadline.bold())
           .frame(maxWidth: .infinity)
           .frame(minHeight: 52)
 
           Button("Stay in Beginner") { dismiss() }
             .font(.subheadline.bold())
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.beginnerMuted)
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity)
             .frame(minHeight: 52)
@@ -1989,7 +2207,7 @@ private struct BeginnerGraduateSheet: View {
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .background(Color.denBase)
+      .background(Color.beginnerBackground)
       .navigationTitle("Full version")
     }
     .denFullCard()
