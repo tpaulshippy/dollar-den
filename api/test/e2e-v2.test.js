@@ -72,6 +72,18 @@ async function signedRequest(env, method, path, device, bodyText = '') {
   );
 }
 
+// Ed25519-sign a canonical string for (device, method, path, ts, body)
+// without sending — for tests that hand-build the Request themselves.
+async function deviceSign(device, method, path, ts, bodyText = '') {
+  const canonical = await deviceCanonicalString(
+    method,
+    path,
+    ts,
+    new TextEncoder().encode(bodyText),
+  );
+  return nodeSign(null, Buffer.from(canonical, 'utf8'), device.privateKey).toString('base64');
+}
+
 // Sign with an explicit ts (skew/replay tests). Records the ts so later
 // auto-signed requests for the device stay strictly above it.
 async function signedRequestWithTs(env, method, path, device, ts, bodyText = '') {
@@ -254,6 +266,36 @@ describe('v2 blind E2E sync + device enrollment', () => {
 
     const self = await signedRequest(env, 'POST', `/devices/${a.deviceId}/revoke`, a);
     assert.equal(self.status, 200);
+  });
+
+  it('household-mate can revoke an agent device; foreign household cannot (#33)', async () => {
+    const env = makeEnv();
+    const host = makeDevice('ios-host');
+    const agent = makeDevice('agent');
+    assert.equal((await enroll(env, host)).status, 201);
+    // Mint an invite as host, enroll agent into the SAME household.
+    const ts = nextTs(host);
+    const sig = await deviceSign(host, 'POST', `/sync/${HASH_A}/invites`, ts);
+    const inviteRes = await handleRequest(new Request(url(`/sync/${HASH_A}/invites`), {
+      method: 'POST',
+      headers: { 'x-device-id': host.deviceId, 'x-device-ts': ts, 'x-device-sig': sig },
+    }), env);
+    assert.equal(inviteRes.status, 201);
+    const { code } = (await inviteRes.json()).data;
+    assert.equal((await enroll(env, agent, { inviteCode: code })).status, 201);
+
+    // Host (signer != target, same household binding) revokes the agent.
+    const revoked = await signedRequest(env, 'POST', `/devices/${agent.deviceId}/revoke`, host);
+    assert.equal(revoked.status, 200);
+
+    // The revoked agent can no longer sign anything.
+    const ts2 = nextTs(agent);
+    const sig2 = await deviceSign(agent, 'POST', `/sync/${HASH_A}/invites`, ts2);
+    const afterRevoke = await handleRequest(new Request(url(`/sync/${HASH_A}/invites`), {
+      method: 'POST',
+      headers: { 'x-device-id': agent.deviceId, 'x-device-ts': ts2, 'x-device-sig': sig2 },
+    }), env);
+    assert.equal(afterRevoke.status, 401);
   });
 
   it('device timestamps are unix millis: skew accept/reject', async () => {

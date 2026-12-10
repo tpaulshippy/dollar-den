@@ -28,7 +28,7 @@
 //     invite-invalid), binding is rebound, 200.
 //   revoked -> 410, key mismatch -> 409 (both before any household logic).
 
-import { authenticateDevice } from './deviceAuth.js';
+import { authenticateDevice, readBodyCapped } from './deviceAuth.js';
 import { decodeB64Strict, E2E_HASH_RE, UUID_V4_RE } from './e2e.js';
 
 // --- Minimal per-IP rate limiting (v2-only; replaces the deleted auth.js
@@ -119,11 +119,15 @@ function clientIp(req) {
 async function readJsonObject(req) {
   let text;
   try {
-    text = await req.text();
+    // Capped streaming read (was unbounded req.text() before the length
+    // check): enroll is per-IP rate-limited, but each read now aborts at
+    // the cap instead of buffering the whole body first.
+    const bytes = await readBodyCapped(req, MAX_JSON_BYTES);
+    if (!bytes) return { invalid: true };
+    text = new TextDecoder().decode(bytes);
   } catch {
     return { invalid: true };
   }
-  if (text.length > MAX_JSON_BYTES) return { invalid: true };
   if (!text) return { body: {} };
   try {
     const body = JSON.parse(text);
@@ -342,12 +346,16 @@ export async function createInvite(req, env, hash) {
 }
 
 // POST /devices/:id/revoke (signed): 404 unknown -> 401 bad sig ->
-// 403 signer != target -> 200. The target lookup runs before auth so
-// unknown ids 404 without a signature oracle. Revocation keeps the
-// household binding row (history/audit); a revoked device re-enrolling gets
-// 410 even with a fresh invite -- recovery means a NEW deviceId. When the
-// last active device of a household is revoked, the household claim
-// re-opens (see enrollDevice).
+// 403 signer not-a-household-mate -> 200. The target lookup runs before
+// auth so unknown ids 404 without a signature oracle. Authorized signers:
+// the target itself (self-revoke), or any active device bound to the SAME
+// household as the target (household-mate revoke -- #33: the operator must
+// be able to cut off a lost/compromised agent device from iOS without
+// holding the agent's private key; previously self-only). Revocation
+// keeps the household binding row (history/audit); a revoked device
+// re-enrolling gets 410 even with a fresh invite -- recovery means a NEW
+// deviceId. When the last active device of a household is revoked, the
+// household claim re-opens (see enrollDevice).
 export async function revokeDevice(req, env, targetId) {
   const target = await env.DB.prepare(
     'SELECT device_id, revoked_at FROM devices WHERE device_id = ?',
@@ -357,7 +365,13 @@ export async function revokeDevice(req, env, targetId) {
   if (!target) return err('device-not-found', 404);
   const auth = await authenticateDevice(req, env);
   if (!auth) return err('unauthorized', 401);
-  if (auth.deviceId !== targetId) return err('forbidden', 403);
+  if (auth.deviceId !== targetId) {
+    const signerBinding = await getBinding(env.DB, auth.deviceId);
+    const targetBinding = await getBinding(env.DB, targetId);
+    if (signerBinding === null || signerBinding !== targetBinding) {
+      return err('forbidden', 403);
+    }
+  }
   if (target.revoked_at === null) {
     await env.DB.prepare(
       'UPDATE devices SET revoked_at = unixepoch() WHERE device_id = ?',

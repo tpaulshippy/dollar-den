@@ -3,6 +3,13 @@
 A local-first household budgeting app: a native iOS client backed by a blind
 end-to-end-encrypted sync worker. The server never sees your data — envelopes
 are opaque, and the 64-hex household hash in the URL is the read capability.
+One deliberate, opt-in exception: the agent REST API (see
+[`api/AGENT.md`](api/AGENT.md)) decrypts envelopes **in memory only** while
+serving a request from an enrolled, household-bound agent device that also
+presents the household secret. Keys/plaintext are never persisted or logged,
+and D1 stays opaque at rest; iOS sync remains blind. Anyone who can observe
+the Worker runtime during an agent request can see that request's plaintext —
+only enable agent access for households that accept that trade-off.
 
 This is a **fresh start, zero-data install**. There is no Actual Budget
 compat: no `/sync/*`, `/account/*`, or `/email/*` routes, no protobuf sync
@@ -27,6 +34,11 @@ devices.
   - `GET /sync/:hash` — read envelopes (hash is the capability)
   - `PUT /sync/:hash` — LWW upsert, signed + household-bound device only
   - `DELETE /sync/:hash` — gone (`410`); tombstone via `PUT` instead
+  - `/agent/*` — agent REST API (accounts, transactions, budgets, payees,
+    payee aliases): enrolled agent device signature + household secret
+    bound into a second signature; plaintext in memory only. See
+    [`api/AGENT.md`](api/AGENT.md) for enrollment, endpoints, errors, and
+    the runtime trust trade-off
 - `.github/workflows/` — `ios-check.yml` (pbxproj lists every source file),
   `ios-testflight.yml` (dispatch Xcode Cloud), `api.yml` (test + D1 deploy).
 
