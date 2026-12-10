@@ -10,13 +10,18 @@
 //   GET  /sync/:hash
 //   PUT  /sync/:hash
 // DELETE /sync/:hash is gone (410: tombstone via PUT instead).
+//   /agent/* REST roots (agentApi.ts): accounts, payees, payee-aliases,
+//   transactions, budgets — signed agent device + household secret,
+//   plaintext in memory only (see api/AGENT.md for the trust trade-off).
 //
 // No Actual compat: no /account/*, /email/*, no proto/sync/auth/email,
 // no R2 bindings, no JWT/session secrets. Zero dependencies.
 
+import { handleAgentRequest } from './agentApi.ts';
 import { authenticateDevice } from './deviceAuth.js';
 import { createInvite, enrollDevice, getBinding, listDevices, revokeDevice } from './devices.js';
 import { E2E_HASH_RE, validateE2EPushBatch } from './e2e.js';
+import { storeEnvelopes } from './envelopeStore.js';
 
 export const VERSION = '0.1.0';
 
@@ -25,9 +30,6 @@ export const VERSION = '0.1.0';
 // re-checks the actual byte length after reading (a lying header must not
 // slip a huge body through). DELETE is gone (410) and reads no body.
 const E2E_MAX_BODY_BYTES = 1_048_576;
-// D1 batch chunk size for v2 envelope upserts.
-const E2E_UPSERT_CHUNK = 100;
-
 const metrics = {
   startTime: Date.now(),
   e2eGets: 0,
@@ -183,60 +185,9 @@ async function handleE2EPut(req, env, hash) {
   } catch (e) {
     return err(e.message || 'invalid-envelope', e.status || 400);
   }
-  // Atomic LWW upsert: one statement per envelope -- the WHERE guard keeps a
-  // strictly older write from clobbering a newer stored row even when two
-  // PUTs interleave (no read-then-write race). Guard-blocked statements
-  // report meta.changes === 0 and their ids are NOT stored (stale, lost).
-  // The upsert also reassigns rowid to MAX(rowid)+1 on every effective
-  // write: without this, an in-place update keeps its old rowid and stays
-  // hidden past an `afterSeq` cursor that already paged past it, so a
-  // device would keep the stale version forever. (A plain DELETE+INSERT
-  // cannot guarantee this: SQLite reuses rowid 1 when the table is empty.)
-  // Atomicity is per statement: a 500-envelope PUT commits as ≤5 separate
-  // batch transactions, so a mid-request failure can leave partial `stored`
-  // (truthfully reported per batch for client reconciliation). Concurrent
-  // different-id PUTs can theoretically collide on the same MAX+1 rowid;
-  // the loser 500s its batch and the client retries with a fresh ts.
-  const stmts = batch.map(item => {
-    const header = JSON.stringify({
-      v: item.v,
-      alg: item.alg,
-      kid: item.kid,
-      householdHash: item.householdHash,
-      id: item.id,
-      entity: item.entity,
-      updatedAt: item.updatedAt,
-      deviceId: item.deviceId,
-      deleted: item.deleted,
-    });
-    return env.DB.prepare(
-      `INSERT INTO e2e_envelopes
-         (household_hash, id, updated_at, device_id, deleted, header, nonce, ciphertext)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (household_hash, id) DO UPDATE SET
-         rowid = (SELECT COALESCE(MAX(rowid), 0) + 1 FROM e2e_envelopes),
-         updated_at = excluded.updated_at, device_id = excluded.device_id,
-         deleted = excluded.deleted, header = excluded.header,
-         nonce = excluded.nonce, ciphertext = excluded.ciphertext
-       WHERE excluded.updated_at >= e2e_envelopes.updated_at`,
-    ).bind(
-      hash,
-      item.id,
-      item.updatedAt,
-      item.deviceId,
-      item.deleted ? 1 : 0,
-      header,
-      item.nonce,
-      item.ciphertext,
-    );
-  });
-  const stored = [];
-  for (let i = 0; i < stmts.length; i += E2E_UPSERT_CHUNK) {
-    const results = await env.DB.batch(stmts.slice(i, i + E2E_UPSERT_CHUNK));
-    results.forEach((r, j) => {
-      if ((r.meta?.changes ?? 0) === 1) stored.push(batch[i + j].id);
-    });
-  }
+  // Atomic LWW upsert shared with the agent REST write path (see
+  // envelopeStore.js for the full semantics note).
+  const stored = await storeEnvelopes(env.DB, hash, batch);
   return ok({ stored });
 }
 
@@ -277,6 +228,9 @@ const CORS_ALLOW_HEADERS = [
   'X-DEVICE-ID',
   'X-DEVICE-TS',
   'X-DEVICE-SIG',
+  'X-AGENT-SIG',
+  'X-HOUSEHOLD-SECRET',
+  'X-HOUSEHOLD-ID',
 ].join(', ');
 
 function withCors(res) {
@@ -289,7 +243,7 @@ function corsPreflight() {
     status: 204,
     headers: {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': CORS_ALLOW_HEADERS,
       'Access-Control-Max-Age': '86400',
     },
@@ -407,6 +361,17 @@ export async function handleRequest(req, env) {
       return withCors(await handleE2EDelete());
     } catch (e) {
       logUnhandled('sync', e);
+      return withCors(json({ status: 'error', reason: 'internal-error' }, 500));
+    }
+  }
+  // Agent REST API (issue #33): same deployment, same /api prefix handling.
+  // Auth (device sig + secret-bound agent sig + household binding) lives in
+  // agentApi.ts; plaintext/keys stay in memory for the request only.
+  if (path === '/agent' || path.startsWith('/agent/')) {
+    try {
+      return withCors(await handleAgentRequest(req, env, path));
+    } catch (e) {
+      logUnhandled('agent', e);
       return withCors(json({ status: 'error', reason: 'internal-error' }, 500));
     }
   }
