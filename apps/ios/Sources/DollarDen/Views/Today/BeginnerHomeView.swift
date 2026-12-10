@@ -2086,10 +2086,6 @@ private struct BeginnerGoalsSheet: View {
     NavigationStack {
       ScrollView {
         VStack(alignment: .leading, spacing: 16) {
-          Text("My goals")
-            .font(.title2.bold())
-            .accessibilityAddTraits(.isHeader)
-
           if store.liveFunds.isEmpty {
             Text("No goal yet. Add one below.")
               .font(.footnote)
@@ -2110,15 +2106,27 @@ private struct BeginnerGoalsSheet: View {
           Text("Name")
             .font(.subheadline.bold())
           TextField("e.g. Emergency cushion", text: $nameText)
-            .textFieldStyle(.roundedBorder)
+            .foregroundStyle(Color.beginnerInk)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(minHeight: 56)
+            .background(
+              RoundedRectangle(cornerRadius: 12)
+                .fill(Color.beginnerInset))
             .accessibilityLabel("Goal name")
 
           Text("Goal amount")
             .font(.subheadline.bold())
           TextField("$500", text: $targetText)
             .keyboardTypeCompatDecimal()
-            .textFieldStyle(.roundedBorder)
             .monospacedDigit()
+            .foregroundStyle(Color.beginnerInk)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(minHeight: 56)
+            .background(
+              RoundedRectangle(cornerRadius: 12)
+                .fill(Color.beginnerInset))
             .accessibilityLabel("Goal amount")
 
           if let errorText {
@@ -2128,12 +2136,17 @@ private struct BeginnerGoalsSheet: View {
               .fixedSize(horizontal: false, vertical: true)
           }
 
-          Button("Add goal") { addGoal() }
-            .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-            .font(.subheadline.bold())
+          Button { addGoal() } label: {
+            Text("Add goal")
+              .padding(.vertical, 16)
+              .padding(.horizontal, 24)
+              .frame(maxWidth: .infinity)
+          }
+          .buttonStyle(.borderedProminent)
+            .tint(Color.beginnerAccentFill)
+            .font(.title3.bold())
             .frame(maxWidth: .infinity)
-            .frame(minHeight: 52)
+            .frame(minHeight: 80)
             .disabled(!canAdd)
             .accessibilityHint(canAdd ? "Add this goal" : "Add a name and a goal amount first")
         }
