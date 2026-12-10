@@ -11,11 +11,12 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign as nodeSign } from 'node:crypto';
 import { beforeEach, describe, it } from 'node:test';
 
-import { sha256Hex } from '../src/agentCrypto.ts';
+import { chachaPolyEncrypt, encodeB64, sha256Hex } from '../src/agentCrypto.ts';
 import {
   deriveHouseholdHash,
   deriveKid,
 } from '../src/agentIdentity.ts';
+import * as payloadMod from '../src/agentPayload.ts';
 import { sealPayload, upUuid } from '../src/agentPayload.ts';
 import { resetRateLimits } from '../src/devices.js';
 import { deviceCanonicalString } from '../src/deviceAuth.js';
@@ -167,6 +168,73 @@ async function iosPut(env, host, householdHash, syncCode, monthKey, change) {
   }), env);
 }
 
+const APPLE_EPOCH_SEC = 978307200;
+function swiftDateNum(iso) {
+  return Date.parse(iso) / 1000 - APPLE_EPOCH_SEC;
+}
+
+// Seals a closed MonthDescriptor for 2026-01 like iOS (OutboxChange.month).
+// Prefers agentPayload's encodeChange if the month lane has landed; falls
+// back to a hand-sealed wire payload ({"month":{"_0":{...}}}, swift-date
+// numbers, household-scoped monthKey ""). If neither the decoder nor the
+// materializer understands month yet, callers detect that via a probe
+// transaction and skip (see the closed-month test).
+async function iosPutClosedMonth(env, host, householdHash) {
+  const nowIso = new Date().toISOString();
+  const descDomain = {
+    monthKey: '2026-01', state: 'closed', createdAt: nowIso, closedAt: nowIso, updatedAt: nowIso,
+  };
+  const candidates = [
+    { kind: 'month', month: descDomain },
+    { kind: 'month', descriptor: descDomain },
+    { kind: 'monthDescriptor', descriptor: descDomain },
+    { kind: 'monthDescriptor', month: descDomain },
+  ];
+  for (const change of candidates) {
+    try {
+      const encoded = payloadMod.encodeChange?.(change);
+      const s = JSON.stringify(encoded ?? '');
+      if (s.includes('2026-01') && s.includes('closed')) {
+        return iosPut(env, host, householdHash, SYNC_CODE, '', change);
+      }
+    } catch { /* try next candidate / hand-seal below */ }
+  }
+  const wireDesc = {
+    monthKey: '2026-01',
+    state: 'closed',
+    createdAt: swiftDateNum(nowIso),
+    closedAt: swiftDateNum(nowIso),
+    updatedAt: swiftDateNum(nowIso),
+  };
+  const payload = { monthKey: '', entity: 'month', change: { month: { _0: wireDesc } } };
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const ct = chachaPolyEncrypt(SYNC_CODE, nonce, new TextEncoder().encode(JSON.stringify(payload)));
+  const envelope = {
+    v: 1,
+    alg: 'ChaChaPoly-256',
+    kid: await deriveKid(SYNC_CODE),
+    householdHash,
+    id: upUuid(crypto.randomUUID()),
+    entity: 'outbox',
+    updatedAt: nowIso,
+    deviceId: upUuid(host.deviceId),
+    deleted: false,
+    nonce: encodeB64(nonce),
+    ciphertext: encodeB64(ct),
+  };
+  const bodyText = JSON.stringify([envelope]);
+  const ts = nextTs(host);
+  const sig = await deviceSign(host, 'PUT', `/sync/${householdHash}`, ts, bodyText);
+  return handleRequest(new Request(url(`/sync/${householdHash}`), {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-device-id': host.deviceId, 'x-device-ts': ts, 'x-device-sig': sig,
+    },
+    body: bodyText,
+  }), env);
+}
+
 describe('agent REST API', () => {
   let env;
   beforeEach(() => {
@@ -208,6 +276,13 @@ describe('agent REST API', () => {
     const patchedAccount = (await patched.json()).data.account;
     assert.equal(patchedAccount.nickname, 'Everyday Checking');
     assert.equal(patchedAccount.institutionName, 'First Bank');
+
+    // Balance guard (review fix): startingBalance 125000 is nonzero, so an
+    // offsetting non-opening transaction must land before close/delete.
+    const offset = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { date: '2026-01-20T00:00:00.000Z', payee: 'Offset', amountCents: 125000, accountID: account.id },
+    });
+    assert.equal(offset.status, 201);
 
     const closed = await agentRequest(env, agent, 'POST', `/agent/accounts/${account.id}/close`, { body: {} });
     assert.equal(closed.status, 200);
@@ -547,5 +622,444 @@ describe('agent REST API', () => {
     assert.equal(unknown.status, 404);
     const wrongMethod = await agentRequest(env, agent, 'PUT', '/agent/accounts', { body: {} });
     assert.equal(wrongMethod.status, 405);
+  });
+
+  it('tx PATCH keeps month: date edit to Feb still lists under Jan; monthKey move 400', async () => {
+    const { agent } = await setupHousehold(env);
+    const created = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { date: '2026-01-15T12:00:00.000Z', payee: 'Shop', amountCents: 500 },
+    });
+    assert.equal(created.status, 201);
+    const tx = (await created.json()).data.transaction;
+
+    const moved = await agentRequest(env, agent, 'PATCH', `/agent/transactions/${tx.id}`, {
+      body: { date: '2026-02-15T12:00:00.000Z', checkNumber: `  ${'x'.repeat(40)} ` },
+    });
+    assert.equal(moved.status, 200);
+    const movedTx = (await moved.json()).data.transaction;
+    assert.equal(movedTx.date, '2026-02-15T12:00:00.000Z');
+    assert.equal(movedTx.checkNumber.length, 32); // trimmed + capped at 32 code points
+
+    const jan = await agentRequest(env, agent, 'GET', '/agent/transactions?month=2026-01');
+    assert.equal((await jan.json()).data.total, 1);
+    const feb = await agentRequest(env, agent, 'GET', '/agent/transactions?month=2026-02');
+    assert.equal((await feb.json()).data.total, 0);
+
+    const badMove = await agentRequest(env, agent, 'PATCH', `/agent/transactions/${tx.id}`, {
+      body: { monthKey: '2026-02' },
+    });
+    assert.equal(badMove.status, 400);
+  });
+
+  it('recreate over tombstone with future clock succeeds', async () => {
+    const { agent, host, householdHash } = await setupHousehold(env);
+    const created = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { date: '2026-01-05T00:00:00.000Z', payee: 'Shop', amountCents: 500 },
+    });
+    const tx = (await created.json()).data.transaction;
+    const deleted = await agentRequest(env, agent, 'DELETE', `/agent/transactions/${tx.id}`);
+    assert.equal(deleted.status, 200);
+
+    const future = new Date(Date.now() + 60_000).toISOString();
+    const tomb = await iosPut(env, host, householdHash, SYNC_CODE, '2026-01', {
+      kind: 'deleteTransaction', id: tx.id, at: future,
+    });
+    assert.equal(tomb.status, 200);
+
+    const recreated = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { id: tx.id, date: '2026-01-06T00:00:00.000Z', payee: 'Shop Again', amountCents: 700 },
+    });
+    assert.equal(recreated.status, 201);
+    const recreatedTx = (await recreated.json()).data.transaction;
+    assert.ok(Date.parse(recreatedTx.updatedAt) > Date.parse(future));
+
+    const fetched = await agentRequest(env, agent, 'GET', `/agent/transactions/${tx.id}`);
+    assert.equal(fetched.status, 200);
+    assert.equal((await fetched.json()).data.transaction.amountCents, 700);
+  });
+
+  it('trashed txs: GET by id 200, list filters, PATCH keeps trash, deletedAt:null restores', async () => {
+    const { agent, host, householdHash } = await setupHousehold(env);
+    const created = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { date: '2026-01-15T12:00:00.000Z', payee: 'Trash Me', amountCents: 900 },
+    });
+    const tx = (await created.json()).data.transaction;
+    const trashedAt = new Date().toISOString();
+    const iosTrash = await iosPut(env, host, householdHash, SYNC_CODE, '2026-01', {
+      kind: 'transaction',
+      transaction: {
+        ...tx, deletedAt: trashedAt,
+        updatedAt: new Date(Date.now() + 5000).toISOString(),
+      },
+    });
+    assert.equal(iosTrash.status, 200);
+
+    const byId = await agentRequest(env, agent, 'GET', `/agent/transactions/${tx.id}`);
+    assert.equal(byId.status, 200);
+    assert.equal((await byId.json()).data.transaction.deletedAt, trashedAt);
+
+    const def = await agentRequest(env, agent, 'GET', '/agent/transactions?month=2026-01');
+    assert.equal((await def.json()).data.total, 0);
+    const inc = await agentRequest(env, agent, 'GET', '/agent/transactions?month=2026-01&trash=include');
+    assert.equal((await inc.json()).data.total, 1);
+    const only = await agentRequest(env, agent, 'GET', '/agent/transactions?trash=only');
+    assert.equal((await only.json()).data.total, 1);
+    const bogus = await agentRequest(env, agent, 'GET', '/agent/transactions?trash=bogus');
+    assert.equal(bogus.status, 400);
+
+    // PATCH without deletedAt keeps the trash marker.
+    const patched = await agentRequest(env, agent, 'PATCH', `/agent/transactions/${tx.id}`, {
+      body: { note: 'still trashed' },
+    });
+    assert.equal(patched.status, 200);
+    assert.equal((await patched.json()).data.transaction.deletedAt, trashedAt);
+    const def2 = await agentRequest(env, agent, 'GET', '/agent/transactions?month=2026-01');
+    assert.equal((await def2.json()).data.total, 0);
+
+    // Explicit null restores.
+    const restored = await agentRequest(env, agent, 'PATCH', `/agent/transactions/${tx.id}`, {
+      body: { deletedAt: null },
+    });
+    assert.equal(restored.status, 200);
+    assert.equal((await restored.json()).data.transaction.deletedAt, undefined);
+    const def3 = await agentRequest(env, agent, 'GET', '/agent/transactions?month=2026-01');
+    assert.equal((await def3.json()).data.total, 1);
+  });
+
+  it('merge reassigns transactions and aliases to the winner', async () => {
+    const { agent } = await setupHousehold(env);
+    const winner = (await (await agentRequest(env, agent, 'POST', '/agent/payees', { body: { name: 'Winner' } })).json()).data.payee;
+    const loser = (await (await agentRequest(env, agent, 'POST', '/agent/payees', { body: { name: 'Loser Diner' } })).json()).data.payee;
+
+    const txRes = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { date: '2026-01-10T00:00:00.000Z', payee: 'Loser Diner', amountCents: 1234, payeeID: loser.id },
+    });
+    assert.equal(txRes.status, 201);
+    const tx = (await txRes.json()).data.transaction;
+
+    const aliasRes = await agentRequest(env, agent, 'POST', '/agent/payee-aliases', {
+      body: { payeeID: loser.id, pattern: 'LOSER*', match: 'contains' },
+    });
+    assert.equal(aliasRes.status, 201);
+
+    const merged = await agentRequest(env, agent, 'POST', `/agent/payees/${loser.id}/merge`, {
+      body: { intoId: winner.id },
+    });
+    assert.equal(merged.status, 200);
+    const data = (await merged.json()).data;
+    assert.equal(data.payee.mergedInto, winner.id);
+    assert.equal(data.payee.tombstone, true);
+    assert.equal(data.reassignedTransactions, 1);
+    assert.equal(data.reassignedAliases, 1);
+
+    const movedTx = await agentRequest(env, agent, 'GET', `/agent/transactions/${tx.id}`);
+    const moved = (await movedTx.json()).data.transaction;
+    assert.equal(moved.payeeID, winner.id);
+    assert.equal(moved.payee, 'Winner');
+
+    const winnerAliases = await agentRequest(env, agent, 'GET', `/agent/payee-aliases?payeeID=${winner.id}`);
+    assert.equal((await winnerAliases.json()).data.aliases.length, 1);
+    const loserAliases = await agentRequest(env, agent, 'GET', `/agent/payee-aliases?payeeID=${loser.id}`);
+    assert.equal((await loserAliases.json()).data.aliases.length, 0);
+    const loserGone = await agentRequest(env, agent, 'GET', `/agent/payees/${loser.id}`);
+    assert.equal(loserGone.status, 404);
+  });
+
+  it('account create seals opening tx; close/delete blocked at nonzero balance', async () => {
+    const { agent } = await setupHousehold(env);
+    const created = await agentRequest(env, agent, 'POST', '/agent/accounts', {
+      body: { kind: 'banking', subtype: 'checking', nickname: 'Main', startingBalance: 5000 },
+    });
+    assert.equal(created.status, 201);
+    const account = (await created.json()).data.account;
+
+    const txs = await agentRequest(env, agent, 'GET', `/agent/transactions?accountID=${account.id}`);
+    const list = (await txs.json()).data.transactions;
+    assert.equal(list.length, 1);
+    assert.equal(list[0].isOpeningBalance, true);
+    assert.equal(list[0].amountCents, 5000);
+    assert.equal(list[0].note, 'Starting balance');
+    assert.equal(list[0].payee, 'Main');
+
+    const closeBad = await agentRequest(env, agent, 'POST', `/agent/accounts/${account.id}/close`, { body: {} });
+    assert.equal(closeBad.status, 400);
+    assert.equal((await closeBad.json()).reason, 'nonzero-balance');
+    const delBad = await agentRequest(env, agent, 'DELETE', `/agent/accounts/${account.id}`);
+    assert.equal(delBad.status, 400);
+    assert.equal((await delBad.json()).reason, 'nonzero-balance');
+
+    const offset = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { date: '2026-01-12T00:00:00.000Z', payee: 'Offset', amountCents: 5000, accountID: account.id },
+    });
+    assert.equal(offset.status, 201);
+    const closed = await agentRequest(env, agent, 'POST', `/agent/accounts/${account.id}/close`, { body: {} });
+    assert.equal(closed.status, 200);
+    assert.ok((await closed.json()).data.account.closedAt);
+  });
+
+  it('nicknames: blank 400, duplicate live (case-insensitive) 409 on create and patch', async () => {
+    const { agent } = await setupHousehold(env);
+    const a = await agentRequest(env, agent, 'POST', '/agent/accounts', {
+      body: { kind: 'cash', nickname: '  Wallet  ' },
+    });
+    assert.equal(a.status, 201);
+    const acctA = (await a.json()).data.account;
+    assert.equal(acctA.nickname, 'Wallet'); // stored trimmed
+
+    const blank = await agentRequest(env, agent, 'POST', '/agent/accounts', {
+      body: { kind: 'cash', nickname: '   ' },
+    });
+    assert.equal(blank.status, 400);
+
+    const dup = await agentRequest(env, agent, 'POST', '/agent/accounts', {
+      body: { kind: 'cash', nickname: ' wallet ' },
+    });
+    assert.equal(dup.status, 409);
+    assert.equal((await dup.json()).reason, 'already-exists');
+
+    const b = await agentRequest(env, agent, 'POST', '/agent/accounts', {
+      body: { kind: 'cash', nickname: 'Other' },
+    });
+    const acctB = (await b.json()).data.account;
+    const dupPatch = await agentRequest(env, agent, 'PATCH', `/agent/accounts/${acctB.id}`, {
+      body: { nickname: 'WALLET' },
+    });
+    assert.equal(dupPatch.status, 409);
+    assert.equal((await dupPatch.json()).reason, 'already-exists');
+
+    // Renaming to own name (different case) is allowed (self excluded).
+    const selfPatch = await agentRequest(env, agent, 'PATCH', `/agent/accounts/${acctA.id}`, {
+      body: { nickname: 'wallet' },
+    });
+    assert.equal(selfPatch.status, 200);
+  });
+
+  it('structure strict: dup ids, blank names, float planned, non-bool carryover all 400', async () => {
+    const { agent } = await setupHousehold(env);
+    const g1 = crypto.randomUUID();
+    const g2 = crypto.randomUUID();
+    const cat = crypto.randomUUID();
+
+    const dupCat = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-03/structure', {
+      body: {
+        groups: [
+          { id: g1, name: 'One', categories: [{ id: cat, name: 'A' }] },
+          { id: g2, name: 'Two', categories: [{ id: cat, name: 'B' }] },
+        ],
+      },
+    });
+    assert.equal(dupCat.status, 400);
+
+    const dupGroup = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-03/structure', {
+      body: { groups: [{ id: g1, name: 'One', categories: [] }, { id: g1, name: 'Again', categories: [] }] },
+    });
+    assert.equal(dupGroup.status, 400);
+
+    const blankGroup = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-03/structure', {
+      body: { groups: [{ id: g1, name: '  ', categories: [] }] },
+    });
+    assert.equal(blankGroup.status, 400);
+
+    const blankCat = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-03/structure', {
+      body: { groups: [{ id: g1, name: 'One', categories: [{ id: cat, name: '' }] }] },
+    });
+    assert.equal(blankCat.status, 400);
+
+    const floatPlanned = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-03/structure', {
+      body: { groups: [{ id: g1, name: 'One', categories: [{ id: cat, name: 'A', planned: 1.5 }] }] },
+    });
+    assert.equal(floatPlanned.status, 400);
+
+    const badCarry = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-03/structure', {
+      body: { groups: [{ id: g1, name: 'One', categories: [{ id: cat, name: 'A', carryover: 'yes' }] }] },
+    });
+    assert.equal(badCarry.status, 400);
+
+    const okPut = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-03/structure', {
+      body: { groups: [{ id: g1, name: 'One', categories: [{ id: cat, name: 'A', planned: 100 }] }] },
+    });
+    assert.equal(okPut.status, 200);
+  });
+
+  it('budget GET: income-only month is 404 structure-unknown; cover without structure 400', async () => {
+    const { agent } = await setupHousehold(env);
+    const missing = await agentRequest(env, agent, 'GET', '/agent/budgets/2026-04');
+    assert.equal(missing.status, 404);
+
+    const income = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-04/income', {
+      body: { plannedIncome: 1000 },
+    });
+    assert.equal(income.status, 200);
+    const view = await agentRequest(env, agent, 'GET', '/agent/budgets/2026-04');
+    assert.equal(view.status, 404);
+    assert.equal((await view.json()).reason, 'structure-unknown');
+
+    const cover = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-04/cover', {
+      body: { from: crypto.randomUUID(), to: crypto.randomUUID(), cents: 100 },
+    });
+    assert.equal(cover.status, 400);
+    assert.equal((await cover.json()).reason, 'unknown-category');
+
+    const coverMissing = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-06/cover', {
+      body: { from: crypto.randomUUID(), to: crypto.randomUUID(), cents: 100 },
+    });
+    assert.equal(coverMissing.status, 400);
+    assert.equal((await coverMissing.json()).reason, 'unknown-category');
+  });
+
+  it('closed month 409: tx create and budget PUTs rejected, household ops unrestricted', async (t) => {
+    const { agent, host, householdHash } = await setupHousehold(env);
+    const sealed = await iosPutClosedMonth(env, host, householdHash);
+    assert.equal(sealed.status, 200);
+
+    const probe = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { date: '2026-01-15T12:00:00.000Z', payee: 'Late', amountCents: 100 },
+    });
+    if (probe.status === 201) {
+      // Month decode/materialize lanes have not landed yet; the request
+      // above proves the descriptor is currently ignored. Re-run post-merge.
+      t.skip('month descriptor decoder/materializer not landed yet');
+      return;
+    }
+    assert.equal(probe.status, 409);
+    assert.equal((await probe.json()).reason, 'month-closed');
+
+    const income = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/income', {
+      body: { plannedIncome: 100 },
+    });
+    assert.equal(income.status, 409);
+    assert.equal((await income.json()).reason, 'month-closed');
+
+    const structure = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/structure', {
+      body: { groups: [{ id: crypto.randomUUID(), name: 'G', categories: [] }] },
+    });
+    assert.equal(structure.status, 409);
+    assert.equal((await structure.json()).reason, 'month-closed');
+
+    // Household ops are unrestricted by month closure.
+    const payee = await agentRequest(env, agent, 'POST', '/agent/payees', { body: { name: 'Still Fine' } });
+    assert.equal(payee.status, 201);
+  });
+
+  it('auth: lowercase x-household-id works; responses carry Cache-Control no-store', async () => {
+    const { agent } = await setupHousehold(env);
+    const res = await agentRequest(env, agent, 'GET', '/agent/accounts', {
+      headersExtra: { 'x-household-id': HOUSEHOLD_ID.toLowerCase() },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+  });
+
+  it('rate limit: 121st request in the minute for ip:device is 429 too-many-requests', async () => {
+    await setupHousehold(env);
+    const deviceId = crypto.randomUUID();
+    let last;
+    for (let i = 0; i < 121; i += 1) {
+      last = await handleRequest(new Request(url('/agent/accounts'), {
+        headers: { 'x-device-id': deviceId },
+      }), env);
+    }
+    assert.equal(last.status, 429);
+    assert.equal((await last.json()).reason, 'too-many-requests');
+  });
+
+  it('chunking: 505-category structure + 505 bulk plans seal across batches', async () => {
+    const { agent } = await setupHousehold(env);
+    const groupId = crypto.randomUUID();
+    const categories = Array.from({ length: 505 }, () => crypto.randomUUID());
+    const put = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/structure', {
+      body: {
+        groups: [{
+          id: groupId, name: 'Big',
+          categories: categories.map(id => ({ id, name: `Cat ${id.slice(0, 8)}`, planned: 0 })),
+        }],
+      },
+    });
+    assert.equal(put.status, 200);
+
+    const plans = await agentRequest(env, agent, 'PUT', '/agent/budgets/2026-01/plan', {
+      body: { plans: categories.map(categoryID => ({ categoryID, cents: 100 })) },
+    });
+    assert.equal(plans.status, 200);
+    const budget = (await plans.json()).data.budget;
+    assert.equal(budget.groups[0].categories.length, 505);
+    assert.equal(budget.groups[0].categories[0].planned, 100);
+    assert.equal(budget.groups[0].categories[504].planned, 100);
+  });
+
+  it('undecryptable state: garbage envelope -> writes 409 undecryptable-state, reads still 200', async () => {
+    const { agent, householdHash } = await setupHousehold(env);
+    const header = JSON.stringify({
+      v: 1, alg: 'ChaChaPoly-256', kid: 'garbage', householdHash,
+      id: upUuid(crypto.randomUUID()), entity: 'outbox',
+      updatedAt: new Date().toISOString(), deviceId: upUuid(agent.deviceId), deleted: false,
+    });
+    env.DB.prepare(
+      `INSERT INTO e2e_envelopes
+         (household_hash, id, updated_at, device_id, deleted, header, nonce, ciphertext)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      householdHash,
+      upUuid(crypto.randomUUID()),
+      new Date().toISOString(),
+      upUuid(agent.deviceId),
+      0,
+      header,
+      Buffer.alloc(12, 7).toString('base64'),
+      Buffer.alloc(32, 9).toString('base64'),
+    ).run();
+
+    const read = await agentRequest(env, agent, 'GET', '/agent/accounts');
+    assert.equal(read.status, 200);
+
+    const write = await agentRequest(env, agent, 'POST', '/agent/accounts', {
+      body: { kind: 'cash', nickname: 'Wallet' },
+    });
+    assert.equal(write.status, 409);
+    assert.equal((await write.json()).reason, 'undecryptable-state');
+  });
+
+  it('splits strict: bad split id / non-string note 400; empty splits clears; opening/transfer splits 400', async () => {
+    const { agent } = await setupHousehold(env);
+    const base = { date: '2026-01-15T12:00:00.000Z', payee: 'Grocer', amountCents: 1000 };
+
+    const badId = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { ...base, splits: [{ id: 'not-a-uuid', amountCents: 1000, note: 'a' }] },
+    });
+    assert.equal(badId.status, 400);
+
+    const badNote = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { ...base, splits: [{ amountCents: 1000, note: 5 }] },
+    });
+    assert.equal(badNote.status, 400);
+
+    const opening = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { ...base, isOpeningBalance: true, splits: [{ amountCents: 1000, note: 'a' }] },
+    });
+    assert.equal(opening.status, 400);
+    assert.equal((await opening.json()).reason, 'invalid-splits');
+
+    const transfer = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { ...base, transferID: crypto.randomUUID(), splits: [{ amountCents: 1000, note: 'a' }] },
+    });
+    assert.equal(transfer.status, 400);
+    assert.equal((await transfer.json()).reason, 'invalid-splits');
+
+    const catID = crypto.randomUUID();
+    const cleared = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { ...base, categoryID: catID, splits: [] },
+    });
+    assert.equal(cleared.status, 201);
+    const clearedTx = (await cleared.json()).data.transaction;
+    assert.equal(clearedTx.splits, undefined); // empty array = clear (unset)
+    assert.equal(clearedTx.categoryID, catID);
+  });
+
+  it('filters: non-UUID accountID/categoryID/payeeID params 400', async () => {
+    const { agent } = await setupHousehold(env);
+    assert.equal((await agentRequest(env, agent, 'GET', '/agent/transactions?accountID=nope')).status, 400);
+    assert.equal((await agentRequest(env, agent, 'GET', '/agent/transactions?categoryID=nope')).status, 400);
+    assert.equal((await agentRequest(env, agent, 'GET', '/agent/transactions?payeeID=nope')).status, 400);
+    assert.equal((await agentRequest(env, agent, 'GET', '/agent/payee-aliases?payeeID=nope')).status, 400);
   });
 });

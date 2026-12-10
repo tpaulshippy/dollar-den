@@ -342,12 +342,16 @@ export async function createInvite(req, env, hash) {
 }
 
 // POST /devices/:id/revoke (signed): 404 unknown -> 401 bad sig ->
-// 403 signer != target -> 200. The target lookup runs before auth so
-// unknown ids 404 without a signature oracle. Revocation keeps the
-// household binding row (history/audit); a revoked device re-enrolling gets
-// 410 even with a fresh invite -- recovery means a NEW deviceId. When the
-// last active device of a household is revoked, the household claim
-// re-opens (see enrollDevice).
+// 403 signer not-a-household-mate -> 200. The target lookup runs before
+// auth so unknown ids 404 without a signature oracle. Authorized signers:
+// the target itself (self-revoke), or any active device bound to the SAME
+// household as the target (household-mate revoke -- #33: the operator must
+// be able to cut off a lost/compromised agent device from iOS without
+// holding the agent's private key; previously self-only). Revocation
+// keeps the household binding row (history/audit); a revoked device
+// re-enrolling gets 410 even with a fresh invite -- recovery means a NEW
+// deviceId. When the last active device of a household is revoked, the
+// household claim re-opens (see enrollDevice).
 export async function revokeDevice(req, env, targetId) {
   const target = await env.DB.prepare(
     'SELECT device_id, revoked_at FROM devices WHERE device_id = ?',
@@ -357,7 +361,13 @@ export async function revokeDevice(req, env, targetId) {
   if (!target) return err('device-not-found', 404);
   const auth = await authenticateDevice(req, env);
   if (!auth) return err('unauthorized', 401);
-  if (auth.deviceId !== targetId) return err('forbidden', 403);
+  if (auth.deviceId !== targetId) {
+    const signerBinding = await getBinding(env.DB, auth.deviceId);
+    const targetBinding = await getBinding(env.DB, targetId);
+    if (signerBinding === null || signerBinding !== targetBinding) {
+      return err('forbidden', 403);
+    }
+  }
   if (target.revoked_at === null) {
     await env.DB.prepare(
       'UPDATE devices SET revoked_at = unixepoch() WHERE device_id = ?',

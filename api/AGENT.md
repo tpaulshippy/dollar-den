@@ -95,26 +95,26 @@ your own clock; re-read before patching (see LWW below).
 |---|---|
 | `GET /agent/accounts` | live (non-tombstoned) accounts |
 | `GET /agent/accounts/:id` | one account |
-| `POST /agent/accounts` | `{kind, nickname, institutionName?, startingBalance?, offBudget?, subtype?}`. `kind`: `banking\|cash\|creditCard`. Banking **requires** `subtype` (`checking\|savings\|moneyMarket\|other`); cash forces `institutionName=""` and no subtype; creditCard has no subtype. → `201 {account}` |
-| `PATCH /agent/accounts/:id` | partial; changing `institutionName` → `400 immutable-field` |
-| `POST /agent/accounts/:id/close` | `{closedAt?}` sets closed-at time |
-| `DELETE /agent/accounts/:id` | tombstone write (row kept, hidden from reads) |
+| `POST /agent/accounts` | `{kind, nickname, institutionName?, startingBalance?, offBudget?, subtype?, monthKey?}`. `kind`: `banking\|cash\|creditCard`. Banking **requires** `subtype` (`checking\|savings\|moneyMarket\|other`); cash forces `institutionName=""` and no subtype; creditCard has no subtype. Nickname is trimmed, must be non-blank and unique among live accounts (case-insensitive). Like iOS, creation also seals an opening-balance transaction (`isOpeningBalance`, note "Starting balance") into the given/current month. → `201 {account}` |
+| `PATCH /agent/accounts/:id` | partial; changing `institutionName` → `400 immutable-field`; duplicate live nickname → `409 already-exists` |
+| `POST /agent/accounts/:id/close` | `{closedAt?}` sets closed-at time; derived balance must be zero first (`400 nonzero-balance` — move the money out with transactions/transfers, mirroring iOS) |
+| `DELETE /agent/accounts/:id` | tombstone write (row kept, hidden from reads); zero derived balance required, same `400 nonzero-balance` |
 
 ### Transactions
 
 | Route | Notes |
 |---|---|
-| `GET /agent/transactions?month=YYYY-MM&accountID=&categoryID=&payeeID=&limit=&offset=` | sorted by date; `{transactions,total,limit,offset}` (limit ≤1000, default 500) |
-| `GET /agent/transactions/:id` | |
-| `POST /agent/transactions` | `{date, payee, amountCents, monthKey?, note?, cleared?, categoryID?, payeeID?, accountID?, checkNumber?, splits?}`. Positive `amountCents` = outflow. Money in is negative. `splits`: `[{categoryID?, amountCents, note}]` must sum **exactly** to `amountCents` (`400 invalid-splits` otherwise); with splits, the parent `categoryID` is dropped (iOS rule) → `201 {transaction}` |
-| `PATCH /agent/transactions/:id` | partial; `null` clears optional fields (`categoryID`, `payeeID`, `accountID`, `checkNumber`, `splits`, …) |
-| `DELETE /agent/transactions/:id` | sealed tombstone → `200 {deleted:true,id}`; later reads 404 |
+| `GET /agent/transactions?month=YYYY-MM&accountID=&categoryID=&payeeID=&trash=&limit=&offset=` | sorted by date; `{transactions,total,limit,offset}` (limit ≤1000, default 500). Trashed (`deletedAt` set) rows are excluded unless `trash=include` (all) or `trash=only` |
+| `GET /agent/transactions/:id` | also returns trashed rows (with `deletedAt` visible); expunged rows 404 |
+| `POST /agent/transactions` | `{date, payee, amountCents, monthKey?, note?, cleared?, categoryID?, payeeID?, accountID?, checkNumber?, splits?}`. Positive `amountCents` = outflow. Money in is negative. `splits`: `[{categoryID?, amountCents, note}]` — iOS split gate: ≤20 children, sign-consistent with the parent, sum **exactly** to `amountCents`, never on opening-balance/transfer rows (`400 invalid-splits`); with splits, the parent `categoryID` is dropped (iOS rule) → `201 {transaction}` |
+| `PATCH /agent/transactions/:id` | partial; `null` clears optional fields (`categoryID`, `payeeID`, `accountID`, `checkNumber`, `splits`, …) and `deletedAt: null` **restores** a trashed row. The row's month file never moves: changing `date` does not change its `monthKey` routing (a mismatched body `monthKey` → `400`) |
+| `DELETE /agent/transactions/:id` | sealed tombstone → `200 {deleted:true,id}`; later reads 404. Deleting a transfer leg also expunges its partner (iOS cascade) |
 
 ### Budgets (per month)
 
 | Route | Notes |
 |---|---|
-| `GET /agent/budgets/:monthKey` | `{monthKey, plannedIncome, groups:[{id,name,categories:[{id,name,planned,spent,carryover,isHidden,goalDef?,emoji?,colorHex?}]}], deletedGroupIDs, deletedCategoryIDs, structureUpdatedAt}`. `spent` is **derived** from transactions (splits counted per split category); iOS treats structure-carried `spent` as non-authoritative too. Unknown month → 404 |
+| `GET /agent/budgets/:monthKey` | `{monthKey, plannedIncome, groups:[{id,name,categories:[{id,name,planned,spent,carryover,isHidden,goalDef?,emoji?,colorHex?}]}], deletedGroupIDs, deletedCategoryIDs, structureUpdatedAt}`. `spent` is **derived** from transactions (splits counted per split category; opening-balance and transfer legs excluded, trashed rows included — as on iOS); iOS treats structure-carried `spent` as non-authoritative too. `plannedIncome` is derived from live income-expectation rows when present (scalar otherwise). Unknown month → 404; month known but no structure ever announced (legacy months predating structure sync) → `404 structure-unknown` — set the structure first (see caveat below) |
 | `PUT /agent/budgets/:monthKey/income` | `{plannedIncome}` (or `{cents}`) absolute set |
 | `PUT /agent/budgets/:monthKey/plan` | `{categoryID, cents}` or `{plans:[{categoryID,cents},…]}`; unknown category → `400 unknown-category` (set structure first) |
 | `PUT /agent/budgets/:monthKey/cover` | `{from, to, cents}` move planned `from`→`to`; iOS clamps to source remaining and target overspend hole, so an un-overspent target is a no-op — check the GET afterwards |
@@ -127,7 +127,7 @@ your own clock; re-read before patching (see LWW below).
 | `GET /agent/payees` / `GET /agent/payees/:id` | live payees |
 | `POST /agent/payees` | `{name, favorite?, defaultCategoryID?}` → `201 {payee}` |
 | `PATCH /agent/payees/:id` | rename etc. |
-| `POST /agent/payees/:id/merge` | `{intoId}` — sets `mergedInto`, tombstones the source |
+| `POST /agent/payees/:id/merge` | `{intoId}` — full iOS-style merge: transactions repointed to the winner (display name updated), live aliases moved, loser sets `mergedInto` + tombstone. Returns `{payee, reassignedTransactions, reassignedAliases}` |
 | `DELETE /agent/payees/:id` | tombstone write |
 | `GET /agent/payee-aliases?payeeID=` / `GET …/:id` | aliases used for import matching |
 | `POST /agent/payee-aliases` | `{payeeID, pattern, match: exact\|contains, position?}`; unknown payee → `400 invalid-payee` |
@@ -146,7 +146,7 @@ envelope machinery when added.
 | 400 | `invalid-payload`, `invalid-splits`, `immutable-field`, `unknown-category`, `invalid-month`, `invalid-payee` | Fix the body per the notes above |
 | 404 | `not-found` | Unknown route, or row absent/tombstoned |
 | 405 | `method-not-allowed` | Wrong verb for a known route |
-| 409 | `already-exists`, `write-conflict` | Create raced an existing live id; re-read and PATCH instead |
+| 409 | `already-exists`, `write-conflict`, `month-closed`, `undecryptable-state` | Create raced an existing live id (re-read and PATCH instead); `write-conflict` = a newer write from iOS/another agent won the row clock between your read and seal (response carries the winning row in `data.current` — merge and retry); `month-closed` = the target month is closed on iOS (reopen it there first); `undecryptable-state` = some envelopes don't decrypt under the presented secret (key-generation mismatch/corruption) — writes fail closed rather than stamping against an invisible base |
 | 413 | `payload-too-large`, `household-too-large` | Body >1 MiB, or household exceeds the 5000-envelope in-memory materialization cap for one request |
 
 ## LWW & tombstone rules agents must respect
@@ -170,9 +170,10 @@ envelope machinery when added.
   private key are passwords: secret store / env only, never commit, never
   log request headers or bodies, never echo them in agent transcripts.
 - Serve this API over HTTPS only (the production custom domain does).
-- Revoke a lost agent: `POST /devices/:id/revoke` signed by the device
-  itself, or have any enrolled iOS device view it in the device list —
-  revocation is instant and does not affect iOS devices.
+- Revoke a lost agent: any device bound to the same household can revoke
+  it — the agent itself (`POST /devices/:id/revoke` signed by the agent),
+  or an enrolled iOS device (the operator never needs the agent's private
+  key). Revocation is instant and does not affect iOS devices.
 
 ## Local development
 
@@ -187,4 +188,38 @@ DD_BASE_URL=http://127.0.0.1:8787 node api/examples/agent-client.mjs
 
 The example client walks the whole flow (host claim → invite → agent
 enrollment → account/payee/budget/transaction CRUD → negative auth
-checks) against a fresh local backend and prints each response.
+checks) against a fresh local backend and prints each response. (It
+prints the derived household hash for local-debugging convenience —
+against a real household, treat the hash itself as a read-capability
+secret and don't log it.)
+
+## Known limitations
+
+- **iOS structure clock (plan/cover vs structure):** iOS receivers bump
+  their structure clock to *apply time* when a plan/cover lands, so a
+  structure written right after plan/cover in the same sync pull can be
+  rejected by iOS receivers while the agent API (sender-clock replay)
+  shows it adopted. Prefer sending `PUT structure` *before* plan/cover
+  edits in one client session, or re-send structure after the next pull.
+  An iOS-side change (clock plan/cover by envelope time) would close
+  this; tracked as follow-up.
+- **Cover clamping is receiver-relative on iOS:** iOS applies pull pages
+  grouped by entity and re-clamps covers against local spent, so two
+  devices can disagree on a cover that lands in the same page as its
+  hole-filling transaction. The agent API replays in envelope order
+  (sender semantics); always re-read the budget after a cover.
+- **Clock-less budget ops** (income/plan/cover) have no payload clock in
+  the sync protocol — protected by arrival order like iOS; identical
+  envelope replays are storage-level no-ops beyond re-sequencing.
+- **Sub-millisecond row clocks** from iOS are truncated to milliseconds
+  in agent responses; two writes <1 ms apart on one row resolve by
+  arrival order here instead of exact clock order.
+- **Balance gate** for close/delete uses a household-wide replay
+  (starting balance minus transactions on the account); iOS derives it
+  per month file with income-slice handling — treat `nonzero-balance`
+  near income-category splits as advisory and verify in iOS.
+- **Materialization bounds:** one request decrypts at most 5000
+  envelopes / 16 MiB of ciphertext (preflight-checked); beyond that the
+  agent API returns `413 household-too-large` (iOS sync itself is
+  unaffected). Repeat reads are incremental (watermark), so steady-state
+  cost is per-new-envelope.

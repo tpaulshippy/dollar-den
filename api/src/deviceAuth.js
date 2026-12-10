@@ -18,6 +18,39 @@ const textEncoder = new TextEncoder();
 // everywhere -- keep-cooking parity).
 const SKEW_MILLIS = 300_000;
 
+// Hard bound for the pre-auth body read. Must stay ABOVE the largest
+// legitimate signed body (sync PUT 1 MiB cap) so oversized-but-signed
+// requests still verify and reach their handler's own 413 check (pinned
+// by guardrails tests); beyond this the read aborts and auth fails
+// closed instead of buffering unbounded input.
+const MAX_AUTH_BODY_BYTES = 8 * 1024 * 1024;
+
+// Reads a request body with a hard byte cap. Returns the bytes, or null
+// when the cap is exceeded (stream aborted, remainder unread).
+async function readBodyCapped(req, cap) {
+  if (!req.body) return new Uint8Array(0);
+  const reader = req.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > cap) {
+      // Fire-and-forget: awaiting cancel() on a tee'd clone branch can
+      // hang in undici (the other branch is still unread). Detached
+      // rejection-safe cancel; we return null immediately regardless.
+      reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return out;
+}
+
 async function sha256Hex(bytes) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   let out = '';
@@ -89,7 +122,12 @@ export async function authenticateDevice(req, env) {
   const url = new URL(req.url);
   const pathAndQuery = routedPath(url) + url.search;
   // clone(): reading the body here must not consume it for the handler.
-  const bodyBytes = new Uint8Array(await req.clone().arrayBuffer());
+  // Capped streaming read (#33 review): an unbounded pre-auth buffer let
+  // any caller force the Worker to swallow + SHA-256 an arbitrarily large
+  // body before signature verification. Abort past MAX_AUTH_BODY_BYTES
+  // and fail auth closed.
+  const bodyBytes = await readBodyCapped(req.clone(), MAX_AUTH_BODY_BYTES);
+  if (!bodyBytes) return null;
   const canonical = await deviceCanonicalString(
     req.method.toUpperCase(),
     pathAndQuery,
