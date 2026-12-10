@@ -222,9 +222,11 @@ secret and don't log it.)
   order on every client, iOS included; a re-applied cover can move money
   twice). This is inherent to the existing sync envelope semantics and
   unchanged here. Mitigations: covers accept an optional client `opId`
-  — retrying the same `{opId, from, to, cents}` re-seals the *identical*
-  envelope id, which iOS dedupes and the agent store holds once; use it
-  for any cover you might retry after a dropped response.
+  — the envelope id is derived deterministically from
+  `{opId, from, to, cents}`, and a retry that finds that id already in
+  the store returns the current budget without re-sealing; use it for
+  any cover you might retry after a dropped response. (Two truly
+  concurrent first attempts can still race both past the check.)
 - **Sub-millisecond row clocks** from iOS are truncated to milliseconds
   in agent responses; two writes <1 ms apart on one row resolve by
   arrival order here instead of exact clock order.

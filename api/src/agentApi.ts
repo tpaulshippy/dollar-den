@@ -1423,7 +1423,7 @@ async function handleBudgets(
     // keeps one row, and clients dedupe by that id.
     let envelopeId: string | undefined;
     if (b['opId'] !== undefined) {
-      if (typeof b['opId'] !== 'string' || b['opId'].length > 128) fail(400, 'invalid-payload');
+      if (typeof b['opId'] !== 'string' || b['opId'].length === 0 || b['opId'].length > 128) fail(400, 'invalid-payload');
       const digest = await sha256(new TextEncoder().encode(
         `${ctx.householdHash}:${monthKey}:${from}:${to}:${cents}:${b['opId'] as string}`,
       ));
