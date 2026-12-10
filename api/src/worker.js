@@ -23,7 +23,9 @@ import { createInvite, enrollDevice, getBinding, listDevices, revokeDevice } fro
 import { E2E_HASH_RE, validateE2EPushBatch } from './e2e.js';
 import { storeEnvelopes } from './envelopeStore.js';
 
-export const VERSION = '0.1.0';
+// Not exported: workerd rejects non-handler named exports at startup
+// ("Incorrect type for map entry 'VERSION'"), which broke `wrangler dev`.
+const VERSION = '0.1.0';
 
 // v2 envelope body cap (1 MiB, byte-based): PUT rejects a larger
 // declared Content-Length BEFORE authenticateDevice reads the body, then
