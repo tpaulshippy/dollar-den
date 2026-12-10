@@ -324,6 +324,15 @@ public struct BeginnerHomeView: View {
   @State private var showingGraduate = false
   @State private var toast: BeginnerToast?
   @State private var toastGeneration = 0
+  /// Dollar-bill wander phases (hero decoration): independent autoreversing
+  /// toggles per axis so the path meanders instead of looping mechanically.
+  /// The trailing bill runs its own phases at different durations.
+  @State private var billPhaseX = false
+  @State private var billPhaseY = false
+  @State private var billPhaseRotation = false
+  @State private var trailPhaseX = false
+  @State private var trailPhaseY = false
+  @State private var trailPhaseRotation = false
 
   public init(store: BudgetStore, onGraduate: @escaping () -> Void) {
     self.store = store
@@ -563,7 +572,72 @@ public struct BeginnerHomeView: View {
     .padding()
     .background(
       RoundedRectangle(cornerRadius: 12).fill(Color.beginnerCard))
+    .overlay(alignment: .topTrailing) {
+      billMotif
+    }
   }
+
+  /// Decorative wandering dollar bills in the hero card's top-right clear
+  /// area (the amount is left-aligned). Never interactive, never announced.
+  /// Reduce Motion: effective offsets collapse to the static pose (0 for
+  /// the lead bill, a fixed trail offset for the second) and no animation
+  /// is ever armed.
+  private var billMotif: some View {
+    ZStack {
+      dollarBill(width: 38, opacity: 0.75)
+        .offset(x: trailX, y: trailY)
+        .rotationEffect(.degrees(trailRotation))
+
+      dollarBill(width: 64, opacity: 1)
+        .offset(x: billX, y: billY)
+        .rotationEffect(.degrees(billRotation))
+    }
+    .padding(.top, -10)
+    .padding(.trailing, 18)
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+    .onAppear {
+      guard !reduceMotion else { return }
+      withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) {
+        billPhaseX = true
+      }
+      withAnimation(.easeInOut(duration: 3.4).repeatForever(autoreverses: true)) {
+        billPhaseY = true
+      }
+      withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
+        billPhaseRotation = true
+      }
+      withAnimation(.easeInOut(duration: 3.3).repeatForever(autoreverses: true)) {
+        trailPhaseX = true
+      }
+      withAnimation(.easeInOut(duration: 4.3).repeatForever(autoreverses: true)) {
+        trailPhaseY = true
+      }
+      withAnimation(.easeInOut(duration: 2.9).repeatForever(autoreverses: true)) {
+        trailPhaseRotation = true
+      }
+    }
+  }
+
+  private func dollarBill(width: CGFloat, opacity: Double) -> some View {
+    ZStack {
+      RoundedRectangle(cornerRadius: 8)
+        .fill(Color.beginnerAccentFill)
+      Text("$")
+        .font(.system(size: width * 0.58, weight: .bold))
+        .foregroundStyle(.white)
+    }
+    .frame(width: width, height: width * 36 / 64)
+    .opacity(opacity)
+    .shadow(color: Color.beginnerInk.opacity(0.18), radius: 3, x: 0, y: 2)
+  }
+
+  private var billX: CGFloat { reduceMotion ? 0 : (billPhaseX ? 14 : -14) }
+  private var billY: CGFloat { reduceMotion ? 0 : (billPhaseY ? 10 : -10) }
+  private var billRotation: Double { reduceMotion ? 0 : (billPhaseRotation ? 10 : -10) }
+  private var trailX: CGFloat { reduceMotion ? -54 : (trailPhaseX ? -40 : -68) }
+  private var trailY: CGFloat { reduceMotion ? 30 : (trailPhaseY ? 40 : 20) }
+  private var trailRotation: Double { reduceMotion ? -8 : (trailPhaseRotation ? 8 : -16) }
 
   private var heroTint: Color {
     if totalCents < 0 { return .beginnerDanger }
