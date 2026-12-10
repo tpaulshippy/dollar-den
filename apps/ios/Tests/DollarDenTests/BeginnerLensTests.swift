@@ -447,4 +447,37 @@ final class BeginnerLensTests: XCTestCase {
     XCTAssertEqual(foodSpent, 3_000)
     XCTAssertEqual(store.expungedUnassignedCents, 0)
   }
+
+  /// Wallet removal (beginner wallets card): only a $0 wallet deletes —
+  /// it tombstones (leaves `openAccounts`, drops out of the hero sum),
+  /// while a wallet still holding money refuses and stays open. This is
+  /// the store contract behind the non-default-wallet trash button.
+  func testWalletDeleteOnlyAtZeroBalance() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (store, _) = try await seedStore(dir: dir)
+
+    let emptyOpt = await store.addAccount(
+      kind: .cash, nickname: "Cash", startingBalance: 0)
+    let empty = try XCTUnwrap(emptyOpt)
+    let fundedOpt = await store.addAccount(
+      kind: .banking, subtype: .checking, nickname: "Checking", startingBalance: 5_000)
+    let funded = try XCTUnwrap(fundedOpt)
+
+    // Funded wallet refuses (returns false, remains open).
+    XCTAssertFalse(store.deleteAccount(id: funded))
+    XCTAssertTrue(store.openAccounts.contains { $0.id == funded })
+
+    // $0 wallet deletes and leaves the open set + hero sum.
+    XCTAssertTrue(store.deleteAccount(id: empty))
+    XCTAssertFalse(store.openAccounts.contains { $0.id == empty })
+    XCTAssertNil(store.account(id: empty))
+    let hero = store.openAccounts.reduce(0) {
+      $0 + (store.currentBalance(accountID: $1.id) ?? 0)
+    }
+    XCTAssertEqual(hero, 5_000)
+
+    // Deleting twice is a no-op refusal, not a crash.
+    XCTAssertFalse(store.deleteAccount(id: empty))
+  }
 }

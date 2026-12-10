@@ -374,6 +374,13 @@ public struct DollarDenApp: App {
           kind: .cash, nickname: "Cash", startingBalance: 4_500)
       }
       guard let checkingID, let cashID else { return }
+      // Wallet-delete fixture: pin Cash as the beginner default (stored
+      // default wins over last-used), plus a $0 non-default wallet so
+      // both remove paths (funded-blocked, $0-removable) are reachable.
+      UserDefaults.standard.set(cashID.uuidString, forKey: BeginnerMode.defaultWalletIDKey)
+      if walletID(named: "Old cash") == nil {
+        _ = store.addAccount(kind: .cash, nickname: "Old cash", startingBalance: 0)
+      }
 
       if let incomeCategoryID = store.ensureIncomeCategory(named: "Paycheck") {
         store.addTransaction(
