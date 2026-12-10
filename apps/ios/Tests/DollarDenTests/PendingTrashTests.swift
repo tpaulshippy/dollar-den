@@ -236,6 +236,13 @@ final class PendingTrashTests: XCTestCase {
       payee: "Cash", amountCents: 10_000, isOpeningBalance: true)
     XCTAssertTrue(marker.cleared)
     XCTAssertFalse(marker.isPending)
+    // The didSet funnel heals post-init flips in both directions.
+    var flipped = BudgetTransaction(payee: "Coffee", amountCents: 100)
+    flipped.isOpeningBalance = true
+    XCTAssertTrue(flipped.cleared)
+    var repended = marker
+    repended.cleared = false
+    XCTAssertTrue(repended.cleared)
     // Ordinary rows keep the pending default.
     XCTAssertFalse(BudgetTransaction(payee: "Coffee", amountCents: 100).cleared)
 

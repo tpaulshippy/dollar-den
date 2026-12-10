@@ -68,8 +68,10 @@ final class QueryEngineTests: XCTestCase {
       timeZone: TimeZone(secondsFromGMT: 0), year: 2026, month: 12, day: 15,
       hour: 12))!
     let (store, _) = try await seedStore(dir: dir, month: month)
-    _ = await store.addAccount(kind: .banking, nickname: "AAAA")
-    _ = await store.addAccount(kind: .cash, nickname: "BBBB")
+    // Nonzero starting balances: section totals must exclude the opening
+    // markers (the fuzz oracle below would pass vacuously at 0).
+    _ = await store.addAccount(kind: .banking, nickname: "AAAA", startingBalance: 7_500)
+    _ = await store.addAccount(kind: .cash, nickname: "BBBB", startingBalance: 2_500)
     let accounts = await store.openAccounts
     XCTAssertEqual(accounts.count, 2)
     let payeePool = [
@@ -186,15 +188,18 @@ final class QueryEngineTests: XCTestCase {
       XCTAssertEqual(indexed.totalCents, naive.totalCents, "iter \(iter)")
       XCTAssertEqual(indexed.exclusionReasons, naive.exclusionReasons, "iter \(iter)")
       // Per-day totals are net outflow over the day's items (plan 09 §2 as
-      // corrected: opening markers excluded, income credited negative —
-      // see `BeginnerMath.netOutflowCents`). This fuzz month has no income
-      // group and zero opening balances, so it reduces to the signed sum.
+      // corrected). Independent inline oracle — deliberately NOT the
+      // production helper, so a signing bug can't ratify itself: this fuzz
+      // month has no income group (so no income sign-flips; those are
+      // pinned by the dedicated tests below), splits are all-expense with
+      // children summing to the parent, and transfer legs stay signed —
+      // leaving exactly one correction to the raw signed sum: opening
+      // markers contribute 0.
       for section in indexed.sections {
-        XCTAssertEqual(
-          section.totalCents,
-          section.items.reduce(0) {
-            $0 + BeginnerMath.netOutflowCents($1, incomeCategoryIDs: [])
-          })
+        let expected = section.items.reduce(0) { sum, tx in
+          tx.isOpeningBalance ? sum : sum + tx.amountCents
+        }
+        XCTAssertEqual(section.totalCents, expected)
       }
     }
     // Read-only queries never rebuild the index: the freshness version is
@@ -262,6 +267,31 @@ final class QueryEngineTests: XCTestCase {
         id: "s", title: "Today", items: [split],
         incomeCategoryIDs: [incomeID]).totalCents,
       1_000)
+    // Negative (imported) split parent: children are non-positive and the
+    // total stays the raw signed sum (mirrors `currentBalance` slices).
+    let negativeSplit = BudgetTransaction(
+      payee: "Imported split", amountCents: -3_000,
+      splits: [
+        TransactionSplit(categoryID: incomeID, amountCents: -1_000),
+        TransactionSplit(categoryID: nil, amountCents: -2_000),
+      ])
+    XCTAssertEqual(
+      TransactionSection(
+        id: "s", title: "Today", items: [negativeSplit],
+        incomeCategoryIDs: [incomeID]).totalCents,
+      -3_000)
+    // Positive all-expense split: children sum to the parent (invariance).
+    let expenseSplit = BudgetTransaction(
+      payee: "Expense split", amountCents: 3_000,
+      splits: [
+        TransactionSplit(categoryID: nil, amountCents: 1_000),
+        TransactionSplit(categoryID: nil, amountCents: 2_000),
+      ])
+    XCTAssertEqual(
+      TransactionSection(
+        id: "s", title: "Today", items: [expenseSplit],
+        incomeCategoryIDs: [incomeID]).totalCents,
+      3_000)
   }
 
   /// Engine wiring: `group` derives income-category ids from the context

@@ -301,11 +301,15 @@ public struct TransactionEntrySheet: View {
               .font(.footnote)
               .foregroundStyle(.secondary)
           }
-          Section("Status") {
-            Toggle("Cleared", isOn: $cleared)
-            Text("New entries arrive pending — flip this once confirmed against your statement.")
-              .font(.footnote)
-              .foregroundStyle(.secondary)
+          // Opening markers are always cleared (see the trash-button gate
+          // below) — a toggle here would silently re-clear on save.
+          if !(existing?.isOpeningBalance ?? false) {
+            Section("Status") {
+              Toggle("Cleared", isOn: $cleared)
+              Text("New entries arrive pending — flip this once confirmed against your statement.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
           }
         }
         if isEdit, let existing, existing.transferID == nil,

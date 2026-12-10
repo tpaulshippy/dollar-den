@@ -918,8 +918,7 @@ public enum TransactionQueryEngine {
     _ sorted: [ResolvedRow], query: TransactionQuery, context: TransactionQueryContext
   ) -> [TransactionSection] {
     // Section totals are net outflow: income-group categories sign-flip.
-    let incomeCategoryIDs = Set(
-      context.month.groups.filter(\.isIncomeGroup).flatMap(\.categories).map(\.id))
+    let incomeCategoryIDs = incomeCategoryIDs(in: context.month)
     switch query.groupBy {
     case .day:
       let grouped = Dictionary(grouping: sorted) { row in

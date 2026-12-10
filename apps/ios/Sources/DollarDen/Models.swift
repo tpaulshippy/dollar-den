@@ -257,8 +257,13 @@ public struct BudgetTransaction: Codable, Equatable, Identifiable {
   public var transferAccountID: UUID?
   /// Starting-balance marker (plan 04): the creation opening entry. Excluded
   /// from spend totals and balance deltas (the starting balance itself is the
-  /// baseline); ordinary history/search still see it.
-  public var isOpeningBalance: Bool
+  /// baseline); ordinary history/search still see it. Always cleared (see
+  /// `cleared`): flipping this on heals a pending row via `didSet`.
+  public var isOpeningBalance: Bool {
+    didSet {
+      if isOpeningBalance && !cleared { cleared = true }
+    }
+  }
   /// Split children (plan 08): `nil`/empty = unsplit. Children carry their
   /// own category + amount (+ optional note); the parent amount always
   /// equals Σ children (store-enforced), the parent category is forced nil
@@ -2125,7 +2130,11 @@ public enum BeginnerMath {
   /// amount (expenses positive; transfer-in legs and imported income
   /// negative), and split parents fan out per child slice. Opening-balance
   /// markers contribute 0 — the starting balance is the baseline, never a
-  /// delta (see `BudgetTransaction.isOpeningBalance`). Pure.
+  /// delta (see `BudgetTransaction.isOpeningBalance`). Liveness-agnostic:
+  /// callers scope-filter (register totals take alive rows; trash sections
+  /// total trashed rows as before). The split branch intentionally mirrors
+  /// `currentBalance` — splits on transfer legs are refused at every entry
+  /// point, so no transfer case arises there. Pure.
   public static func netOutflowCents(
     _ tx: BudgetTransaction, incomeCategoryIDs: Set<UUID>
   ) -> Int {
