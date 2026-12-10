@@ -305,6 +305,21 @@ private struct BeginnerToast {
   var canUndo: Bool
 }
 
+/// Wallet-removal dialog state: confirm (zero balance, destructive allowed),
+/// blocked (non-zero balance, informational only), or failed (store refused).
+private enum WalletRemoval {
+  case confirm(Account)
+  case blocked(Account)
+  case failed(Account)
+
+  var account: Account {
+    switch self {
+    case .confirm(let account), .blocked(let account), .failed(let account):
+      return account
+    }
+  }
+}
+
 // MARK: - Home
 
 public struct BeginnerHomeView: View {
@@ -326,6 +341,8 @@ public struct BeginnerHomeView: View {
   @State private var toastGeneration = 0
   /// History entry awaiting delete confirmation (long-press / VoiceOver).
   @State private var pendingDelete: BudgetTransaction?
+  /// Wallet awaiting removal confirmation (trash button on non-default rows).
+  @State private var walletRemoval: WalletRemoval?
   /// Dollar-bill wander phases (hero decoration): independent autoreversing
   /// toggles per axis so the path meanders instead of looping mechanically.
   /// The trailing bill runs its own phases at different durations.
@@ -465,6 +482,23 @@ public struct BeginnerHomeView: View {
     return "\(signed) · \(title) · \(walletNickname(for: tx)) · \(dateText)"
   }
 
+  /// Wallet-removal dialog message by state. Amounts go through `masked`
+  /// so discreet mode never leaks a balance into the dialog.
+  private func walletRemovalMessage(_ removal: WalletRemoval) -> String {
+    switch removal {
+    case .confirm:
+      return "Its logged entries stay in your history."
+    case .blocked(let account):
+      let balance = walletBalances[account.id] ?? 0
+      if balance < 0 {
+        return "\(account.nickname) is \(masked(-balance)) below zero. Bring it to $0 here, or move it in the full version."
+      }
+      return "\(account.nickname) still has \(masked(balance)). Spend it to $0 here, or move it in the full version."
+    case .failed:
+      return "That wallet can't be removed right now."
+    }
+  }
+
   // MARK: Body
 
   public var body: some View {
@@ -519,6 +553,37 @@ public struct BeginnerHomeView: View {
     } message: {
       if let tx = pendingDelete {
         Text(deleteSummary(tx))
+      }
+    }
+    .confirmationDialog(
+      walletRemoval.map { "Remove \($0.account.nickname)?" } ?? "",
+      isPresented: Binding(
+        get: { walletRemoval != nil },
+        set: { if !$0 { walletRemoval = nil } }),
+      titleVisibility: .visible
+    ) {
+      if let removal = walletRemoval {
+        switch removal {
+        case .confirm(let account):
+          Button("Remove wallet", role: .destructive) {
+            if store.deleteAccount(id: account.id) {
+              walletRemoval = nil
+              beginnerAnnounce("Wallet removed. \(account.nickname)")
+            } else {
+              // Store refused (balance moved from $0, etc.) — fall back to
+              // the informational dialog instead of silently doing nothing.
+              walletRemoval = .failed(account)
+              beginnerAnnounce("That wallet can't be removed right now.")
+            }
+          }
+          Button("Cancel", role: .cancel) { walletRemoval = nil }
+        case .blocked, .failed:
+          Button("Got it") { walletRemoval = nil }
+        }
+      }
+    } message: {
+      if let removal = walletRemoval {
+        Text(walletRemovalMessage(removal))
       }
     }
     .task(id: toastGeneration) {
@@ -1142,49 +1207,70 @@ public struct BeginnerHomeView: View {
       }
 
       ForEach(Array(beginnerWallets.enumerated()), id: \.element.id) { index, wallet in
-        Button {
-          defaultWalletIDString = wallet.id.uuidString
-          beginnerAnnounce(
-            "\(wallet.nickname) is now your default wallet.")
-        } label: {
-          HStack(spacing: 10) {
-            BeginnerIconTile(
-              symbol: BeginnerWalletKind.rowSymbol(for: wallet),
-              tint: Color.beginnerMuted)
-            VStack(alignment: .leading, spacing: 1) {
-              HStack(spacing: 6) {
-                Text(wallet.nickname)
-                  .font(.subheadline.bold())
-                  .foregroundStyle(Color.beginnerInk)
-                  .lineLimit(2)
-                if wallet.id == defaultWalletID {
-                  Text("Default")
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                      RoundedRectangle(cornerRadius: 6)
-                        .fill(Color.beginnerInset))
-                    .foregroundStyle(Color.beginnerMuted)
+        HStack(spacing: 8) {
+          Button {
+            defaultWalletIDString = wallet.id.uuidString
+            beginnerAnnounce(
+              "\(wallet.nickname) is now your default wallet.")
+          } label: {
+            HStack(spacing: 10) {
+              BeginnerIconTile(
+                symbol: BeginnerWalletKind.rowSymbol(for: wallet),
+                tint: Color.beginnerMuted)
+              VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                  Text(wallet.nickname)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Color.beginnerInk)
+                    .lineLimit(2)
+                  if wallet.id == defaultWalletID {
+                    Text("Default")
+                      .font(.caption2.bold())
+                      .padding(.horizontal, 6)
+                      .padding(.vertical, 2)
+                      .background(
+                        RoundedRectangle(cornerRadius: 6)
+                          .fill(Color.beginnerInset))
+                      .foregroundStyle(Color.beginnerMuted)
+                  }
                 }
+                Text(BeginnerWalletKind.ofAccount(wallet).title)
+                  .font(.caption)
+                  .foregroundStyle(Color.beginnerMuted)
+                  .lineLimit(1)
               }
-              Text(BeginnerWalletKind.ofAccount(wallet).title)
-                .font(.caption)
-                .foregroundStyle(Color.beginnerMuted)
+              Spacer()
+              Text(masked(walletBalances[wallet.id] ?? 0))
+                .font(.subheadline)
+                .monospacedDigit()
+                .foregroundStyle(Color.beginnerInk)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
             }
-            Spacer()
-            Text(masked(walletBalances[wallet.id] ?? 0))
-              .font(.subheadline)
-              .monospacedDigit()
-              .foregroundStyle(Color.beginnerInk)
+            .padding(.vertical, 4)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
           }
-          .padding(.vertical, 4)
-          .frame(minHeight: 44)
-          .contentShape(Rectangle())
+          .buttonStyle(.plain)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .accessibilityLabel(walletAccessibilityLabel(wallet))
+          .accessibilityHint("Use as the default wallet for your next entry")
+
+          if wallet.id != defaultWalletID {
+            Button {
+              let balance = walletBalances[wallet.id] ?? 0
+              walletRemoval = balance == 0 ? .confirm(wallet) : .blocked(wallet)
+            } label: {
+              Image(systemName: "trash")
+                .font(.body)
+                .foregroundStyle(Color.beginnerMuted)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove \(wallet.nickname) wallet")
+          }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(walletAccessibilityLabel(wallet))
-        .accessibilityHint("Use as the default wallet for your next entry")
 
         if index != beginnerWallets.count - 1 {
           Divider().foregroundStyle(Color.beginnerMuted.opacity(0.35))
@@ -1213,7 +1299,7 @@ public struct BeginnerHomeView: View {
     if wallet.id == defaultWalletID {
       return "\(wallet.nickname), \(kind), \(balance). Default wallet."
     }
-    return "\(wallet.nickname), \(kind), \(balance). Double tap to make default."
+    return "\(wallet.nickname), \(kind), \(balance). Double tap to make default. Remove available."
   }
 
   // MARK: Graduate (quiet, bottom only)
@@ -1816,12 +1902,17 @@ private struct BeginnerQuickLogSheet: View {
         .textFieldStyle(.roundedBorder)
         .accessibilityLabel(kind == .income ? "Note, optional" : "Add a note, optional")
 
-      Button("Review") { step = .confirm }
-        .buttonStyle(.borderedProminent)
+      Button { step = .confirm } label: {
+        Text("Review")
+          .padding(.vertical, 14)
+          .padding(.horizontal, 24)
+          .frame(maxWidth: .infinity)
+      }
+      .buttonStyle(.borderedProminent)
         .tint(Color.beginnerAccentFill)
         .font(.title3.bold())
         .frame(maxWidth: .infinity)
-        .frame(minHeight: 64)
+        .frame(minHeight: 80)
         .disabled(!canReview)
         .accessibilityHint(canReview ? "Review this entry before adding it" : "Enter an amount first")
     }
@@ -1891,12 +1982,17 @@ private struct BeginnerQuickLogSheet: View {
           .fixedSize(horizontal: false, vertical: true)
       }
 
-      Button("Yes, add it") { save() }
-        .buttonStyle(.borderedProminent)
+      Button { save() } label: {
+        Text("Yes, add it")
+          .padding(.vertical, 16)
+          .padding(.horizontal, 24)
+          .frame(maxWidth: .infinity)
+      }
+      .buttonStyle(.borderedProminent)
         .tint(Color.beginnerAccentFill)
         .font(.title3.bold())
         .frame(maxWidth: .infinity)
-        .frame(minHeight: 72)
+        .frame(minHeight: 88)
         .disabled(amountCents == nil || resolvedWallet == nil)
 
       Button("Back") { step = .entry }

@@ -62,14 +62,22 @@ public struct MonthlyPlanView: View {
   @StateObject private var router: DenRouter
   /// Beginner lens (#26): device-local flag + one-time materialization.
   /// Resolved once on first launch (fresh installs start in Beginner;
-  /// existing households keep the full app), then the stored flag wins —
-  /// including an explicit graduate.
+  /// existing households keep the full app). After initialization the
+  /// stored flag is authoritative AND reactive: both Graduate and the
+  /// Settings "Beginner mode" toggle switch the root immediately, with
+  /// no relaunch.
   @AppStorage(BeginnerMode.storageKey) private var beginnerFlag = false
   @AppStorage(BeginnerMode.initializedKey) private var beginnerInitialized = false
-  /// Lens choice frozen at init (store is already loaded by then): a
-  /// sync landing between first render and the materialize task can
-  /// never flip the root mid-onboarding and destroy view state.
+  /// Pre-materialization window only: the lens choice frozen at init
+  /// (store is already loaded by then), used until the materialize task
+  /// stores it — a sync landing in that window can never flip the root
+  /// mid-onboarding and destroy view state.
   @State private var beginnerFrozen: Bool
+
+  /// Effective lens: stored flag once initialized, frozen value before.
+  private var beginnerResolved: Bool {
+    beginnerInitialized ? beginnerFlag : beginnerFrozen
+  }
 
   public init(
     store: BudgetStore, outbox: OutboxStore, session: SessionManager,
@@ -98,10 +106,13 @@ public struct MonthlyPlanView: View {
 
   public var body: some View {
     Group {
-      if beginnerFrozen {
+      if beginnerResolved {
         BeginnerHomeView(
           store: store,
           onGraduate: {
+            // Flag flips the root once initialized; also clear the frozen
+            // value so a graduate tapped inside the pre-materialization
+            // window still switches immediately.
             beginnerFlag = false
             beginnerFrozen = false
           })

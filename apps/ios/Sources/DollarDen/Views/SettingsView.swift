@@ -32,6 +32,11 @@ public struct SettingsView: View {
   @State private var syncFailed = false
   @State private var syncing = false
   @State private var signOutError: String?
+  /// Beginner lens (#26): return to Beginner mode from the full app.
+  /// Turning on also materializes the initialized flag (the root gate
+  /// honors the stored choice reactively — no relaunch needed).
+  @AppStorage(BeginnerMode.storageKey) private var beginnerMode = false
+  @AppStorage(BeginnerMode.initializedKey) private var beginnerInitialized = false
   /// Devices enrollment presents as a sheet (its own NavigationStack with
   /// Done), never as a push: the Settings list already lives one level deep
   /// (tab → Settings, or More → Settings on compact widths), so pushing
@@ -289,6 +294,21 @@ public struct SettingsView: View {
             .accessibilityLabel("App version \(Self.appVersion)")
         }
         Section("Display & Motion") {
+          Toggle(
+            isOn: Binding(
+              get: { beginnerMode },
+              set: { newValue in
+                beginnerMode = newValue
+                if newValue { beginnerInitialized = true }
+              })
+          ) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Beginner mode")
+              Text("A simpler home screen for your first budget.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+          }
           DisplayBadgeRow(
             icon: "textformat.size", title: "Larger Text",
             active: sizeCategory.isAccessibilityCategory,
