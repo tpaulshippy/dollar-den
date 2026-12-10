@@ -1306,16 +1306,17 @@ public enum ActivityListParser {
     var skippedNoDate = 0
     var skippedAmount = 0
 
-    func finish(_ draft: Draft?) {
-      guard let d = draft, !d.payee.isEmpty else { return }
+    // Returns true when the draft was dropped for having no date, so the
+    // caller can count it. (Counting inside here tripped the compiler's
+    // dead-code analysis into treating the counter as a constant 0.)
+    func finish(_ draft: Draft?) -> Bool {
+      guard let d = draft, !d.payee.isEmpty else { return false }
       // Same rule as CSV/OFX: an undated row is skipped, never stamped with
       // "today" (that would also make its id change tomorrow and break
       // dedupe outside the fuzzy window).
-      guard d.date != nil else {
-        skippedNoDate += 1
-        return
-      }
+      guard d.date != nil else { return true }
       drafts.append(d)
+      return false
     }
 
     // Date-group headers precede their items in many apps ("November 29"
@@ -1358,7 +1359,7 @@ public enum ActivityListParser {
         continue
       }
       if let tail = LineScan.moneyTail(line), LineScan.hasLetters(tail.prefix, minimum: 2) {
-        finish(current)
+        if finish(current) { skippedNoDate += 1 }
         // Card-app perspective: a refund prints negative, a payment in with
         // "+"; DR is the only unambiguous "money out" marker.
         let cents: Int
@@ -1390,7 +1391,7 @@ public enum ActivityListParser {
         continue
       }
     }
-    finish(current)
+    if finish(current) { skippedNoDate += 1 }
 
     var rows: [ImportedRow] = []
     var fidCounts: [String: Int] = [:]
