@@ -1,0 +1,122 @@
+#if os(macOS)
+  import AppKit
+  import Foundation
+  import SwiftUI
+  import XCTest
+
+  @testable import DollarDen
+
+  /// PR proof shots for document import. Synthetic data only — no real
+  /// statement ever reaches a screenshot. Runs only with
+  /// `DD_IMPORT_SHOTS=1`, and writes outside the repo.
+  @MainActor
+  final class ImportScreenshots: XCTestCase {
+    private func row(_ day: Int, _ payee: String, _ cents: Int, memo: String = "") -> ImportedRow {
+      var comps = DateComponents()
+      comps.year = 2026
+      comps.month = 11
+      comps.day = day
+      comps.hour = 12
+      return ImportedRow(
+        date: Calendar.current.date(from: comps) ?? Date(),
+        payee: payee, amountCents: cents, memo: memo,
+        financialID: "shot:\(day):\(cents)")
+    }
+
+    private func statementResult(mismatch: Bool) -> DocumentImportResult {
+      let rows = [
+        row(3, "Corner Cafe", 450, memo: "Ref 1001"),
+        row(5, "Book Nook", 2_500, memo: "Ref 1002"),
+        row(9, "City Transit", 1_869, memo: "Ref 1003"),
+        row(12, "Home Supply", 10_000, memo: "Ref 1004"),
+        row(14, "Return — Home Supply", -2_000, memo: "MERCHANDISE RETURN"),
+      ]
+      let checks = [
+        StatementCheck(
+          label: "Statement math (previous + purchases − payments − credits)",
+          printedCents: 62_819, parsedCents: 62_819, matches: true),
+        StatementCheck(
+          label: "Purchases and Other Debits total",
+          printedCents: 14_819, parsedCents: mismatch ? 13_819 : 14_819,
+          matches: !mismatch),
+        StatementCheck(
+          label: "Other Credits total",
+          printedCents: -2_000, parsedCents: -2_000, matches: true),
+      ]
+      let header = StatementHeader(
+        newBalanceCents: 62_819, previousBalanceCents: 100_000,
+        purchasesCents: 14_819, paymentsCents: -50_000, creditsCents: -2_000)
+      let text = """
+        November 2026 Statement   11/1/2026 - 11/30/2026   Page 1 of 2
+        New Balance $628.19   Activity Summary
+        Previous Balance + $1,000.00
+        Payments - $500.00 CR
+        Other Credits - $20.00 CR
+        Purchases + $148.19
+        11/03 11/01 1001 CORNER CAFE MAIN ST   $4.50
+        11/05 11/04 1002 BOOK NOOK DOWNTOWN   $25.00
+        11/09 11/08 1003 CITY TRANSIT   $18.69
+        11/12 11/10 1004 HOME SUPPLY   $100.00
+        11/14 11/13 1005 HOME SUPPLY   $20.00CR
+        """
+      return DocumentImportResult(
+        kind: .statement, rows: rows, checks: checks, header: header,
+        notes: ["Payments are not itemized in this document — add it by hand if you track it."],
+        text: text)
+    }
+
+    private func png(_ view: some View, width: CGFloat = 390, named name: String) throws {
+      let renderer = ImageRenderer(content: view.frame(width: width))
+      renderer.scale = 2
+      guard let cgImage = renderer.cgImage else {
+        XCTFail("ImageRenderer produced no image for \(name)")
+        return
+      }
+      let rep = NSBitmapImageRep(cgImage: cgImage)
+      guard let data = rep.representation(using: .png, properties: [:]) else {
+        XCTFail("PNG encoding failed for \(name)")
+        return
+      }
+      let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "dd-import-shots", isDirectory: true)
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      let url = dir.appendingPathComponent(name)
+      try data.write(to: url)
+      print("SCREENSHOT \(url.path)")
+    }
+
+    private func card(_ view: some View, background: Color) -> some View {
+      view
+        .padding(16)
+        .background(background)
+    }
+
+    func testImportScreenshots() throws {
+      guard ProcessInfo.processInfo.environment["DD_IMPORT_SHOTS"] == "1" else {
+        throw XCTSkip("Set DD_IMPORT_SHOTS=1 to render PR proof shots.")
+      }
+      let ok = statementResult(mismatch: false)
+      let bad = statementResult(mismatch: true)
+
+      // Dark first: a light `preferredColorScheme` poisons later renders.
+      try png(
+        card(DocumentReconciliationPanel(result: ok), background: Color.black)
+          .environment(\.colorScheme, .dark),
+        named: "reconcile-dark.png")
+      try png(
+        card(DocumentReconciliationPanel(result: ok), background: Color.white)
+          .preferredColorScheme(.light),
+        named: "reconcile-light.png")
+      try png(
+        card(DocumentReconciliationPanel(result: bad), background: Color.white)
+          .preferredColorScheme(.light),
+        named: "reconcile-mismatch-light.png")
+      try png(
+        card(
+          DocumentReadTextDisclosure(text: ok.text),
+          background: Color.white
+        ).preferredColorScheme(.light),
+        named: "read-text-light.png")
+    }
+  }
+#endif

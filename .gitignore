@@ -28,3 +28,6 @@ node_modules/
 
 # SPM scratch at repo root (lane-local manifests)
 /.build/
+
+# Local, never-committed statement fixtures (real bank data)
+.statements/
