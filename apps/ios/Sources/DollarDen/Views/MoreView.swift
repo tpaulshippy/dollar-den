@@ -49,7 +49,7 @@ public struct MoreView: View {
             Label {
               VStack(alignment: .leading, spacing: 2) {
                 Text("Debts")
-                Text("Payoff plan, what-if, Baby Steps")
+                Text("Payoff plan, what-if, Milestones")
                   .font(.caption)
                   .foregroundStyle(.secondary)
               }
@@ -59,7 +59,7 @@ public struct MoreView: View {
             }
           }
           .accessibilityLabel("Debts")
-          .accessibilityHint("Show the payoff strategy, what-if payments, and Baby Steps")
+          .accessibilityHint("Show the payoff strategy, what-if payments, and Milestones")
           NavigationLink(value: MoreDestination.insights) {
             Label {
               VStack(alignment: .leading, spacing: 2) {
