@@ -387,16 +387,6 @@ public struct TodayView: View {
               .accessibilityHint("Dismiss the welcome card")
           }
         }
-        ToolbarItem(placement: .secondaryAction) {
-          Button {
-            withMotion { discreet.toggle() }
-          } label: {
-            Image(systemName: discreet ? "eye.slash" : "eye")
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel(discreet ? "Show amounts" : "Hide amounts")
-          .accessibilityHint("Discreet mode masks money on this screen")
-        }
         ToolbarItem(placement: .primaryAction) {
           // Global + (plan 03): Today gets the same amount-first entry as
           // Track so logging never requires a tab switch.
@@ -409,6 +399,43 @@ public struct TodayView: View {
           }
           .accessibilityLabel("Add transaction")
           .accessibilityHint("Log spending quickly. More options for transfer, split, check.")
+        }
+        // Today display options as an explicit ellipsis Menu in
+        // .primaryAction, so it renders as the second element of the
+        // top-right pill next to "+". (A lone .secondaryAction icon is
+        // collapsed by the system into its own "…" overflow — tapping it
+        // surfaced one cryptic icon-only item and read as dead. Both
+        // items here are narrow icons, so two primary actions don't
+        // crowd like MonthlyPlanView's textual menu would.) Invariant-
+        // label Toggles: the label never flips, the system switch/
+        // checkmark carries the on-state ("Hide amounts" on = amounts
+        // hidden). The work-hours toggle shares its @AppStorage with
+        // the hero button, which stays (the hero is where the work-
+        // hours line appears); it is gated off in welcome state, where
+        // the hero doesn't render and the toggle would be inert.
+        ToolbarItem(placement: .primaryAction) {
+          Menu {
+            Toggle(
+              isOn: Binding(
+                get: { discreet },
+                set: { newValue in withMotion { discreet = newValue } })
+            ) {
+              Label("Hide amounts", systemImage: "eye.slash")
+            }
+            if !showWelcome {
+              Toggle(
+                isOn: Binding(
+                  get: { showWorkHours },
+                  set: { newValue in withMotion { showWorkHours = newValue } })
+              ) {
+                Label("Show work hours", systemImage: "clock")
+              }
+            }
+          } label: {
+            Image(systemName: "ellipsis")
+          }
+          .accessibilityLabel("Today options")
+          .accessibilityHint("Display options for Today")
         }
       }
       .sheet(isPresented: $showingQuickAdd) {
@@ -627,7 +654,7 @@ public struct TodayView: View {
         .font(.footnote)
         .foregroundStyle(status == .over ? .red : .secondary)
         .fixedSize(horizontal: false, vertical: true)
-      if showWorkHours, hourlyWageCents > 0 {
+      if showWorkHours, !discreet, hourlyWageCents > 0 {
         Text("That's ≈ \(workHours(cents: hero.day)) of work — money keeps you free.")
           .font(.caption)
           .foregroundStyle(.secondary)
@@ -653,6 +680,8 @@ public struct TodayView: View {
           Text(showWorkHours ? "Hide work hours" : "Show work hours")
             .font(.caption.bold())
             .foregroundStyle(.secondary)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(showWorkHours ? "Hide work-hours equivalent" : "Show work-hours equivalent")
