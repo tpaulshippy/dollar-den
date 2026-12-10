@@ -625,7 +625,7 @@ public enum CSVParser {
       t.rangeOfCharacter(from: CharacterSet(charactersIn: "0123456789.").inverted) == nil
     else { return nil }
     guard let d = Decimal(string: t), !d.isNaN else { return nil }
-    var scaled = d * 100
+    let scaled = d * 100
     var rounded = Decimal()
     var mut = scaled
     NSDecimalRound(&rounded, &mut, 0, .plain)
