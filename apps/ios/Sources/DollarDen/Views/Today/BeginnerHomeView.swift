@@ -324,6 +324,8 @@ public struct BeginnerHomeView: View {
   @State private var showingGraduate = false
   @State private var toast: BeginnerToast?
   @State private var toastGeneration = 0
+  /// History entry awaiting delete confirmation (long-press / VoiceOver).
+  @State private var pendingDelete: BudgetTransaction?
   /// Dollar-bill wander phases (hero decoration): independent autoreversing
   /// toggles per axis so the path meanders instead of looping mechanically.
   /// The trailing bill runs its own phases at different durations.
@@ -450,6 +452,19 @@ public struct BeginnerHomeView: View {
     return store.accounts.first(where: { $0.id == accountID })?.nickname ?? "No wallet"
   }
 
+  /// One-line summary for the delete confirmation and its announcement:
+  /// signed amount · payee · wallet · date (amount masked when discreet).
+  private func deleteSummary(_ tx: BudgetTransaction) -> String {
+    let isIncome = BeginnerMath.isIncomeTransaction(
+      tx, incomeCategoryIDs: incomeCategoryIDs)
+    let payeeText = tx.payee.trimmingCharacters(in: .whitespacesAndNewlines)
+    let title = payeeText.isEmpty ? (isIncome ? "Income" : "Spending") : payeeText
+    let amount = masked(abs(tx.amountCents))
+    let signed = discreet ? amount : "\(isIncome ? "+" : "−")\(amount)"
+    let dateText = tx.date.formatted(.dateTime.month(.abbreviated).day())
+    return "\(signed) · \(title) · \(walletNickname(for: tx)) · \(dateText)"
+  }
+
   // MARK: Body
 
   public var body: some View {
@@ -482,6 +497,29 @@ public struct BeginnerHomeView: View {
     }
     .sheet(isPresented: $showingGraduate) {
       BeginnerGraduateSheet(onConfirm: onGraduate)
+    }
+    .confirmationDialog(
+      "Delete this entry?",
+      isPresented: Binding(
+        get: { pendingDelete != nil },
+        set: { if !$0 { pendingDelete = nil } }),
+      titleVisibility: .visible
+    ) {
+      Button("Delete entry", role: .destructive) {
+        if let tx = pendingDelete {
+          let summary = deleteSummary(tx)
+          // Expunge (not trash) is permanent and syncs, and reverses the
+          // derived wallet balance — same path as the 10s Undo toast.
+          store.expungeTransaction(id: tx.id)
+          pendingDelete = nil
+          beginnerAnnounce("Entry deleted. \(summary)")
+        }
+      }
+      Button("Cancel", role: .cancel) { pendingDelete = nil }
+    } message: {
+      if let tx = pendingDelete {
+        Text(deleteSummary(tx))
+      }
     }
     .task(id: toastGeneration) {
       guard let current = toast else { return }
@@ -806,28 +844,62 @@ public struct BeginnerHomeView: View {
     let signed = discreet ? amount : "\(isIncome ? "+" : "−")\(amount)"
     let dateText = tx.date.formatted(.dateTime.month(.abbreviated).day())
     let icon = BeginnerEntryIcon.history(payee: title, isIncome: isIncome)
-    return HStack(spacing: 10) {
-      BeginnerIconTile(
-        symbol: icon.symbol,
-        tint: icon.tinted ? Color.beginnerAccent : Color.beginnerMuted)
-      VStack(alignment: .leading, spacing: 1) {
-        Text(title)
-          .font(.body)
+    return HStack(spacing: 8) {
+      // Row content (icon, payee, amount) reads as one VoiceOver element;
+      // the trash button to its right stays a separate element.
+      HStack(spacing: 10) {
+        BeginnerIconTile(
+          symbol: icon.symbol,
+          tint: icon.tinted ? Color.beginnerAccent : Color.beginnerMuted)
+        VStack(alignment: .leading, spacing: 1) {
+          Text(title)
+            .font(.body)
+            .foregroundStyle(Color.beginnerInk)
+            .lineLimit(2)
+          Text("\(wallet) · \(dateText)")
+            .font(.caption)
+            .foregroundStyle(Color.beginnerMuted)
+            .lineLimit(1)
+        }
+        Spacer()
+        Text(signed)
+          .font(.subheadline)
+          .monospacedDigit()
           .foregroundStyle(Color.beginnerInk)
-          .lineLimit(2)
-        Text("\(wallet) · \(dateText)")
-          .font(.caption)
-          .foregroundStyle(Color.beginnerMuted)
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
       }
-      Spacer()
-      Text(signed)
-        .font(.subheadline)
-        .monospacedDigit()
-        .foregroundStyle(Color.beginnerInk)
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(
+        "\(title), \(isIncome ? "plus" : "minus") \(amount), \(wallet), \(dateText).")
+      .accessibilityHint("Delete available.")
+      .accessibilityAction(named: "Delete") {
+        pendingDelete = tx
+      }
+
+      // Visible delete affordance (long-press alone was too hidden):
+      // quiet muted trash icon, 44pt target, same confirmation as below.
+      Button {
+        pendingDelete = tx
+      } label: {
+        Image(systemName: "trash")
+          .font(.body)
+          .foregroundStyle(Color.beginnerMuted)
+          .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Delete \(title) entry")
     }
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel(
-      "\(title), \(isIncome ? "plus" : "minus") \(amount), \(wallet), \(dateText).")
+    // Long-press also deletes (same confirmation). A List-based swipe
+    // would fight the ScrollView card design.
+    .contextMenu {
+      Button(role: .destructive) {
+        pendingDelete = tx
+      } label: {
+        Label("Delete", systemImage: "trash")
+      }
+    }
   }
 
   // MARK: Goals card
@@ -1692,7 +1764,7 @@ private struct BeginnerQuickLogSheet: View {
               }
             }
             .padding(.horizontal, 12)
-            .frame(minHeight: 48)
+            .frame(minHeight: 56)
             .contentShape(Rectangle())
             .background(
               RoundedRectangle(cornerRadius: 10)
@@ -1747,9 +1819,9 @@ private struct BeginnerQuickLogSheet: View {
       Button("Review") { step = .confirm }
         .buttonStyle(.borderedProminent)
         .tint(Color.beginnerAccentFill)
-        .font(.subheadline.bold())
+        .font(.title3.bold())
         .frame(maxWidth: .infinity)
-        .frame(minHeight: 52)
+        .frame(minHeight: 64)
         .disabled(!canReview)
         .accessibilityHint(canReview ? "Review this entry before adding it" : "Enter an amount first")
     }
@@ -1777,7 +1849,7 @@ private struct BeginnerQuickLogSheet: View {
       }
       .foregroundStyle(selected ? Color.beginnerAccent : Color.beginnerInk)
       .padding(.horizontal, 12)
-      .frame(minHeight: 44)
+      .frame(minHeight: 52)
       .frame(maxWidth: .infinity)
       .background(
         RoundedRectangle(cornerRadius: 10)
@@ -1822,16 +1894,17 @@ private struct BeginnerQuickLogSheet: View {
       Button("Yes, add it") { save() }
         .buttonStyle(.borderedProminent)
         .tint(Color.beginnerAccentFill)
-        .font(.subheadline.bold())
+        .font(.title3.bold())
         .frame(maxWidth: .infinity)
-        .frame(minHeight: 52)
+        .frame(minHeight: 72)
         .disabled(amountCents == nil || resolvedWallet == nil)
 
       Button("Back") { step = .entry }
-        .font(.footnote)
+        .font(.headline)
         .foregroundStyle(Color.beginnerMuted)
         .buttonStyle(.plain)
-        .frame(minHeight: 44)
+        .frame(maxWidth: .infinity)
+        .frame(minHeight: 56)
     }
   }
 
