@@ -402,4 +402,49 @@ final class BeginnerLensTests: XCTestCase {
     let deletedFood = store.deleteCategory(id: food)
     XCTAssertNotNil(deletedFood)
   }
+
+  /// Beginner history delete (same expunge path as Undo): deleting a
+  /// logged income or spending row reverses the derived wallet balance
+  /// exactly; categorized spend stays in the historical category total
+  /// (permanent-delete semantics app-wide), uncategorized spend moves
+  /// to the expunge ledger so summary totals are invariant.
+  func testBeginnerDeleteReversesWalletForIncomeAndSpending() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (store, _) = try await seedStore(dir: dir)
+
+    let walletOpt = await store.addAccount(
+      kind: .cash, nickname: "Cash", startingBalance: 10_000)
+    let wallet = try XCTUnwrap(walletOpt)
+    let incomeCatOpt = await store.ensureIncomeCategory(named: "Paycheck")
+    let incomeCat = try XCTUnwrap(incomeCatOpt)
+    let groupOpt = await store.addGroup(name: "Food")
+    let group = try XCTUnwrap(groupOpt)
+    let foodOpt = await store.addCategory(groupID: group, name: "Groceries")
+    let food = try XCTUnwrap(foodOpt)
+
+    // Mistyped income: delete it, wallet returns to the starting balance.
+    let income = BudgetTransaction(
+      date: day(9), payee: "Employer", categoryID: incomeCat, amountCents: 5_000,
+      cleared: true, accountID: wallet)
+    await store.addTransaction(income)
+    XCTAssertEqual(store.currentBalance(accountID: wallet), 15_000)
+    await store.expungeTransaction(id: income.id)
+    XCTAssertEqual(store.currentBalance(accountID: wallet), 10_000)
+    XCTAssertFalse(store.transactions.contains { $0.id == income.id })
+
+    // Mistyped categorized spend: wallet reverses, category spent stays
+    // historical (matches permanent-delete semantics everywhere).
+    let spend = BudgetTransaction(
+      date: day(9), payee: "Store", categoryID: food, amountCents: 3_000,
+      cleared: true, accountID: wallet)
+    await store.addTransaction(spend)
+    XCTAssertEqual(store.currentBalance(accountID: wallet), 7_000)
+    await store.expungeTransaction(id: spend.id)
+    XCTAssertEqual(store.currentBalance(accountID: wallet), 10_000)
+    let foodSpent = store.month.groups.flatMap(\.categories)
+      .first(where: { $0.id == food })?.spent
+    XCTAssertEqual(foodSpent, 3_000)
+    XCTAssertEqual(store.expungedUnassignedCents, 0)
+  }
 }
