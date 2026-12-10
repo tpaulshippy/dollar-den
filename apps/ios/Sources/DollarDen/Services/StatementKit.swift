@@ -215,9 +215,10 @@ enum LineScan {
   // read as money. Parentheses, a leading sign before `$`, and a trailing
   // minus all appear in real statements and survive here; magnitude/sign are
   // resolved by `moneyToken`, which delegates the numeric read to the same
-  // locale-tolerant `moneyCell` the CSV importer uses. `[>›»]` is the card-app
-  // chevron ("$62.15 >") — Vision reads it, and an anchored read would drop
-  // those rows.
+  // `moneyCell` the CSV importer uses (grouped thousands are handled there;
+  // continental decimal commas are NOT recognized by these grammars yet).
+  // `[>›»]` is the card-app chevron ("$62.15 >") — Vision reads it, and an
+  // anchored read would drop those rows.
   static let moneyTailRE = LineRegex(
     #"(?:^|\s)(\(?[+\-]?\s*[$]\s*[+\-]?\s*[0-9][0-9,]*(?:[.][0-9]{1,2})?\)?-?|\(?[+\-]?\s*[0-9][0-9,]*[.][0-9]{1,2}\)?-?)\s*(CR|DR)?\s*[>›»]?\s*$"#)
   static let anyMoneyRE = LineRegex(
@@ -225,8 +226,20 @@ enum LineScan {
   static let anyDateRE = LineRegex(#"([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})"#)
   static let dateLeadRE = LineRegex(
     #"^[ \t]*([0-9]{1,2})/([0-9]{1,2})(?:/([0-9]{2,4}))?[ \t]+(\S.*)$"#)
+  /// Month-name lead ("Nov 13 …", "Nov. 13, 2026 …"): bank statements use
+  /// these at least as often as slash dates, and dropping them lost rows.
+  static let monthLeadRE = LineRegex(
+    #"^[ \t]*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[.]?[ \t]+([0-9]{1,2})(?:,?[ \t]*([0-9]{2,4}))?[ \t]+(\S.*)$"#)
+  /// ISO lead ("2026-11-13 …").
+  static let isoLeadRE = LineRegex(
+    #"^[ \t]*([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})[ \t]+(\S.*)$"#)
   static let monthDateRE = LineRegex(
     #"^[ \t]*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[.]?[ \t]+([0-9]{1,2})(?:,?[ \t]*([0-9]{4}))?[ \t]*$"#)
+  static let slashDateRE = LineRegex(
+    #"^[ \t]*([0-9]{1,2})/([0-9]{1,2})(?:/([0-9]{2,4}))?[ \t]*$"#)
+  static let monthNameAnywhereRE = LineRegex(
+    #"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[.]?[ \t]+([0-9]{1,2})(?:,?[ \t]*([0-9]{2,4}))?\b"#)
+  static let anyDate2RE = LineRegex(#"([0-9]{1,2})/([0-9]{1,2})/([0-9]{2})\b"#)
   static let pureMoneyRE = LineRegex(#"^[+\-]?[$]?[0-9][0-9,]*[.][0-9]{2}\s*(CR|DR)?$"#)
   static let digitsLeadRE = LineRegex(#"^([0-9]{2,6})[ \t]+(\S.*)$"#)
   static let pageFooterRE = LineRegex(#"page[ \t]+[0-9]+[ \t]+of[ \t]+[0-9]+"#)
@@ -248,7 +261,8 @@ enum LineScan {
 
   /// Parentheses, a leading/trailing minus, or `$-` all read as an explicit
   /// negative; `+` is explicit positive. The magnitude goes through
-  /// `moneyCell` so grouping and decimal commas stay consistent with CSV.
+  /// `moneyCell` (grouping consistent with CSV; decimal-comma tokens are
+  /// not matched by the grammars above yet).
   static func moneyToken(_ raw: String) -> (cents: Int, negative: Bool, plus: Bool)? {
     var t = raw.trimmingCharacters(in: .whitespaces)
     var negative = false
@@ -262,11 +276,19 @@ enum LineScan {
       t = String(t.dropLast())
     }
     if let dash = t.firstIndex(of: "-") {
-      negative.toggle()
+      // Any negative marker means negative — never toggle. "(-$10.00)"
+      // and "-$10.00-" are double-marked negatives, not positives.
+      negative = true
       t.remove(at: dash)
     }
     if t.hasPrefix("+") { t = String(t.dropFirst()) }
     t = t.replacingOccurrences(of: "$", with: "")
+    // Bound the digit count before the Decimal read: `moneyCell` converts
+    // through NSDecimalNumber.intValue, which wraps (not clamps) absurd
+    // magnitudes — a 23-digit OCR/token string would otherwise import as
+    // a plausible-looking garbage amount and could trap later sums.
+    let digitCount = t.unicodeScalars.filter { CharacterSet.decimalDigits.contains($0) }.count
+    guard digitCount <= 15 else { return nil }
     guard let cents = CSVParser.moneyCell(t), cents != 0 else { return nil }
     return (abs(cents), negative, plus)
   }
@@ -302,21 +324,84 @@ enum LineScan {
     return CSVParser.moneyCell(raw)
   }
 
-  /// First full `M/D/YYYY` anywhere in a line (same mid-line reason).
+  /// First full date anywhere in a line (same mid-line reason). Accepts
+  /// `M/D/YYYY`, `M/D/YY`, ISO, and month-name forms — paystubs print all.
   static func firstDate(in line: String, period: StatementPeriod) -> Date? {
-    guard let g = anyDateRE.first(line), let m = g[1].flatMap(Int.init),
-      let d = g[2].flatMap(Int.init), let y = g[3].flatMap(Int.init)
-    else { return nil }
-    return period.resolve(month: m, day: d, year: y)
+    if let g = anyDateRE.first(line), let m = g[1].flatMap(Int.init),
+      let d = g[2].flatMap(Int.init), let y = g[3].flatMap(Int.init),
+      let date = period.resolve(month: m, day: d, year: y)
+    {
+      return date
+    }
+    if let g = isoAnywhere(in: line), let y = g.0,
+      let date = period.resolve(month: g.1, day: g.2, year: y)
+    {
+      return date
+    }
+    if let g = anyDate2RE.first(line), let m = g[1].flatMap(Int.init),
+      let d = g[2].flatMap(Int.init), let y = g[3].flatMap(Int.init),
+      let date = period.resolve(month: m, day: d, year: y)
+    {
+      return date
+    }
+    if let g = monthNameAnywhereRE.first(line), let d = g[2].flatMap(Int.init),
+      let name = g[1]?.lowercased(), let m = monthNumber(name),
+      let date = period.resolve(month: m, day: d, year: g[3].flatMap(Int.init))
+    {
+      return date
+    }
+    return nil
   }
 
-  /// Leading `MM/DD[/YY[YY]]` plus the remainder of the line.
+  private static func isoAnywhere(in line: String) -> (Int?, Int, Int)? {
+    let re = LineRegex(#"([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})"#)
+    guard let g = re.first(line), let y = g[1].flatMap(Int.init),
+      let m = g[2].flatMap(Int.init), let d = g[3].flatMap(Int.init)
+    else { return nil }
+    return (y, m, d)
+  }
+
+  /// Leading date plus the remainder of the line. Accepts slash
+  /// (`MM/DD[/YY[YY]]`), ISO (`yyyy-MM-dd`), and month-name (`Nov 13…`)
+  /// leads — all three appear on real statements.
   static func dateLead(_ text: String) -> (month: Int, day: Int, year: Int?, rest: String)? {
-    guard let g = dateLeadRE.first(text),
+    if let g = dateLeadRE.first(text),
       let m = g[1].flatMap(Int.init), let d = g[2].flatMap(Int.init),
       let rest = g[4]
+    {
+      return (m, d, g[3].flatMap(Int.init), rest)
+    }
+    if let g = isoLeadRE.first(text),
+      let y = g[1].flatMap(Int.init), let m = g[2].flatMap(Int.init),
+      let d = g[3].flatMap(Int.init), let rest = g[4]
+    {
+      return (m, d, y, rest)
+    }
+    if let lead = monthNameLead(text) {
+      return (lead.month, lead.day, lead.year, lead.rest)
+    }
+    return nil
+  }
+
+  /// Month-name lead with its remainder ("Nov 29 Corner Market …").
+  static func monthNameLead(
+    _ text: String
+  ) -> (month: Int, day: Int, year: Int?, rest: String)? {
+    guard let g = monthLeadRE.first(text), let day = g[2].flatMap(Int.init),
+      let name = g[1]?.lowercased(), let month = monthNumber(name),
+      let rest = g[4]
     else { return nil }
-    return (m, d, g[3].flatMap(Int.init), rest)
+    return (month, day, g[3].flatMap(Int.init), rest)
+  }
+
+  /// A whole line that is just a slash date (activity group headers).
+  static func standaloneSlashDate(
+    _ text: String
+  ) -> (month: Int, day: Int, year: Int?)? {
+    guard let g = slashDateRE.first(text),
+      let m = g[1].flatMap(Int.init), let d = g[2].flatMap(Int.init)
+    else { return nil }
+    return (m, d, g[3].flatMap(Int.init))
   }
 
   static func monthNameDate(_ line: String, calendar: Calendar = .current) -> (month: Int, day: Int, year: Int?)? {
@@ -378,11 +463,13 @@ enum LineScan {
   }
 
   static func isoDay(_ date: Date) -> String {
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "en_US_POSIX")
-    f.timeZone = TimeZone(secondsFromGMT: 0)
-    f.dateFormat = "yyyy-MM-dd"
-    return f.string(from: date)
+    // Local calendar day, NOT GMT: row dates are local-midnight
+    // (`CSVParser.dayPrecision`), so a GMT formatter shifts the fid date
+    // a day back east of Greenwich — breaking exact dedupe after travel
+    // or on another device. In US timezones both readings agree.
+    let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
+    return String(
+      format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
   }
 
   /// Synthetic bank id for documents with no FITID: stable across
@@ -411,11 +498,14 @@ public struct StatementPeriod: Equatable {
   }
 
   static let periodRE = LineRegex(
-    #"([0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4})\s*-\s*([0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4})"#)
+    #"([0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4})\s*[-–—]\s*([0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4})"#)
   static let openRE = LineRegex(#"open date\s*:?\s*([0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4})"#)
   static let closeRE = LineRegex(#"clos(?:ing|e) date\s*:?\s*([0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4})"#)
+  // No bare "through": a promo line ("offer through 12/31/2026") inside the
+  // first 80 lines would otherwise be captured as the statement close and
+  // the real close ignored.
   static let endingRE = LineRegex(
-    #"(?:period ending|statement (?:date|period ending)|through)\s*:?\s*([0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4})"#)
+    #"(?:period ending|statement (?:date|period ending))\s*:?\s*([0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4})"#)
 
   /// Parse the period from the document header lines.
   public static func detect(in lines: [String]) -> StatementPeriod {
@@ -441,12 +531,23 @@ public struct StatementPeriod: Equatable {
       }
       if open != nil, close != nil { break }
     }
+    // Open/close assembled from unrelated lines can invert; normalize so
+    // the ±45d window guard in `resolve` never rejects the whole statement.
+    if let o = open, let c = close, o > c {
+      open = c
+      close = o
+    }
     return StatementPeriod(open: open, close: close)
   }
 
   /// `MM/DD` → a day inside the statement window. Without a window, fall
   /// back to the most recent occurrence of that day (statements are past).
   public func resolve(month: Int, day: Int, year: Int?) -> Date? {
+    var month = month
+    var day = day
+    // Day-first rows ("13/11/2026") cannot be a month of 13; swap when the
+    // day-first reading is the only valid one.
+    if month > 12, day >= 1, day <= 12 { swap(&month, &day) }
     var utc = Calendar(identifier: .gregorian)
     utc.timeZone = TimeZone(secondsFromGMT: 0)!
     func make(_ y: Int) -> Date? {
@@ -466,28 +567,41 @@ public struct StatementPeriod: Equatable {
     guard let anchor = close ?? open else {
       // No printed window: take the most recent past occurrence, not "this
       // calendar year" — a December statement imported in January must not
-      // land eleven months in the future.
+      // land eleven months in the future. The range reaches back far
+      // enough for a Feb 29 row imported in a non-leap year.
       let now = Date()
       let thisYear = utc.dateComponents([.year], from: now).year ?? 2026
-      let candidates = [thisYear - 1, thisYear].compactMap(make)
+      let candidates = ((thisYear - 4)...thisYear).compactMap(make)
         .filter { $0 <= now.addingTimeInterval(86_400) }
       return candidates.max() ?? make(thisYear)
     }
-    let anchorYear = utc.dateComponents([.year], from: anchor).year ?? 2026
-    var best: Date?
-    var bestDelta = Double.infinity
-    for y in [anchorYear - 1, anchorYear, anchorYear + 1] {
-      guard let candidate = make(y) else { continue }
-      let delta = abs(candidate.timeIntervalSince(anchor))
-      if delta < bestDelta {
-        bestDelta = delta
-        best = candidate
-      }
+    let anchorYear = Calendar.current.dateComponents([.year], from: anchor).year ?? 2026
+    let candidates = ((anchorYear - 2)...(anchorYear + 2)).compactMap(make)
+    func nearest(to target: Date, in pool: [Date]) -> Date? {
+      pool.min { abs($0.timeIntervalSince(target)) < abs($1.timeIntervalSince(target)) }
     }
+    if let open, let close {
+      // Prefer a candidate inside the printed window. "Nearest to the
+      // anchor" misyears long windows: for a Jan–Dec statement a June row
+      // is nearer next June than this June and was dropped or future-dated.
+      let inside = candidates.filter { $0 >= open && $0 <= close.addingTimeInterval(86_400) }
+      if let best = nearest(to: anchor, in: inside) { return best }
+    } else if let close {
+      // Close-only (activity screenshots / paystubs anchor on "today"):
+      // the latest occurrence not after the anchor (+2d tolerance), never
+      // nearest — a January item seen in December is this January, not
+      // next January 27 days in the future.
+      let eligible = candidates.filter { $0 <= close.addingTimeInterval(2 * 86_400) }
+      if let best = eligible.max() { return best }
+    } else if let open {
+      let eligible = candidates.filter { $0 >= open.addingTimeInterval(-2 * 86_400) }
+      if let best = eligible.min() { return best }
+    }
+    guard let best = nearest(to: anchor, in: candidates) else { return nil }
     // A row further than ~7 weeks from either edge is not this statement's;
     // refusing beats stamping a wrong year on money.
-    if let open, let best, best < open.addingTimeInterval(-45 * 86_400) { return nil }
-    if let close, let best, best > close.addingTimeInterval(45 * 86_400) { return nil }
+    if let open, best < open.addingTimeInterval(-45 * 86_400) { return nil }
+    if let close, best > close.addingTimeInterval(45 * 86_400) { return nil }
     return best
   }
 }
@@ -507,12 +621,15 @@ public enum StatementParser {
   // The amount is anchored to end-of-line: with a greedy prefix, "$1,860.10"
   // would capture only "0.10" (leftmost match that reaches `$`).
   static let totalRE = LineRegex(
-    #"\btotal\b.*\b(this period|for this (period|statement)|section)\b.*?[$]?([0-9][0-9,]*[.][0-9]{2})\s*(CR|DR)?\s*$"#)
+    #"\btotal\b.*\b(this period|for this (period|statement)|section)\b.*?(\(?[+\-]?\s*[$]?\s*[+\-]?\s*[0-9][0-9,]*(?:[.][0-9]{1,2})?\)?-?)\s*(CR|DR)?\s*$"#)
   static let moneyOnlyRE = LineScan.pureMoneyRE
+  // The amount is captured as a whole token (group 3) so `$-500.00`,
+  // `($500.00)`, and `$500` (no cents) parse like row amounts do; a bare
+  // "Fees"/"Interest" label (no "Charged") is common summary shorthand.
   static let summaryRE = LineRegex(
-    #"\b(purchases and other debits|payments and credits|previous balance|purchases|payments|other credits|fees charged|other debits|balance transfers|advances|interest charged)\s*([+\-])?\s*[$]?([0-9][0-9,]*[.][0-9]{2})\s*(CR|DR)?"#)
+    #"\b(purchases and other debits|payments and credits|previous balance|purchases|payments|other credits|fees charged|interest charged|other debits|balance transfers|advances|fees|interest)\s*([+\-])?\s*(\(?[+\-]?\s*[$]?\s*[+\-]?\s*[0-9][0-9,]*(?:[.][0-9]{1,2})?\)?-?)\s*(CR|DR)?"#)
   static let newBalanceRE = LineRegex(
-    #"\bnew balance\s*(?:[=])?\s*([+\-])?\s*[$]?([0-9][0-9,]*[.][0-9]{2})"#)
+    #"\bnew balance\s*(?:[=])?\s*([+\-]?\s*[$]?\s*[+\-]?\s*\(?[0-9][0-9,]*(?:[.][0-9]{1,2})?\)?-?)\s*(CR|DR)?"#)
 
   /// Read a card/bank statement. Rows are outflow-positive (spend `+`,
   /// credits/refunds `−`), matching `ImportedRow`.
@@ -536,6 +653,17 @@ public enum StatementParser {
         continue
       }
 
+      // Continuation before section detection: a wrapped memo line that
+      // merely contains a section keyword ("…purchases of…") must not
+      // split the section. True headers are excluded by isContinuation's
+      // own sectionSign check.
+      if let idx = rowIndex, isContinuation(trimmed) {
+        let extra = LineScan.collapse(trimmed)
+        let existing = result.rows[idx].memo
+        result.rows[idx].memo = existing.isEmpty ? extra : existing + " · " + extra
+        continue
+      }
+
       if let sign = sectionSign(trimmed) {
         let label = sectionLabel(trimmed)
         // A section restated on the next page ("Purchases and Other Debits"
@@ -544,6 +672,8 @@ public enum StatementParser {
         // here split one section into two and made a correct statement look
         // unbalanced.
         if section.label.isEmpty {
+          // Flush any pseudo-section rows gathered under no header first.
+          flush(&section, &result)
           section = Section(label: label, sign: sign)
         } else if !sameSection(section.label, label, section.sign, sign) {
           flush(&section, &result)
@@ -579,6 +709,9 @@ public enum StatementParser {
         result.rows[idx].memo = existing.isEmpty ? extra : existing + " · " + extra
         continue
       }
+      // A date+money line that produced no row is lost money: record the
+      // evidence on the section so flush can refuse a green check.
+      if isDroppedRowLike(trimmed) { section.dropped += 1 }
       rowIndex = nil
     }
     flush(&section, &result)
@@ -604,9 +737,18 @@ public enum StatementParser {
     // agreement can contain the word "deposit"; flipping on that would invert
     // every sign in the document.
     for line in lines.prefix(120) {
-      let t = line.lowercased()
-      if t.contains("ending balance") || t.contains("beginning balance") {
-        return .bank
+      let t = LineScan.collapse(line).lowercased()
+      // Balance phrases must read as summary labels: at the line start, or
+      // near it with a money tail ("Ending Balance $1,200.00"). A prose
+      // mention mid-sentence ("…your ending balance may…") in a card
+      // agreement must not flip the whole document to bank perspective.
+      for phrase in ["ending balance", "beginning balance"] {
+        if let range = t.range(of: phrase) {
+          let offset = t.distance(from: t.startIndex, to: range.lowerBound)
+          if offset == 0 || (offset <= 24 && LineScan.moneyTail(line) != nil) {
+            return .bank
+          }
+        }
       }
       guard LineScan.moneyTail(line) == nil, t.count < 60 else { continue }
       if t.contains("withdrawals") || t.contains("deposits") { return .bank }
@@ -622,25 +764,53 @@ public enum StatementParser {
       // A two-column page-1 summary can put two labeled values on one visual
       // line; read every match, not just the first.
       for groups in summaryRE.all(line) {
-        guard let label = groups[1]?.lowercased(), let amountText = groups[3],
-          let magnitude = CSVParser.moneyCell(amountText)
+        guard let label = groups[1]?.lowercased(), let amountText = groups[3]
         else { continue }
-        let signed = signedDelta(label: label, op: groups[2], magnitude: magnitude)
+        // moneyToken rejects $0.00 (a row guard); a printed zero in the
+        // summary is still a printed line (fees $0 is common), so accept
+        // an exact-zero read here — digit-capped like moneyToken.
+        let token: (cents: Int, negative: Bool, plus: Bool)
+        if let parsed = LineScan.moneyToken(amountText) {
+          token = parsed
+        } else {
+          let stripped = amountText.filter { $0.isNumber || $0 == "." || $0 == "," }
+          let digits = stripped.unicodeScalars.filter { CharacterSet.decimalDigits.contains($0) }.count
+          guard digits <= 15, CSVParser.moneyCell(stripped) == 0 else { continue }
+          token = (0, false, false)
+        }
+        let signed = signedDelta(
+          label: label, op: groups[2], suffix: groups[4],
+          tokenNegative: token.negative, magnitude: token.cents)
         apply(label: label, cents: signed, to: &header)
       }
       if header.newBalanceCents == nil, let groups = newBalanceRE.first(line),
-        let amount = groups[2], let magnitude = CSVParser.moneyCell(amount)
+        let amount = groups[1]
       {
-        header.newBalanceCents = groups[1] == "-" ? -abs(magnitude) : abs(magnitude)
+        let suffix = groups[2]?.uppercased()
+        if let token = LineScan.moneyToken(amount) {
+          header.newBalanceCents =
+            (token.negative || suffix == "CR") && suffix != "DR"
+            ? -token.cents : token.cents
+        } else {
+          let stripped = amount.filter { $0.isNumber || $0 == "." || $0 == "," }
+          if CSVParser.moneyCell(stripped) == 0 { header.newBalanceCents = 0 }
+        }
       }
     }
     return header
   }
 
-  /// Sign rule for a summary line: an explicit operator wins; otherwise the
-  /// label decides (credits/payments reduce the balance, charges add).
-  static func signedDelta(label: String, op: String?, magnitude: Int) -> Int {
-    if let op { return op == "-" ? -abs(magnitude) : abs(magnitude) }
+  /// Sign rule for a summary line: an explicit printed negative (operator,
+  /// parentheses/token minus, or a CR suffix — e.g. a credit balance
+  /// "Previous Balance $100.00 CR") reduces; an explicit plus/DR adds;
+  /// otherwise the label decides (credits/payments reduce, charges add).
+  static func signedDelta(
+    label: String, op: String?, suffix: String?, tokenNegative: Bool, magnitude: Int
+  ) -> Int {
+    let sfx = suffix?.uppercased()
+    if op == "-" || sfx == "CR" { return -abs(magnitude) }
+    if op == "+" || sfx == "DR" { return abs(magnitude) }
+    if tokenNegative { return -abs(magnitude) }
     let reducing = ["payments", "payments and credits", "other credits"]
     return reducing.contains(label) ? -abs(magnitude) : abs(magnitude)
   }
@@ -655,9 +825,9 @@ public enum StatementParser {
       if header.paymentsCents == nil { header.paymentsCents = cents }
     case "other credits":
       if header.creditsCents == nil { header.creditsCents = cents }
-    case "fees charged":
+    case "fees charged", "fees":
       if header.feesCents == nil { header.feesCents = cents }
-    case "interest charged":
+    case "interest charged", "interest":
       if header.interestCents == nil { header.interestCents = cents }
     case "other debits":
       if header.otherDebitsCents == nil { header.otherDebitsCents = cents }
@@ -688,23 +858,55 @@ public enum StatementParser {
     var sign: Int
     var sumCents = 0
     var count = 0
+    /// Row-like lines (date + money) that failed to parse into a row.
+    /// Evidence that rows were lost, so a printed total can never look
+    /// reconciled by accident.
+    var dropped = 0
   }
+
+  /// Header vocabulary: every word of the (post-colon) header core must be
+  /// one of these. Substring matching alone fired on disclosure prose
+  /// ("Interest charges accrue on your balance") and split sections
+  /// mid-table, and on info lines ("Automatic Payments") whose sign then
+  /// inverted the unsigned rows that followed.
+  static let sectionWords: Set<String> = [
+    "account", "purchases", "purchase", "payments", "payment", "credits", "credit",
+    "fees", "fee", "advances", "advance", "charges", "charge", "finance", "interest",
+    "debits", "debit", "withdrawals", "withdrawal", "deposits", "deposit",
+    "refunds", "refund", "other", "and", "balance", "transfers", "transfer",
+    "additions", "addition", "cash", "continued",
+  ]
 
   static func sectionSign(_ line: String) -> Int? {
     if LineScan.moneyTail(line) != nil { return nil }
     let t = LineScan.collapse(line).lowercased()
     guard t.count <= 80 else { return nil }
     if t.contains("total") { return nil }
-    if t.contains("withdrawal") { return 1 }
-    if t.contains("deposit") { return -1 }
-    if t.contains("payments") || t.contains("credits") || t.contains("deposits")
-      || t.contains("refunds") || t.contains("deposits and other additions")
-    {
+    // The header core is what follows the last colon (issuer prefixes like
+    // "ACME CARD:" are not part of the section name). Shape-guard the core:
+    // short, and every word in the header vocabulary.
+    var core = t
+    if let colon = t.range(of: ":", options: .backwards) {
+      core = String(t[colon.upperBound...]).trimmingCharacters(in: .whitespaces)
+    }
+    core = core.replacingOccurrences(of: "(continued)", with: "continued")
+    let words = core.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "-" })
+      .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".:()")) }
+    guard !words.isEmpty, words.count <= 7,
+      words.allSatisfy({ sectionWords.contains($0) })
+    else { return nil }
+    let hasWithdrawal = core.contains("withdrawal")
+    let hasDeposit = core.contains("deposit")
+    // Combined deposits/withdrawals table: no single direction. Sign 0
+    // means explicit row signs only (see `row`); flush stays unverified.
+    if hasWithdrawal && hasDeposit { return 0 }
+    if hasWithdrawal { return 1 }
+    if hasDeposit { return -1 }
+    if core.contains("payment") || core.contains("credit") || core.contains("refund") {
       return -1
     }
-    if t.contains("purchases") || t.contains("debits") || t.contains("fees")
-      || t.contains("advances") || t.contains("balance transfers")
-      || t.contains("charges")
+    if core.contains("purchase") || core.contains("debit") || core.contains("fee")
+      || core.contains("advance") || core.contains("transfer") || core.contains("charge")
     {
       return 1
     }
@@ -733,17 +935,37 @@ public enum StatementParser {
     return t.trimmingCharacters(in: CharacterSet(charactersIn: " :-\t"))
   }
 
-  /// A printed `TOTAL THIS PERIOD` line: `(label, magnitude)`. Amount sign
-  /// is the section's, so the parser stores magnitudes only.
-  static func totalLine(_ line: String) -> Int? {
-    guard let g = totalRE.first(line), let amount = g[3],
-      let cents = CSVParser.moneyCell(amount)
-    else { return nil }
-    return abs(cents)
+  /// A printed `TOTAL THIS PERIOD` line: magnitude plus an explicit sign
+  /// when the line itself carries one (parentheses/minus/CR = −1, DR = +1).
+  /// Without an explicit sign the section's sign applies at flush time.
+  /// Accepts the full money-token grammar (`($10.00)`, `$10.00-`, `$500`).
+  static func totalLine(_ line: String) -> (magnitude: Int, explicitSign: Int?)? {
+    guard let g = totalRE.first(line), let amount = g[3] else { return nil }
+    let suffix = g[4]?.uppercased()
+    if let token = LineScan.moneyToken(amount) {
+      let explicit: Int? =
+        (token.negative || suffix == "CR") ? -1 : (suffix == "DR" ? 1 : nil)
+      return (token.cents, explicit)
+    }
+    // $0.00 total (fees sections print this): magnitude zero, no sign read.
+    let stripped = amount.filter { $0.isNumber || $0 == "." || $0 == "," }
+    guard CSVParser.moneyCell(stripped) == 0 else { return nil }
+    return (0, suffix == "CR" ? -1 : (suffix == "DR" ? 1 : nil))
   }
 
-  static func flush(_ section: inout Section, _ result: inout StatementParse, printed: Int? = nil) {
-    guard !section.label.isEmpty else { return }
+  static func flush(
+    _ section: inout Section, _ result: inout StatementParse,
+    printed: (magnitude: Int, explicitSign: Int?)? = nil
+  ) {
+    // Rows under an unrecognized header ("Transactions" is chrome, not a
+    // section) accumulate with an empty label. They are a pseudo-section:
+    // their printed total must still produce a check, and at EOF an
+    // unverified one — discarding both made such statements look fully
+    // reconciled while nothing had been checked (and lost 1-row docs).
+    guard !section.label.isEmpty || section.count > 0 || section.dropped > 0
+    else { return }
+    let label = section.label.isEmpty ? "Transactions" : section.label
+    let dropped = section.dropped
     defer { section = Section(label: "", sign: section.sign) }
     guard let printed else {
       // Rows with no printed total stay visible as unverified, so a parse
@@ -751,27 +973,53 @@ public enum StatementParser {
       if section.count > 0 {
         result.checks.append(
           StatementCheck(
-            label: "\(section.label) rows",
+            label: "\(label) rows",
             printedCents: nil,
             parsedCents: section.sumCents,
             matches: false))
       }
       return
     }
+    // An explicit sign on the total line itself wins; otherwise the
+    // section's sign. A combined sign-0 section (Withdrawals and
+    // Deposits) has no single printed direction: stay unverified.
+    let sign = printed.explicitSign ?? (section.sign == 0 ? nil : section.sign)
     if section.count == 0 {
-      if printed != 0 {
-        result.notes.append(
-          "\(section.label): \(Money.string(cents: printed)) is not itemized in this document — add it by hand if you track it.")
+      if printed.magnitude != 0 {
+        if dropped > 0 {
+          // Row-like lines were lost — this is not the legitimate
+          // "total only, not itemized" case. Surface it as a mismatch.
+          result.checks.append(
+            StatementCheck(
+              label: "\(label) total",
+              printedCents: sign.map { printed.magnitude * $0 },
+              parsedCents: 0,
+              matches: false))
+        } else {
+          result.notes.append(
+            "\(label): \(Money.string(cents: printed.magnitude)) is not itemized in this document — add it by hand if you track it.")
+        }
       }
       return
     }
-    let signedPrinted = printed * section.sign
+    guard let sign else {
+      result.checks.append(
+        StatementCheck(
+          label: "\(label) total",
+          printedCents: nil,
+          parsedCents: section.sumCents,
+          matches: false))
+      return
+    }
+    let signedPrinted = printed.magnitude * sign
     result.checks.append(
       StatementCheck(
-        label: "\(section.label) total",
+        label: "\(label) total",
         printedCents: signedPrinted,
         parsedCents: section.sumCents,
-        matches: section.sumCents == signedPrinted))
+        // Dropped row-like lines mean the parsed sum is incomplete even
+        // when it happens to equal the printed total.
+        matches: section.sumCents == signedPrinted && dropped == 0))
   }
 
   // MARK: rows
@@ -786,8 +1034,18 @@ public enum StatementParser {
     // Bank layouts put the amount and then a running balance at the line's
     // right edge. The last token is the balance; the amount is the one before
     // it. Reading the balance as the amount would import every row wrong.
-    if let amount = LineScan.moneyTail(tail.prefix) {
-      tail = amount
+    // Bank perspective only: on a card row the second-to-last money token
+    // is usually a quantity/unit price ("STORE 2 @ 5.00  $10.00"), and
+    // stripping it would import $5 instead of $10.
+    if perspective == .bank {
+      if let amount = LineScan.moneyTail(tail.prefix) {
+        tail = amount
+      } else if let bare = bareSignedIntegerTail(tail.prefix) {
+        // Bank amounts are sometimes plain signed integers ("-25")
+        // followed by the balance — no $ and no decimal, so moneyTail
+        // cannot see them. The explicit sign keeps refs/quantities out.
+        tail = bare
+      }
     }
     guard let lead = LineScan.dateLead(tail.prefix) else { return nil }
     guard let date = period.resolve(month: lead.month, day: lead.day, year: lead.year)
@@ -822,7 +1080,12 @@ public enum StatementParser {
     } else if tail.negative {
       sign = perspective == .bank ? 1 : -1
     } else if tail.plus {
-      sign = perspective == .bank ? -1 : 1
+      // A bare "+" inside an explicit money-in section (Payments/Credits)
+      // is that section's payment, not spending — on cards the section
+      // wins over the plus. Bank refunds in a withdrawals section still
+      // win via perspective below (sectionSign is +1 there).
+      sign = (perspective == .card && sectionSign == -1) ? -1
+        : (perspective == .bank ? -1 : 1)
     } else {
       sign = sectionSign == 0 ? 1 : sectionSign
     }
@@ -836,15 +1099,38 @@ public enum StatementParser {
       date: date, payee: payee, amountCents: cents, memo: memo, financialID: fid)
   }
 
+  static let bareSignedIntRE = LineRegex(#"^(.*)[ \t]([+\-][0-9][0-9,]*)$"#)
+
+  /// Trailing signed plain-integer token ("GROCERY -25" → 2500¢ out) as a
+  /// MoneyTail, for bank rows whose amount has no $/decimal. Digit-capped.
+  static func bareSignedIntegerTail(_ prefix: String) -> LineScan.MoneyTail? {
+    guard let g = bareSignedIntRE.first(prefix), let head = g[1],
+      let token = g[2], token.count >= 2
+    else { return nil }
+    let negative = token.hasPrefix("-")
+    let digits = token.dropFirst().replacingOccurrences(of: ",", with: "")
+    guard digits.count <= 12, let value = Int(digits) else { return nil }
+    return LineScan.MoneyTail(
+      cents: value * 100, negative: negative, plus: !negative,
+      credit: false, debit: false,
+      prefix: head.trimmingCharacters(in: .whitespaces))
+  }
+
   static func cleanPayee(_ s: String) -> String {
     var t = LineScan.collapse(s)
     t = t.trimmingCharacters(in: CharacterSet(charactersIn: " *-:\t"))
     return t
   }
 
+  /// Date-led + money-tailed but unparseable as a row (bad date, no payee
+  /// letters, …): a transaction the reader dropped, counted at flush.
+  static func isDroppedRowLike(_ line: String) -> Bool {
+    LineScan.dateLead(line) != nil && LineScan.moneyTail(line) != nil
+  }
+
   static func isContinuation(_ line: String) -> Bool {
     guard !LineScan.isChrome(line) else { return false }
-    guard line.count <= 90, LineScan.hasLetters(line, minimum: 3) else { return false }
+    guard line.count <= 160, LineScan.hasLetters(line, minimum: 3) else { return false }
     if LineScan.moneyTail(line) != nil { return false }
     if LineScan.dateLead(line) != nil { return false }
     if sectionSign(line) != nil { return false }
@@ -912,14 +1198,33 @@ public enum PaystubParser {
       text: lines.joined(separator: "\n"))
   }
 
+  /// Every label a stub value search must stop at: crossing into the next
+  /// labeled field during lookahead reads that field's value as this one's
+  /// (e.g. a deduction amount as net pay).
+  static let stubLabels = [
+    "PAY DATE", "NET PAY", "GROSS PAY", "PAY PERIOD", "EMPLOYER", "PAID TO",
+    "EARNINGS STATEMENT", "DEDUCTIONS", "FEDERAL TAX", "STATE TAX",
+  ]
+
+  /// Word-boundary label occurrence ("NET PAY" in "NET PAYMENT" is not one).
+  static func labelRange(in upper: String, label: String) -> Range<String.Index>? {
+    var searchFrom = upper.startIndex
+    while let range = upper.range(of: label, range: searchFrom..<upper.endIndex) {
+      let after = range.upperBound < upper.endIndex ? upper[range.upperBound] : nil
+      if after == nil || !after!.isLetter { return range }
+      searchFrom = range.upperBound
+    }
+    return nil
+  }
+
   static func searchValue<T>(
     after labels: [String], in lines: [String], maxLookahead: Int = 6,
     parse: (String) -> T?
   ) -> T? {
     for (i, line) in lines.enumerated() {
       let upper = line.uppercased()
-      guard let label = labels.first(where: { upper.contains($0) }),
-        let range = upper.range(of: label)
+      guard let label = labels.first(where: { labelRange(in: upper, label: $0) != nil }),
+        let range = labelRange(in: upper, label: label)
       else { continue }
       // Same-line value first (`PAY DATE: 11/13/2026`), then a short
       // lookahead — statement-style stubs put the value on the next line.
@@ -927,23 +1232,37 @@ public enum PaystubParser {
         .trimmingCharacters(in: CharacterSet(charactersIn: ": \t"))
       if !tail.isEmpty, let v = parse(tail) { return v }
       for j in (i + 1)..<min(lines.count, i + 1 + maxLookahead) {
+        let ahead = lines[j].uppercased()
+        if stubLabels.contains(where: { labelRange(in: ahead, label: $0) != nil }) { break }
         if let v = parse(lines[j]) { return v }
       }
     }
     return nil
   }
 
-  /// Employer name: the first text line after `EMPLOYER:` that is not the
-  /// adjacent `ADVICE OF DEPOSIT` banner and not an address fragment.
+  /// Employer name: same-line tail after `EMPLOYER:` first (`EMPLOYER:
+  /// Acme Robotics Inc`), else the first text line after the label that is
+  /// not the `ADVICE OF DEPOSIT` banner and not an address fragment.
+  /// Digit-led lines are addresses ("1 Main St"), never employers.
   static func searchEmployer(in lines: [String]) -> String? {
+    func usable(_ t: String) -> Bool {
+      let upper = t.uppercased()
+      if upper.isEmpty || upper.contains("ADVICE OF DEPOSIT") { return false }
+      if upper.hasPrefix("(LEGAL ADDRESS)") || upper.hasPrefix("(WORK ADDRESS)") { return false }
+      if upper.hasPrefix("SUITE ") || upper.hasPrefix("STE ") || upper.hasPrefix("FLOOR ") { return false }
+      if let first = t.first, first.isNumber { return false }
+      return LineScan.hasLetters(t, minimum: 2)
+    }
     for (i, line) in lines.enumerated() {
-      guard line.uppercased().contains("EMPLOYER") else { continue }
+      let upper = line.uppercased()
+      guard let range = labelRange(in: upper, label: "EMPLOYER") else { continue }
+      let tail = LineScan.collapse(
+        String(line[range.upperBound...])
+          .trimmingCharacters(in: CharacterSet(charactersIn: ": \t")))
+      if usable(tail) { return tail }
       for j in (i + 1)..<min(lines.count, i + 5) {
         let t = LineScan.collapse(lines[j])
-        let upper = t.uppercased()
-        if upper.isEmpty || upper.contains("ADVICE OF DEPOSIT") { continue }
-        if upper.hasPrefix("(LEGAL ADDRESS)") || upper.hasPrefix("(WORK ADDRESS)") { continue }
-        if LineScan.hasLetters(t, minimum: 2) { return t }
+        if usable(t) { return t }
       }
     }
     return nil
@@ -966,7 +1285,9 @@ public enum ActivityListParser {
       guard let tail = LineScan.moneyTail(line) else { return false }
       return LineScan.hasLetters(tail.prefix, minimum: 2)
     }.count
-    let dates = lines.filter { LineScan.monthNameDate($0) != nil }.count
+    let dates = lines.filter {
+      LineScan.monthNameDate($0) != nil || LineScan.standaloneSlashDate($0) != nil
+    }.count
     // One row is enough: people screenshot a single transaction too. The
     // statement reader already ran first and needs three dated rows, so a
     // partial statement page still cannot masquerade as a list here.
@@ -997,9 +1318,45 @@ public enum ActivityListParser {
       drafts.append(d)
     }
 
+    // Date-group headers precede their items in many apps ("November 29"
+    // then the day's purchases). A pending group date applies to every
+    // following item until the next header; a date line directly under an
+    // as-yet-undated item is that item's trailing date (the other layout).
+    var pendingDate: Date? = nil
+    func resolveDate(month: Int, day: Int, year: Int?) -> Date? {
+      StatementPeriod(close: today).resolve(month: month, day: day, year: year)
+    }
+    func standaloneDate(_ line: String) -> Date? {
+      if let md = LineScan.monthNameDate(line) {
+        return resolveDate(month: md.month, day: md.day, year: md.year)
+      }
+      if let sd = LineScan.standaloneSlashDate(line) {
+        return resolveDate(month: sd.month, day: sd.day, year: sd.year)
+      }
+      let lowered = line.lowercased()
+      if lowered == "today" { return CSVParser.dayPrecision(today) }
+      if lowered == "yesterday" {
+        if let y = Calendar.current.date(byAdding: .day, value: -1, to: today) {
+          return CSVParser.dayPrecision(y)
+        }
+      }
+      return nil
+    }
+
     for raw in lines {
       let line = raw.trimmingCharacters(in: .whitespaces)
       if line.isEmpty { continue }
+      // Date lines first: they may arrive before any draft exists, and a
+      // trailing date must never overwrite a date the draft already has.
+      if let dateLine = standaloneDate(line) {
+        if var draft = current, draft.date == nil, pendingDate == nil {
+          draft.date = dateLine
+          current = draft
+        } else {
+          pendingDate = dateLine
+        }
+        continue
+      }
       if let tail = LineScan.moneyTail(line), LineScan.hasLetters(tail.prefix, minimum: 2) {
         finish(current)
         // Card-app perspective: a refund prints negative, a payment in with
@@ -1012,24 +1369,18 @@ public enum ActivityListParser {
         } else {
           cents = abs(tail.cents)
         }
-        current = Draft(payee: StatementParser.cleanPayee(tail.prefix), cents: cents)
+        var payee = StatementParser.cleanPayee(tail.prefix)
+        var date = pendingDate
+        // Inline lead date ("Nov 29 Corner Market $8.12").
+        if date == nil, let lead = LineScan.monthNameLead(tail.prefix) {
+          date = resolveDate(month: lead.month, day: lead.day, year: lead.year)
+          payee = StatementParser.cleanPayee(lead.rest)
+        }
+        current = Draft(payee: payee, cents: cents, date: date)
         continue
       }
       guard var draft = current else { continue }
       if LineScan.pointsRE.matches(line) { continue }
-      if let md = LineScan.monthNameDate(line) {
-        draft.date = StatementPeriod(close: today).resolve(
-          month: md.month, day: md.day, year: md.year)
-        current = draft
-        continue
-      }
-      let lowered = line.lowercased()
-      if lowered == "today" || lowered == "yesterday" {
-        draft.date = lowered == "today"
-          ? today : Calendar.current.date(byAdding: .day, value: -1, to: today)
-        current = draft
-        continue
-      }
       if draft.memo.isEmpty {
         let stripped = LineScan.stripPoints(line)
         if LineScan.locationRE.matches(stripped) {
@@ -1082,26 +1433,39 @@ public enum DocumentImporter {
     for row: ImportedRow, kind: ImportedDocumentKind, existing: String?
   ) -> String? {
     guard existing != nil else { return nil }
+    // Preserve the parser's occurrence suffix ("#2" for the second of two
+    // identical refless charges) in every branch. Dropping it made an
+    // edited second row regenerate onto the first row's fid and get
+    // stranded as an in-batch duplicate.
+    let occurrence = fidOccurrence(existing!)
     switch kind {
     case .statement:
       let parts = existing!.split(separator: ":", omittingEmptySubsequences: false)
       let suffix: String
       if parts.count >= 4, parts[3].hasPrefix("r") {
-        suffix = String(parts[3])
+        suffix = String(parts[3])  // ref tail already carries any "#n"
       } else {
-        suffix = "n\(ImportDedupe.normalizePayee(row.payee).prefix(24))"
+        suffix = "n\(ImportDedupe.normalizePayee(row.payee).prefix(24))\(occurrence)"
       }
       return "stmt:\(LineScan.isoDay(row.date)):\(row.amountCents):\(suffix)"
     case .paystub:
       let slug = ImportDedupe.normalizePayee(row.payee).prefix(24)
-      return "paystub:\(LineScan.isoDay(row.date)):\(abs(row.amountCents)):\(slug)"
+      return "paystub:\(LineScan.isoDay(row.date)):\(abs(row.amountCents)):\(slug)\(occurrence)"
     case .activityList:
       let slug = ImportDedupe.normalizePayee(row.payee).prefix(24)
-      return "app:\(LineScan.isoDay(row.date)):\(row.amountCents):n\(slug)"
+      return "app:\(LineScan.isoDay(row.date)):\(row.amountCents):n\(slug)\(occurrence)"
     case .unknown:
       return existing
     }
   }
+  /// Trailing `#<digits>` occurrence suffix of a synthetic fid, or "".
+  static func fidOccurrence(_ fid: String) -> String {
+    guard let hash = fid.lastIndex(of: "#") else { return "" }
+    let tail = fid[fid.index(after: hash)...]
+    guard !tail.isEmpty, tail.allSatisfy({ $0.isNumber }) else { return "" }
+    return "#\(tail)"
+  }
+
   /// Classify and parse already-extracted layout text.
   public static func parse(_ document: DocumentText) -> DocumentImportResult {
     let lines = document.lines
@@ -1110,6 +1474,9 @@ public enum DocumentImporter {
     {
       var result = stub
       result.usedOCR = document.usedOCR
+      if document.usedOCR {
+        result.notes.append("Text came from on-device OCR — check the amounts before importing.")
+      }
       return result
     }
 
@@ -1122,6 +1489,9 @@ public enum DocumentImporter {
       statement.rows.count >= 3
       || (statement.rows.count >= 1 && !looksLikeList
         && (!statement.checks.isEmpty || statement.header.isComplete))
+      // A section whose rows all dropped still produced a printed-total
+      // mismatch check: surface it instead of collapsing to .unknown.
+      || statement.checks.contains(where: \.isMismatch)
     if keepStatement {
       var result = DocumentImportResult(
         kind: .statement,
@@ -1140,6 +1510,9 @@ public enum DocumentImporter {
     if ActivityListParser.looksLikeActivityList(lines) {
       var result = ActivityListParser.parse(lines: lines)
       result.usedOCR = document.usedOCR
+      if document.usedOCR {
+        result.notes.append("Text came from on-device OCR — check the amounts before importing.")
+      }
       return result
     }
 

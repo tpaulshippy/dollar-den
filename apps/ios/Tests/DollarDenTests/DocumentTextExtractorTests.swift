@@ -114,4 +114,51 @@ final class DocumentTextExtractorTests: XCTestCase {
     XCTAssertEqual(result.rows.first?.payee, "Corner Market")
     XCTAssertEqual(result.rows.first?.amountCents, 812)
   }
+
+  func testImageRenamedPDFStillOCRs() throws {
+    // Bytes over names: a JPEG/PNG saved with a .pdf extension must take
+    // the image path, not die as an unreadable PDF.
+    let text = try DocumentTextExtractor.extract(
+      filename: "photo.pdf", data: makeScreenshotPNG())
+    XCTAssertTrue(text.usedOCR)
+    XCTAssertTrue(text.lines.contains { $0.contains("Corner Market") })
+  }
+
+  func testGlyphNoiseTextLayerIsNotTrusted() {
+    XCTAssertFalse(DocumentTextExtractor.looksLikeText(["■■■■ □□□ §§§ ¶¶¶"]))
+    XCTAssertTrue(
+      DocumentTextExtractor.looksLikeText(["10/15 10/13 1001 COFFEE SHOP   $4.50"]))
+  }
+
+  func testScannedPDFPageOCRsViaRender() throws {
+    // A PDF page holding only a raster image (no text layer at all) must
+    // go through render + Vision OCR.
+    let width = 750
+    let height = 300
+    let bitmap = CGContext(
+      data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    bitmap.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+    bitmap.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    bitmap.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+    draw("Corner Market", at: CGPoint(x: 24, y: 250), size: 26, in: bitmap)
+    draw("$8.12", at: CGPoint(x: 612, y: 250), size: 26, in: bitmap)
+    draw("November 29", at: CGPoint(x: 24, y: 200), size: 20, in: bitmap)
+    let image = bitmap.makeImage()!
+
+    let data = NSMutableData()
+    let consumer = CGDataConsumer(data: data as CFMutableData)!
+    var mediaBox = CGRect(x: 0, y: 0, width: 612, height: 792)
+    let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil)!
+    context.beginPDFPage(nil)
+    context.draw(image, in: CGRect(x: 50, y: 450, width: 500, height: 200))
+    context.endPDFPage()
+    context.closePDF()
+
+    let text = try DocumentTextExtractor.extract(filename: "scan.pdf", data: data as Data)
+    XCTAssertTrue(text.usedOCR)
+    XCTAssertTrue(text.lines.contains { $0.contains("Corner Market") })
+    XCTAssertTrue(text.lines.contains { $0.contains("8.12") })
+  }
 }

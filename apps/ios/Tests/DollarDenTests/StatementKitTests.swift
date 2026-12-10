@@ -478,7 +478,8 @@ final class StatementKitTests: XCTestCase {
   }
 
   func testLargeTotalIsNotTruncated() {
-    XCTAssertEqual(StatementParser.totalLine("TOTAL THIS PERIOD $1,860.10"), 186_010)
+    XCTAssertEqual(
+      StatementParser.totalLine("TOTAL THIS PERIOD $1,860.10")?.magnitude, 186_010)
   }
 
   // MARK: - Edited rows
@@ -500,5 +501,229 @@ final class StatementKitTests: XCTestCase {
       "app:2026-11-01:250:nb shop")
     XCTAssertNil(
       DocumentImporter.regeneratedFID(for: fixed, kind: .statement, existing: nil))
+  }
+
+  // MARK: - Review regressions (PR #35)
+
+  func testGenericTransactionsHeaderKeepsTotalCheck() {
+    // "Transactions" is chrome, not a section: rows accumulate label-empty.
+    // The printed total must still reconcile instead of vanishing green.
+    let lines = [
+      "Statement   10/15/2026 - 11/13/2026",
+      "Transactions",
+      "10/15 10/13 1001 COFFEE SHOP   $4.50",
+      "10/16 10/15 1002 BOOK STORE   $25.00",
+      "10/17 10/16 1003 MART   $10.00",
+      "TOTAL THIS PERIOD $39.50",
+    ]
+    let result = DocumentImporter.parse(DocumentText(pages: [LayoutPage(lines: lines)]))
+    XCTAssertEqual(result.kind, .statement)
+    XCTAssertEqual(result.rows.count, 3)
+    let check = result.checks.first { $0.label.contains("total") }
+    XCTAssertEqual(check?.printedCents, 3_950)
+    XCTAssertEqual(check?.parsedCents, 3_950)
+    XCTAssertEqual(check?.matches, true)
+  }
+
+  func testOneRowStatementUnderGenericHeaderSurvives() {
+    let lines = [
+      "Statement   10/15/2026 - 11/13/2026",
+      "Transactions",
+      "10/15 10/13 1001 STORE   $10.00",
+      "TOTAL THIS PERIOD $10.00",
+    ]
+    let result = DocumentImporter.parse(DocumentText(pages: [LayoutPage(lines: lines)]))
+    XCTAssertEqual(result.kind, .statement)
+    XCTAssertEqual(result.rows.count, 1)
+  }
+
+  func testSectionWithPrintedTotalButAllRowsDroppedIsMismatch() {
+    // 11/31 never resolves (November has 30 days) — every row drops.
+    let lines = [
+      "Statement   10/15/2026 - 11/13/2026",
+      "Purchases",
+      "11/31 STORE   $10.00",
+      "11/31 STORE   $10.00",
+      "11/31 STORE   $10.00",
+      "TOTAL THIS PERIOD $30.00",
+    ]
+    let result = DocumentImporter.parse(DocumentText(pages: [LayoutPage(lines: lines)]))
+    XCTAssertTrue(result.hasMismatch)
+    let check = result.checks.first { $0.label.contains("total") }
+    XCTAssertEqual(check?.printedCents, 3_000)
+    XCTAssertEqual(check?.parsedCents, 0)
+    XCTAssertEqual(check?.matches, false)
+  }
+
+  func testYearInferenceInsideLongWindowAndAnchorOnly() {
+    let annual = StatementPeriod(open: day(2026, 1, 1), close: day(2026, 12, 31))
+    XCTAssertEqual(ymd(annual.resolve(month: 6, day: 15, year: nil)!).0, 2026)
+    XCTAssertEqual(ymd(annual.resolve(month: 1, day: 15, year: nil)!).0, 2026)
+    // Anchor-only (screenshot seen 2026-12-09): January is this year.
+    let anchorOnly = StatementPeriod(close: day(2026, 12, 9))
+    let jan = anchorOnly.resolve(month: 1, day: 5, year: nil)!
+    XCTAssertEqual(ymd(jan).0, 2026)
+    XCTAssertLessThanOrEqual(jan, day(2026, 12, 11))
+  }
+
+  func testFeb29ResolvesWithoutWindow() {
+    let resolved = StatementPeriod().resolve(month: 2, day: 29, year: nil)
+    XCTAssertNotNil(resolved)
+    let c = ymd(resolved!)
+    XCTAssertEqual(c.1, 2)
+    XCTAssertEqual(c.2, 29)
+    XCTAssertEqual(c.0 % 4, 0)
+  }
+
+  func testRegeneratedFIDPreservesOccurrenceSuffix() {
+    let row = ImportedRow(
+      date: day(2026, 10, 15), payee: "COFFEE SHOP", amountCents: 450,
+      financialID: "stmt:2026-10-15:450:ncoffee shop#2")
+    var fixed = row
+    fixed.payee = "Coffee Shop"
+    XCTAssertEqual(
+      DocumentImporter.regeneratedFID(for: fixed, kind: .statement, existing: row.financialID),
+      "stmt:2026-10-15:450:ncoffee shop#2")
+    XCTAssertEqual(
+      DocumentImporter.regeneratedFID(
+        for: fixed, kind: .activityList, existing: "app:2026-10-15:450:ncoffee shop#3"),
+      "app:2026-10-15:450:ncoffee shop#3")
+  }
+
+  func testPaystubSameLineEmployer() {
+    let lines = [
+      "EARNINGS STATEMENT",
+      "EMPLOYER: Acme Robotics Inc",
+      "1 Main St",
+      "PAY DATE: 11/13/2026",
+      "GROSS PAY $8,000.00",
+      "NET PAY $6,000.00",
+    ]
+    let result = DocumentImporter.parse(DocumentText(pages: [LayoutPage(lines: lines)]))
+    XCTAssertEqual(result.kind, .paystub)
+    XCTAssertEqual(result.rows.first?.payee, "Acme Robotics Inc")
+  }
+
+  func testMonthNameAndISOStatementRows() {
+    let lines = [
+      "Statement   10/15/2026 - 11/13/2026",
+      "Purchases",
+      "Nov 13 STORE   $10.00",
+      "2026-11-14 SHOP   $20.00",
+      "TOTAL THIS PERIOD $30.00",
+    ]
+    let result = DocumentImporter.parse(DocumentText(pages: [LayoutPage(lines: lines)]))
+    XCTAssertEqual(result.rows.count, 2)
+    XCTAssertEqual(result.rows[0].amountCents, 1_000)
+    XCTAssertEqual(result.rows[1].amountCents, 2_000)
+    let check = result.checks.first { $0.label.contains("total") }
+    XCTAssertEqual(check?.matches, true)
+  }
+
+  func testProseLineDoesNotSplitSection() {
+    XCTAssertNil(StatementParser.sectionSign("Interest charges accrue on your balance"))
+    XCTAssertNil(StatementParser.sectionSign("Automatic Payments"))
+    XCTAssertEqual(StatementParser.sectionSign("Withdrawals and Deposits"), 0)
+    let lines = [
+      "Statement   10/15/2026 - 11/13/2026",
+      "Purchases",
+      "10/15 10/13 1001 A SHOP   $10.00",
+      "Interest charges accrue on your balance",
+      "10/16 10/15 1002 B SHOP   $20.00",
+      "11/01 10/31 1003 C SHOP   $30.00",
+      "TOTAL THIS PERIOD $60.00",
+    ]
+    let result = DocumentImporter.parse(DocumentText(pages: [LayoutPage(lines: lines)]))
+    XCTAssertEqual(result.rows.count, 3)
+    let check = result.checks.first { $0.label.contains("total") }
+    XCTAssertEqual(check?.matches, true)
+    XCTAssertFalse(result.hasMismatch)
+  }
+
+  func testPerspectiveIgnoresProseBalanceMention() {
+    let lines = [
+      "Statement   10/15/2026 - 11/13/2026",
+      "Your ending balance may include fees",
+      "Payments and Credits",
+      "11/01 11/01 PAYMENT   -$500.00",
+      "Purchases",
+      "10/15 10/13 1001 STORE   $10.00",
+      "10/16 10/15 1002 SHOP   $20.00",
+      "10/17 10/16 1003 MART   $30.00",
+    ]
+    let result = DocumentImporter.parse(DocumentText(pages: [LayoutPage(lines: lines)]))
+    // Card perspective: bare minus = money in. Bank would flip it to +.
+    XCTAssertEqual(result.rows.first?.amountCents, -50_000)
+  }
+
+  func testActivityGroupDateHeadersApplyToFollowingItems() {
+    let lines = [
+      "November 29",
+      "Corner Market    $8.12",
+      "Shop    $5.00",
+      "November 28",
+      "Cafe    $4.00",
+    ]
+    let result = ActivityListParser.parse(lines: lines, today: day(2026, 12, 9))
+    XCTAssertEqual(result.rows.count, 3)
+    XCTAssertEqual(ymd(result.rows[0].date).2, 29)
+    XCTAssertEqual(ymd(result.rows[1].date).2, 29)
+    XCTAssertEqual(ymd(result.rows[2].date).2, 28)
+  }
+
+  func testTotalLineShapesAndSigns() {
+    XCTAssertEqual(
+      StatementParser.totalLine("TOTAL THIS PERIOD ($10.00)")?.magnitude, 1_000)
+    XCTAssertEqual(
+      StatementParser.totalLine("TOTAL THIS PERIOD ($10.00)")?.explicitSign, -1)
+    XCTAssertEqual(
+      StatementParser.totalLine("TOTAL THIS PERIOD $500")?.magnitude, 50_000)
+    XCTAssertEqual(
+      StatementParser.totalLine("TOTAL THIS PERIOD $10.00-")?.explicitSign, -1)
+  }
+
+  func testMoneyTokenDoubleNegativeStaysNegative() {
+    XCTAssertEqual(LineScan.moneyTail("STORE (-$10.00)")?.negative, true)
+    XCTAssertEqual(LineScan.moneyTail("STORE (-$10.00)")?.cents, 1_000)
+  }
+
+  func testHeaderCreditBalanceAndShortFeesLabels() {
+    let lines = [
+      "Statement   10/15/2026 - 11/13/2026",
+      "Previous Balance $100.00 CR",
+      "Purchases + $105.00",
+      "Payments $0.00",
+      "Fees $5.00",
+      "Interest $0.00",
+      "New Balance $10.00",
+    ]
+    let header = StatementParser.parseHeader(lines)
+    XCTAssertEqual(header.previousBalanceCents, -10_000)
+    XCTAssertEqual(header.feesCents, 500)
+    XCTAssertEqual(header.computedBalanceCents, 1_000)
+  }
+
+  func testCardQuantityRowKeepsTailAmountAndBankBareIntegerAmount() {
+    let card = [
+      "Statement   10/15/2026 - 11/13/2026",
+      "Purchases",
+      "11/01 STORE 2 @ 5.00   $10.00",
+    ]
+    let cardResult = DocumentImporter.parse(DocumentText(pages: [LayoutPage(lines: card)]))
+    XCTAssertEqual(cardResult.rows.first?.amountCents, 1_000)
+
+    let bank = [
+      "Checking Statement   11/1/2026 - 11/30/2026",
+      "Beginning Balance $1,000.00",
+      "Ending Balance $1,400.00",
+      "Withdrawals",
+      "11/07 GROCERY   -25   $1,400.00",
+    ]
+    let bankResult = DocumentImporter.parse(DocumentText(pages: [LayoutPage(lines: bank)]))
+    XCTAssertEqual(bankResult.rows.first?.amountCents, 2_500)
+  }
+
+  func testOversizedMoneyTokenIsRejected() {
+    XCTAssertNil(LineScan.moneyTail("STORE $99999999999999999999.00"))
   }
 }

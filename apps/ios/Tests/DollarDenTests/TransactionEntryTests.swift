@@ -164,7 +164,7 @@ final class TransactionEntryTests: XCTestCase {
     let items = (0..<300).map { _ in
       BudgetTransaction(payee: "x", amountCents: 100)
     }
-    let section = TransactionSection(id: "s", title: "t", items: items)
+    let section = TransactionSection(id: "s", title: "t", items: items, incomeCategoryIDs: [])
     fresh.selectAll(in: TransactionQueryResult(sections: [section]))
     XCTAssertEqual(fresh.count, BulkSelection.cap)
   }
@@ -180,7 +180,7 @@ final class TransactionEntryTests: XCTestCase {
     for id in items.prefix(150).map(\.id) { _ = sel.select(id) }
     XCTAssertEqual(sel.count, 150)
     sel.selectAll(
-      in: TransactionQueryResult(sections: [TransactionSection(id: "s", title: "t", items: items)]))
+      in: TransactionQueryResult(sections: [TransactionSection(id: "s", title: "t", items: items, incomeCategoryIDs: [])]))
     XCTAssertEqual(sel.count, BulkSelection.cap)
     XCTAssertTrue(sel.isFull)
   }

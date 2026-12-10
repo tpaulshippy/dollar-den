@@ -974,6 +974,15 @@ public enum ImportDedupe {
 /// Deleted-FID ledger (UserDefaults): when a fid-tagged transaction is
 /// trashed+emptied, its fid lands here so future imports stay excluded
 /// unless the user opts into Re-import deleted.
+///
+/// Entries recorded with an account are stored `"<accountID>|<fid>"` and
+/// only apply to that account. That matters for synthetic document fids
+/// (`stmt:<date>:<cents>:r<ref>`), which are unique only per statement —
+/// ref numbers restart monthly and collide across cards, so a global
+/// ledger let one account's expunged charge block the same-shaped row in
+/// every other account. Legacy bare entries (recorded before scoping, and
+/// rows with no account) apply globally, as they always have; real FITIDs
+/// are globally unique, so the legacy behavior remains correct for them.
 public enum DeletedFIDStore {
   static func key(_ household: String) -> String { "dd.deletedFIDs.\(household)" }
 
@@ -981,10 +990,40 @@ public enum DeletedFIDStore {
     Set(UserDefaults.standard.stringArray(forKey: key(household)) ?? [])
   }
 
-  public static func record(_ fids: [String], household: String = "default") {
+  /// FIDs applicable to one account: its scoped entries plus legacy bare
+  /// entries, with the account prefix stripped.
+  public static func load(forAccount accountID: UUID, household: String = "default") -> Set<String> {
+    let prefix = "\(accountID.uuidString)|"
+    var out: Set<String> = []
+    for entry in load(household: household) {
+      if entry.hasPrefix(prefix) {
+        out.insert(String(entry.dropFirst(prefix.count)))
+      } else if scopedAccount(of: entry) == nil {
+        out.insert(entry)
+      }
+    }
+    return out
+  }
+
+  /// The account a scoped entry belongs to, or nil for a bare entry.
+  /// A bare fid that merely contains "|" but has no UUID head stays bare.
+  static func scopedAccount(of entry: String) -> UUID? {
+    guard let bar = entry.firstIndex(of: "|") else { return nil }
+    return UUID(uuidString: String(entry[..<bar]))
+  }
+
+  public static func record(
+    _ fids: [String], accountID: UUID? = nil, household: String = "default"
+  ) {
     guard !fids.isEmpty else { return }
     var cur = load(household: household)
-    for f in fids { cur.insert(f) }
+    for f in fids {
+      if let accountID {
+        cur.insert("\(accountID.uuidString)|\(f)")
+      } else {
+        cur.insert(f)
+      }
+    }
     UserDefaults.standard.set(Array(cur), forKey: key(household))
   }
 

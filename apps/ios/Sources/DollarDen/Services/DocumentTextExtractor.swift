@@ -24,6 +24,9 @@ import Vision
 public enum DocumentTextError: Error, Equatable {
   case empty
   case unreadable
+  /// Password-protected PDF: distinct so the flow can say so plainly
+  /// instead of a generic "couldn't read that".
+  case locked
 }
 
 public enum DocumentTextExtractor {
@@ -32,7 +35,16 @@ public enum DocumentTextExtractor {
   public static func extract(filename: String, data: Data) throws -> DocumentText {
     guard !data.isEmpty else { throw DocumentTextError.empty }
     let ext = (filename as NSString).pathExtension.lowercased()
-    if ext == "pdf" || data.starts(with: Array("%PDF".utf8)) {
+    // Trust bytes over names: PDF magic first, then any image type ImageIO
+    // recognizes (a JPEG renamed `.pdf` still OCRs), and only then the
+    // extension. The reverse (PDF bytes under a wrong name) worked before.
+    let isPDFBytes = data.starts(with: Array("%PDF".utf8))
+    let isImageBytes = CGImageSourceCreateWithData(data as CFData, nil)
+      .map { CGImageSourceGetType($0) != nil } ?? false
+    if isPDFBytes || (!isImageBytes && ext == "pdf") {
+      if let document = PDFDocument(data: data), document.isLocked {
+        throw DocumentTextError.locked
+      }
       let text = pdf(data)
       guard !text.isEmpty else { throw DocumentTextError.unreadable }
       return text
@@ -60,21 +72,56 @@ public enum DocumentTextExtractor {
     for index in 0..<pageCount {
       if Task.isCancelled { break }
       guard let page = document.page(at: index) else { continue }
-      let layer = textLayerLines(page)
-      if !forceOCR, page.numberOfCharacters >= 40, !layer.isEmpty {
-        pages.append(LayoutPage(lines: layer))
-        continue
+      // The text layer is computed lazily: on the force-OCR retry it is
+      // only a fallback, and rebuilding it for every page up front wasted
+      // a full geometry pass over born-digital scans.
+      var layerCache: [String]?
+      func layer() -> [String] {
+        if layerCache == nil { layerCache = textLayerLines(page) }
+        return layerCache ?? []
       }
+      if !forceOCR, page.numberOfCharacters >= 40 {
+        let layerLines = layer()
+        if !layerLines.isEmpty, looksLikeText(layerLines) {
+          pages.append(LayoutPage(lines: layerLines))
+          continue
+        }
+      }
+      if Task.isCancelled { break }
       // No usable text layer: scan it. 3× page points ≈ 216 dpi, enough for
       // 8pt statement type without blowing the memory budget.
-      if let image = render(page), let scanned = ocr(image, orientation: .up) {
+      if let image = render(page), let scanned = ocr(image, orientation: .up),
+        !scanned.isEmpty
+      {
         pages.append(LayoutPage(lines: scanned))
         usedOCR = true
       } else {
-        pages.append(LayoutPage(lines: layer))
+        // OCR found nothing (or failed): keep whatever text layer there
+        // is rather than discarding a usable page for an empty scan.
+        pages.append(LayoutPage(lines: layer()))
       }
     }
+    if document.pageCount > pageCount {
+      pages.append(LayoutPage(lines: ["(more pages beyond the first \(pageCount) were not read)"]))
+    }
     return DocumentText(pages: pages, usedOCR: usedOCR)
+  }
+
+  /// A broken-font text layer (missing ToUnicode) comes back as long runs
+  /// of symbols/private-use glyphs that clear the 40-character bar yet
+  /// parse to nothing. Real statement text is mostly letters and digits;
+  /// below a low alnum share, treat the layer as absent and OCR instead.
+  static func looksLikeText(_ lines: [String]) -> Bool {
+    var alnum = 0
+    var nonSpace = 0
+    for line in lines {
+      for character in line where !character.isWhitespace {
+        nonSpace += 1
+        if character.isLetter || character.isNumber { alnum += 1 }
+      }
+    }
+    guard nonSpace > 0 else { return false }
+    return Double(alnum) / Double(nonSpace) >= 0.3
   }
 
   /// One visual line per entry, columns separated by spaces (three at wide
@@ -82,7 +129,11 @@ public enum DocumentTextExtractor {
   /// grouping only re-assembles fragments that share a baseline.
   static func textLayerLines(_ page: PDFPage) -> [String] {
     let count = page.numberOfCharacters
-    guard count > 0,
+    // A statement page is a few thousand characters. Beyond a generous
+    // bound the layer is pathological (a compressed bomb of glyphs);
+    // decline it and let the render guard bound the OCR path instead of
+    // building a whole-page selection first.
+    guard count > 0, count <= 200_000,
       let selection = page.selection(for: NSRange(location: 0, length: count))
     else { return [] }
 
@@ -165,20 +216,74 @@ public enum DocumentTextExtractor {
 
   static func image(_ data: Data) -> DocumentText {
     if Task.isCancelled { return DocumentText() }
-    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-      Double(image.width) * Double(image.height) <= 40_000_000
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil)
     else { return DocumentText() }
-    let orientation = imageOrientation(source)
-    let lines = ocr(image, orientation: orientation) ?? []
-    return DocumentText(pages: [LayoutPage(lines: lines)], usedOCR: true)
+    // Multi-frame files (TIFF/GIF picks) OCR every frame up to the same
+    // page bound as PDFs instead of silently keeping only frame 0.
+    let frameCount = CGImageSourceGetCount(source)
+    var pages: [LayoutPage] = []
+    for index in 0..<min(frameCount, 60) {
+      if Task.isCancelled { break }
+      guard let (image, orientation) = decodedFrame(source, at: index)
+      else { continue }
+      let lines = ocr(image, orientation: orientation) ?? []
+      pages.append(LayoutPage(lines: lines))
+    }
+    if frameCount > 60 {
+      pages.append(LayoutPage(lines: ["(more images beyond the first 60 were not read)"]))
+    }
+    return DocumentText(pages: pages, usedOCR: true)
+  }
+
+  /// Decode one frame, bounding memory *before* the full bitmap exists:
+  /// the pixel dimensions are read from the image properties first, and
+  /// oversized frames are downsampled through ImageIO's thumbnail path
+  /// (which bounds the decode) to a size Vision OCR is happy with. The
+  /// old order — decode, then check the size — could not prevent the
+  /// allocation it was meant to guard against (a 30,000×30,000 bomb).
+  static func decodedFrame(
+    _ source: CGImageSource, at index: Int
+  ) -> (image: CGImage, orientation: CGImagePropertyOrientation)? {
+    let pixelCap = 16_000_000.0
+    var pixelWidth = 0
+    var pixelHeight = 0
+    if let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil)
+      as? [CFString: Any]
+    {
+      pixelWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+      pixelHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+    }
+    if pixelWidth > 0, pixelHeight > 0 {
+      let pixels = Double(pixelWidth) * Double(pixelHeight)
+      if pixels > pixelCap {
+        let scale = (pixelCap / pixels).squareRoot()
+        let maxDimension = max(1, Int(ceil(Double(max(pixelWidth, pixelHeight)) * scale)))
+        let options: [CFString: Any] = [
+          kCGImageSourceThumbnailMaxPixelSize: maxDimension,
+          kCGImageSourceCreateThumbnailWithTransform: true,
+          kCGImageSourceCreateThumbnailFromImageAlways: true,
+        ]
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary)
+        else { return nil }
+        // The transform is applied by the thumbnail, so Vision sees .up.
+        return (thumbnail, .up)
+      }
+    }
+    guard let image = CGImageSourceCreateImageAtIndex(source, index, nil) else { return nil }
+    // Properties were unavailable (or lied): keep the after-decode guard
+    // as a backstop.
+    guard pixelWidth > 0 || Double(image.width) * Double(image.height) <= 40_000_000
+    else { return nil }
+    return (image, imageOrientation(source, at: index))
   }
 
   /// EXIF orientation is not applied by `CGImageSourceCreateImageAtIndex`,
   /// so it must be handed to Vision (phone photos are rarely `.up`).
-  static func imageOrientation(_ source: CGImageSource) -> CGImagePropertyOrientation {
+  static func imageOrientation(
+    _ source: CGImageSource, at index: Int = 0
+  ) -> CGImagePropertyOrientation {
     guard
-      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil)
         as? [CFString: Any],
       let raw = (properties[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value,
       let orientation = CGImagePropertyOrientation(rawValue: raw)
@@ -192,13 +297,29 @@ public enum DocumentTextExtractor {
   /// off on purpose: it rewrites numeric tokens, which is the last thing a
   /// money column needs.
   static func ocr(_ image: CGImage, orientation: CGImagePropertyOrientation) -> [String]? {
+    // Default is 1/32 of the image height (~36pt on a page) — far too tall
+    // for 8–9pt statement text, so most rows would be ignored.
+    let lines = ocrLines(image, orientation: orientation, minimumTextHeight: 0.008)
+    // A tall scrolling screenshot makes 0.008 of the height larger than
+    // normal rows, so an empty first pass retries once with small text
+    // allowed. Only empty results pay for the second pass.
+    if let lines, lines.isEmpty, !Task.isCancelled {
+      return ocrLines(image, orientation: orientation, minimumTextHeight: 0.0025)
+    }
+    return lines
+  }
+
+  private static func ocrLines(
+    _ image: CGImage,
+    orientation: CGImagePropertyOrientation,
+    minimumTextHeight: Float
+  ) -> [String]? {
+    if Task.isCancelled { return nil }
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = false
     request.recognitionLanguages = ["en-US"]
-    // Default is 1/32 of the image height (~36pt on a page) — far too tall
-    // for 8–9pt statement text, so most rows would be ignored.
-    request.minimumTextHeight = 0.008
+    request.minimumTextHeight = minimumTextHeight
     do {
       try VNImageRequestHandler(cgImage: image, orientation: orientation)
         .perform([request])

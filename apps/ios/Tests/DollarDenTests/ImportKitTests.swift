@@ -372,16 +372,39 @@ final class ImportKitTests: XCTestCase {
     let id = store.transactions.first(where: { ImportDedupe.fidTag(in: $0) == "GONE-9" })!.id
     XCTAssertEqual(store.trashTransactions(ids: [id]), 1)
     store.emptyTrash()
-    // Recorded under the default household; re-import stays excluded…
+    // Recorded under the default household, scoped to this account;
+    // re-import stays excluded…
     let closed = ImportDedupe.classify(
       rows, existing: store.transactions,
-      deletedFIDs: DeletedFIDStore.load(), allowReimportDeleted: false)
+      deletedFIDs: DeletedFIDStore.load(forAccount: acct), allowReimportDeleted: false)
     if case .duplicate = closed[0] {} else { XCTFail("expunged fid must stay excluded") }
     // …unless the user opts in.
     let open = ImportDedupe.classify(
       rows, existing: store.transactions,
-      deletedFIDs: DeletedFIDStore.load(), allowReimportDeleted: true)
+      deletedFIDs: DeletedFIDStore.load(forAccount: acct), allowReimportDeleted: true)
     if case .reimportable = open[0] {} else { XCTFail("opt-in must reimport") }
+  }
+
+  func testDeletedFIDIsScopedToItsAccount() throws {
+    let key = "dd.deletedFIDs.default"
+    let stash = UserDefaults.standard.stringArray(forKey: key)
+    defer {
+      if let stash { UserDefaults.standard.set(stash, forKey: key) }
+      else { UserDefaults.standard.removeObject(forKey: key) }
+    }
+    UserDefaults.standard.removeObject(forKey: key)
+    let cardA = UUID(), cardB = UUID()
+    // A synthetic document fid expunged from card A…
+    DeletedFIDStore.record(["stmt:2026-11-01:450:r1001"], accountID: cardA)
+    // …blocks card A…
+    XCTAssertTrue(
+      DeletedFIDStore.load(forAccount: cardA).contains("stmt:2026-11-01:450:r1001"))
+    // …but not the identically-shaped charge on card B (refs restart).
+    XCTAssertFalse(
+      DeletedFIDStore.load(forAccount: cardB).contains("stmt:2026-11-01:450:r1001"))
+    // Legacy bare entries still apply everywhere.
+    DeletedFIDStore.record(["LEGACY-1"])
+    XCTAssertTrue(DeletedFIDStore.load(forAccount: cardB).contains("LEGACY-1"))
   }
 
   func testExportCSVShape() {

@@ -218,7 +218,7 @@ final class QueryEngineTests: XCTestCase {
       isOpeningBalance: true)
     let groceries = BudgetTransaction(payee: "Groceries", amountCents: 1_000)
     let section = TransactionSection(
-      id: "s", title: "Today", items: [opening, groceries])
+      id: "s", title: "Today", items: [opening, groceries], incomeCategoryIDs: [])
     XCTAssertEqual(section.totalCents, 1_000)
   }
 
@@ -239,7 +239,7 @@ final class QueryEngineTests: XCTestCase {
     let imported = BudgetTransaction(payee: "Refund", amountCents: -4_000)
     XCTAssertEqual(
       TransactionSection(
-        id: "s", title: "Today", items: [imported, groceries]).totalCents,
+        id: "s", title: "Today", items: [imported, groceries], incomeCategoryIDs: []).totalCents,
       -3_000)
     let outID = UUID()
     let inID = UUID()
@@ -248,9 +248,9 @@ final class QueryEngineTests: XCTestCase {
     let inLeg = BudgetTransaction(
       payee: "Transfer", amountCents: -5_000, transferID: outID)
     XCTAssertEqual(
-      TransactionSection(id: "s", title: "Today", items: [outLeg]).totalCents, 5_000)
+      TransactionSection(id: "s", title: "Today", items: [outLeg], incomeCategoryIDs: []).totalCents, 5_000)
     XCTAssertEqual(
-      TransactionSection(id: "s", title: "Today", items: [inLeg]).totalCents, -5_000)
+      TransactionSection(id: "s", title: "Today", items: [inLeg], incomeCategoryIDs: []).totalCents, -5_000)
     let split = BudgetTransaction(
       payee: "Split", amountCents: 3_000,
       splits: [

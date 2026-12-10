@@ -794,6 +794,8 @@ describe('agent REST API', () => {
     const list = (await txs.json()).data.transactions;
     assert.equal(list.length, 1);
     assert.equal(list[0].isOpeningBalance, true);
+    // Opening markers are always cleared (mirrors iOS normalization).
+    assert.equal(list[0].cleared, true);
     assert.equal(list[0].amountCents, 5000);
     assert.equal(list[0].note, 'Starting balance');
     assert.equal(list[0].payee, 'Main');

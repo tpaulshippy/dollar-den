@@ -65,6 +65,19 @@
         text: text)
     }
 
+    private func paystubResult() -> DocumentImportResult {
+      DocumentImportResult(
+        kind: .paystub,
+        rows: [row(13, "Acme Robotics Inc", -600_000, memo: "Net pay · gross $8,000.00")],
+        checks: [
+          StatementCheck(
+            label: "Net pay is not more than gross pay",
+            printedCents: 800_000, parsedCents: 600_000, matches: true)
+        ],
+        notes: ["Paystubs carry no bank id — re-importing the same stub is deduped by pay date and net amount."],
+        text: "EMPLOYER: Acme Robotics Inc\nPAY DATE: 11/13/2026\nGROSS PAY $8,000.00\nNET PAY $6,000.00")
+    }
+
     private func png(_ view: some View, width: CGFloat = 390, named name: String) throws {
       let renderer = ImageRenderer(content: view.frame(width: width))
       renderer.scale = 2
@@ -117,6 +130,16 @@
           background: Color.white
         ).preferredColorScheme(.light),
         named: "read-text-light.png")
+      try png(
+        card(
+          DocumentReadTextDisclosure(text: ok.text, expanded: true),
+          background: Color.white
+        ).preferredColorScheme(.light),
+        named: "read-text-expanded-light.png")
+      try png(
+        card(DocumentReconciliationPanel(result: paystubResult()), background: Color.white)
+          .preferredColorScheme(.light),
+        named: "paystub-light.png")
     }
   }
 #endif

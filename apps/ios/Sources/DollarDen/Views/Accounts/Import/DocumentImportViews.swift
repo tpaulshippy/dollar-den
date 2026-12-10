@@ -50,13 +50,21 @@ public struct DocumentReconciliationPanel: View {
       }
 
       if result.hasMismatch {
-        Label(
-          "Please check the amounts before importing — a total below doesn't match.",
-          systemImage: "exclamationmark.triangle.fill"
-        )
-        .font(.footnote.bold())
-        .foregroundStyle(.orange)
-        .fixedSize(horizontal: false, vertical: true)
+        // Orange rides on the icon + tint only; the words stay .primary.
+        // Orange text on a 12% orange fill fails contrast for small text
+        // in light mode (house pattern: TrustStates/ErrorState).
+        HStack(alignment: .top, spacing: 8) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange)
+            .accessibilityHidden(true)
+          Text(
+            hasChangedRowNote
+              ? "A total below didn't match in the original read. You've changed a row since — the totals still describe that first read."
+              : "Please check the amounts before importing — a total below doesn't match. You can still import if you're sure.")
+            .font(.footnote.bold())
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
@@ -65,7 +73,9 @@ public struct DocumentReconciliationPanel: View {
         )
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
-          "Warning: please check the amounts before importing. A total doesn't match.")
+          hasChangedRowNote
+            ? "Warning: a total didn't match in the original read. You've changed a row since."
+            : "Warning: please check the amounts before importing. A total doesn't match. You can still import if you're sure.")
       }
 
       if hasHeaderSummary {
@@ -76,8 +86,11 @@ public struct DocumentReconciliationPanel: View {
             .accessibilityAddTraits(.isHeader)
           headerRow("Previous balance", result.header.previousBalanceCents)
           headerRow("Purchases", result.header.purchasesCents)
-          headerRow("Payments", result.header.paymentsCents)
-          headerRow("Credits", result.header.creditsCents)
+          // Payments/credits are stored signed (negative = money in, the
+          // statement's own convention); as labeled amounts they read as
+          // magnitudes — "Payments $500.00", not "Payments −$500.00".
+          headerRow("Payments", result.header.paymentsCents.map(abs))
+          headerRow("Credits", result.header.creditsCents.map(abs))
           headerRow("New balance", result.header.newBalanceCents)
         }
       }
@@ -107,6 +120,13 @@ public struct DocumentReconciliationPanel: View {
       }
     }
     .accessibilityElement(children: .contain)
+  }
+
+  /// True once the flow has appended its "you changed a row" note: the
+  /// checks are a snapshot of the original read, so the banner should
+  /// say so instead of contradicting the fix in the present tense.
+  private var hasChangedRowNote: Bool {
+    result.notes.contains { $0.hasPrefix("You changed a row") }
   }
 
   // MARK: Kind words
@@ -185,8 +205,16 @@ public struct DocumentReconciliationPanel: View {
     } else if check.printedCents != nil, check.matches {
       icon = "checkmark.circle.fill"
       tint = .green
-      detail =
-        "Printed \(Money.string(cents: check.printedCents ?? 0)), read \(Money.string(cents: check.parsedCents)) — matches."
+      // Equality checks say "matches". The pay-stub check is an inequality
+      // (net pay must not exceed gross), so unequal amounts that pass must
+      // not claim to match — the label above already states the test.
+      if check.printedCents == check.parsedCents {
+        detail =
+          "Printed \(Money.string(cents: check.printedCents ?? 0)), read \(Money.string(cents: check.parsedCents)) — matches."
+      } else {
+        detail =
+          "Printed \(Money.string(cents: check.printedCents ?? 0)), read \(Money.string(cents: check.parsedCents)) — this looks right."
+      }
     } else {
       icon = "circle.dashed"
       tint = .secondary
@@ -228,9 +256,12 @@ public struct DocumentReadTextDisclosure: View {
   public var text: String
   @State private var expanded = false
   @State private var copied = false
+  @State private var copyResetTask: Task<Void, Never>? = nil
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-  public init(text: String) {
+  public init(text: String, expanded: Bool = false) {
     self.text = text
+    _expanded = State(initialValue: expanded)
   }
 
   public var body: some View {
@@ -251,6 +282,7 @@ public struct DocumentReadTextDisclosure: View {
       }
       .buttonStyle(.plain)
       .accessibilityLabel("See what it read")
+      .accessibilityValue(expanded ? "Expanded" : "Collapsed")
       .accessibilityHint(
         expanded
           ? "Hide the text read from your document"
@@ -268,26 +300,31 @@ public struct DocumentReadTextDisclosure: View {
             .foregroundStyle(.secondary)
             .padding(.vertical, 8)
         } else {
+          // No container label/hint on the ScrollView: under container
+          // semantics VoiceOver would hear the label instead of the text
+          // (the whole point of this disclosure is proofreading the read).
+          // The footnote above already carries the context.
           ScrollView(.vertical) {
             Text(text)
-              .font(.system(.caption2, design: .monospaced))
+              .font(.system(.caption, design: .monospaced))
               .frame(maxWidth: .infinity, alignment: .leading)
               .padding(10)
               .textSelection(.enabled)
           }
-          .frame(height: 240)
+          .frame(height: dynamicTypeSize.isAccessibilitySize ? 360 : 240)
           .background(
             RoundedRectangle(cornerRadius: 10)
               .fill(Color.denCardSubtle)
           )
-          .accessibilityLabel("Text read from your document")
-          .accessibilityHint("Scrollable. Select the text to copy part of it.")
 
           Button {
             copyTextToPasteboard(text)
             copied = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-              copied = false
+            announceAccessibility("Copied")
+            copyResetTask?.cancel()
+            copyResetTask = Task {
+              try? await Task.sleep(nanoseconds: 2_000_000_000)
+              if !Task.isCancelled { copied = false }
             }
           } label: {
             Label(
@@ -299,13 +336,25 @@ public struct DocumentReadTextDisclosure: View {
           }
           .buttonStyle(.plain)
           .foregroundStyle(copied ? .green : .blue)
-          .accessibilityLabel(copied ? "Copied" : "Copy text")
-          .accessibilityHint("Copies the text read from your document")
+          .accessibilityLabel("Copy text")
+          .accessibilityValue(copied ? "Copied" : "")
+          .accessibilityHint(
+            copied
+              ? "Copied to the clipboard"
+              : "Copies the text read from your document")
         }
       }
     }
     .accessibilityElement(children: .contain)
+    .onDisappear { copyResetTask?.cancel() }
   }
+}
+
+/// One-shot VoiceOver announcement (house pattern). No-op off iOS.
+func announceAccessibility(_ message: String) {
+  #if canImport(UIKit)
+    UIAccessibility.post(notification: .announcement, argument: message)
+  #endif
 }
 
 /// Clipboard write without a third-party helper: UIKit on iOS, AppKit on
@@ -324,8 +373,9 @@ func copyTextToPasteboard(_ text: String) {
 
 /// Fix one misread row before it commits: name, amount (money out /
 /// money in, magnitude edited like the entry sheet), and date. The row
-/// keeps its identity and bank id, so include/exclude state and dedupe
-/// survive the fix; the caller reclassifies after saving.
+/// keeps its identity; the caller rebuilds its bank id from the corrected
+/// fields and carries include/exclude + dedupe state across, then
+/// reclassifies after saving.
 public struct ImportedRowEditSheet: View {
   public var row: ImportedRow
   public var onSave: (ImportedRow) -> Void
@@ -335,6 +385,29 @@ public struct ImportedRowEditSheet: View {
   @State private var date: Date
   @State private var amountText: String
   @State private var isMoneyIn: Bool
+
+  private enum Field {
+    case payee, amount
+  }
+
+  @FocusState private var focus: Field?
+
+  /// Unsaved corrections exist: a swipe-to-dismiss must not silently
+  /// discard them (Cancel stays the explicit exit).
+  private var isDirty: Bool {
+    payee.trimmingCharacters(in: .whitespacesAndNewlines) != row.payee
+      || CSVParser.dayPrecision(date) != CSVParser.dayPrecision(row.date)
+      || amountCents != abs(row.amountCents)
+      || isMoneyIn != (row.amountCents < 0)
+  }
+
+  /// The row exactly as read, shown read-only so clearing a field never
+  /// destroys the only copy of what the document said.
+  private var asReadText: String {
+    "As read: \(row.payee) · \(row.amountCents < 0 ? "money in" : "money out") "
+      + "\(Money.string(cents: abs(row.amountCents))) · "
+      + "\(row.date.formatted(.dateTime.month(.abbreviated).day().year()))"
+  }
 
   public init(row: ImportedRow, onSave: @escaping (ImportedRow) -> Void) {
     self.row = row
@@ -364,9 +437,17 @@ public struct ImportedRowEditSheet: View {
   public var body: some View {
     NavigationStack {
       Form {
+        Section {
+          Text(asReadText)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
         Section("Name and date") {
-          TextField("Name", text: $payee)
-            .accessibilityLabel("Name")
+          TextField("Payee name", text: $payee)
+            .focused($focus, equals: .payee)
+            .onSubmit { focus = .amount }
+            .accessibilityLabel("Payee name")
           DatePicker("Date", selection: $date, displayedComponents: .date)
             .accessibilityLabel("Date")
         }
@@ -378,6 +459,8 @@ public struct ImportedRowEditSheet: View {
           .pickerStyle(.segmented)
           .accessibilityLabel("Money out or money in")
           TextField("Amount", text: $amountText)
+            .focused($focus, equals: .amount)
+            .onSubmit { focus = nil }
             .decimalKeyboard()
             .monospacedDigit()
             .accessibilityLabel("Amount")
@@ -401,6 +484,9 @@ public struct ImportedRowEditSheet: View {
       }
       .navigationTitle("Fix this row")
       .denFullCard()
+      .interactiveDismissDisabled(isDirty)
+      .scrollDismissesKeyboard(.interactively)
+      .onAppear { focus = .payee }
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }
@@ -408,7 +494,18 @@ public struct ImportedRowEditSheet: View {
         ToolbarItem(placement: .confirmationAction) {
           Button("Save", action: save)
             .disabled(firstError != nil)
+            .accessibilityHint(
+              firstError.map { "Cannot save yet: \($0)" }
+                ?? "Saves your fix and checks the row again")
         }
+        #if os(iOS)
+          // The decimal pad has no Done key; without this the amount
+          // keyboard can only be dismissed by tapping another field.
+          ToolbarItemGroup(placement: .keyboard) {
+            Spacer()
+            Button("Done") { focus = nil }
+          }
+        #endif
       }
     }
   }

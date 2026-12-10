@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -67,6 +68,19 @@ public struct ImportFlowView: View {
   @State private var documentGeneration = 0
   /// Row being fixed in the edit sheet (document imports only).
   @State private var editingRow: ImportedRow? = nil
+  /// The in-flight detached extraction. Stored (not fire-and-forget) so a
+  /// superseding pick, Close, or disappearance can actually cancel the
+  /// work — a detached task nobody holds can never see cancellation, and
+  /// the extractor's `Task.isCancelled` checks would be dead wiring.
+  @State private var documentTask: Task<Result<DocumentImportResult, Error>, Never>? = nil
+  #if canImport(PhotosUI)
+    @State private var photoLoadTask: Task<Void, Never>? = nil
+  #endif
+  /// Upper bound on bytes read into memory for one import. Statements and
+  /// screenshots are a few MB; 50 MB is generous headroom that still stops
+  /// a ProRAW/TIFF pick from freezing the main thread or jetsam-killing
+  /// the app during decode.
+  private static let maxImportBytes = 50 * 1024 * 1024
   #if canImport(PhotosUI)
     @State private var showingPhotoPicker = false
     @State private var photoItem: PhotosPickerItem? = nil
@@ -88,7 +102,10 @@ public struct ImportFlowView: View {
         #endif
         .toolbar {
           ToolbarItem(placement: .cancellationAction) {
-            Button("Close") { dismiss() }
+            Button("Close") {
+              cancelInFlightReads()
+              dismiss()
+            }
           }
           if committedCount == nil, !rows.isEmpty {
             ToolbarItem(placement: .confirmationAction) {
@@ -125,6 +142,7 @@ public struct ImportFlowView: View {
             applyRowEdit(updated)
           }
         }
+        .onDisappear { cancelInFlightReads() }
     }
   }
 
@@ -194,29 +212,37 @@ public struct ImportFlowView: View {
   /// In-card progress while a document is being read off the main thread.
   /// Commit is disabled for the duration (toolbar + `commit()` guard).
   private var readingCard: some View {
-    VStack(spacing: 12) {
-      ProgressView()
-        .accessibilityHidden(true)
-      Text("Reading on this device…")
-        .font(.headline)
-      Text("This can take a moment for a scanned page or a screenshot. Nothing leaves your device.")
-        .font(.footnote).foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-      if !filename.isEmpty {
-        Text(filename)
-          .font(.caption).foregroundStyle(.secondary)
-          .lineLimit(1)
+    // denBase behind the denCard (DenA11y rule: an unpaired denCard
+    // vanishes against the default light background).
+    ZStack {
+      Color.denBase.ignoresSafeArea()
+      VStack(spacing: 12) {
+        ProgressView()
+          .accessibilityHidden(true)
+        Text("Reading on this device…")
+          .font(.headline)
+        Text("This can take a moment for a scanned page or a screenshot. Nothing leaves your device.")
+          .font(.footnote).foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+        if !filename.isEmpty {
+          Text(filename)
+            .font(.caption).foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
       }
+      .padding(24)
+      .frame(maxWidth: .infinity)
+      .background(
+        RoundedRectangle(cornerRadius: 16)
+          .fill(Color.denCard)
+      )
+      .padding()
     }
-    .padding(24)
-    .frame(maxWidth: .infinity)
-    .background(
-      RoundedRectangle(cornerRadius: 16)
-        .fill(Color.denCard)
-    )
-    .padding()
     .accessibilityElement(children: .combine)
-    .accessibilityLabel("Reading on this device. This can take a moment for a scanned page or a screenshot. Nothing leaves your device.")
+    .accessibilityLabel(
+      filename.isEmpty
+        ? "Reading on this device. This can take a moment for a scanned page or a screenshot. Nothing leaves your device."
+        : "Reading \(filename) on this device. This can take a moment for a scanned page or a screenshot. Nothing leaves your device.")
     .accessibilityAddTraits(.updatesFrequently)
   }
 
@@ -243,7 +269,10 @@ public struct ImportFlowView: View {
         Text("Couldn't find transactions in that document")
           .font(.headline)
           .multilineTextAlignment(.center)
-        Text("We read the words, but couldn't turn them into rows you can import. It may be a layout this version doesn't read yet, or a scan that didn't come through clearly.")
+        Text(
+          result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "We couldn't read any words from that document, so there was nothing to turn into rows. Try a clearer copy, or choose a different file."
+            : "We read the words, but couldn't turn them into rows you can import. It may be a layout this version doesn't read yet, or a scan that didn't come through clearly.")
           .font(.footnote).foregroundStyle(.secondary)
           .multilineTextAlignment(.center)
         ForEach(result.notes.indices, id: \.self) { i in
@@ -256,6 +285,12 @@ public struct ImportFlowView: View {
         if let err = parseError {
           Text(err).font(.footnote).foregroundStyle(.red)
             .multilineTextAlignment(.center)
+        }
+        if result.hasMismatch {
+          // Rows all dropped but a printed total exists: show the check
+          // so the loss reads as a mismatch, not a clean empty result.
+          DocumentReconciliationPanel(result: result)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         VStack(alignment: .leading, spacing: 8) {
           Divider()
@@ -275,6 +310,8 @@ public struct ImportFlowView: View {
       )
       .padding()
     }
+    // denBase pairing for the denCard above (DenA11y rule).
+    .background(Color.denBase)
   }
 
   // MARK: - Mapper (CSV only)
@@ -436,16 +473,26 @@ public struct ImportFlowView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(excluded ? "Include \(r.payee) in import" : "Exclude \(r.payee) from import")
         .accessibilityHint(excluded ? "Currently excluded from this import." : "Currently included in this import.")
-        VStack(alignment: .leading, spacing: 1) {
-          Text(r.payee).font(.subheadline).lineLimit(1)
-          Text(String("\(r.date.formatted(.dateTime.month(.abbreviated).day())) · \(r.memo)".prefix(80)))
-            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        // Document rows: the text+amount stack is its own combined
+        // VoiceOver element (payee, income/spending, included state in
+        // one stop); the checkbox and Fix buttons stay separate stops.
+        // Under the outer `.contain` below, a label on the container
+        // itself would be lost — that is the bug this inner element fixes.
+        HStack(spacing: 8) {
+          VStack(alignment: .leading, spacing: 1) {
+            Text(r.payee).font(.subheadline).lineLimit(isDocumentImport ? 2 : 1)
+            Text(String("\(r.date.formatted(.dateTime.month(.abbreviated).day())) · \(r.memo)".prefix(80)))
+              .font(.caption).foregroundStyle(.secondary).lineLimit(isDocumentImport ? 2 : 1)
+          }
+          Spacer()
+          // Non-color inflow cue: "+" prefix (VoiceOver names income/spend).
+          Text((inflow ? "+" : "") + Money.string(cents: abs(r.amountCents)))
+            .font(.subheadline).monospacedDigit()
+            .foregroundStyle(r.amountCents > 0 ? Color.primary : Color.green)
         }
-        Spacer()
-        // Non-color inflow cue: "+" prefix (VoiceOver names income/spend).
-        Text((inflow ? "+" : "") + Money.string(cents: abs(r.amountCents)))
-          .font(.subheadline).monospacedDigit()
-          .foregroundStyle(r.amountCents > 0 ? Color.primary : Color.green)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(r.payee), \(inflow ? "income" : "spending") of \(Money.string(cents: abs(r.amountCents))), \(excluded ? "excluded from" : "included in") this import")
         if isDocumentImport {
           Button {
             editingRow = r
@@ -467,15 +514,37 @@ public struct ImportFlowView: View {
     case .duplicate(let r, let reason):
       HStack {
         Image(systemName: "minus.circle").foregroundStyle(.secondary)
-        VStack(alignment: .leading, spacing: 1) {
-          Text(r.payee).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-          Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        HStack(spacing: 8) {
+          VStack(alignment: .leading, spacing: 1) {
+            Text(r.payee).font(.subheadline).foregroundStyle(.secondary)
+              .lineLimit(isDocumentImport ? 2 : 1)
+            Text(reason).font(.caption).foregroundStyle(.secondary)
+              .lineLimit(isDocumentImport ? 2 : 1)
+          }
+          Spacer()
+          Text(Money.string(cents: abs(r.amountCents)))
+            .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
         }
-        Spacer()
-        Text(Money.string(cents: abs(r.amountCents)))
-          .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(r.payee), \(Money.string(cents: abs(r.amountCents))), skipped: \(reason)")
+        // A row misread *into* a duplicate is exactly the row that needs
+        // fixing; applyRowEdit reclassifies it after the save.
+        if isDocumentImport {
+          Button {
+            editingRow = r
+          } label: {
+            Image(systemName: "pencil")
+              .frame(minWidth: 44, minHeight: 44)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .foregroundStyle(.secondary)
+          .accessibilityLabel("Fix \(r.payee)")
+          .accessibilityHint("Fix the name, amount, or date — this row was read as a duplicate")
+        }
       }
-      .accessibilityElement(children: .combine)
+      .accessibilityElement(children: isDocumentImport ? .contain : .combine)
       .accessibilityLabel("\(r.payee), \(Money.string(cents: abs(r.amountCents))), skipped: \(reason)")
     }
   }
@@ -504,11 +573,24 @@ public struct ImportFlowView: View {
       isCSV = ext == "csv" || ext == "tsv" || ext == "txt" || ext.isEmpty
       let needAccess = url.startAccessingSecurityScopedResource()
       defer { if needAccess { url.stopAccessingSecurityScopedResource() } }
+      // Declared-size guard before the synchronous load: reading a huge
+      // file on the main thread freezes the UI before any progress card
+      // can appear. The post-load count check covers unknown sizes.
+      if let declared = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+        declared > Self.maxImportBytes
+      {
+        parseError = "That file is too large to import here — choose a smaller statement or screenshot."
+        return
+      }
       guard let data = try? Data(contentsOf: url) else {
         parseError = "Couldn't read that file."
         return
       }
       guard !data.isEmpty else { rawDataEmpty = true; return }
+      guard data.count <= Self.maxImportBytes else {
+        parseError = "That file is too large to import here — choose a smaller statement or screenshot."
+        return
+      }
       if isDocumentSource(filename: filename, data: data) {
         let isPDF = ext == "pdf" || data.starts(with: Array("%PDF".utf8))
         startDocumentImport(filename: filename, data: data, isPDF: isPDF)
@@ -544,10 +626,17 @@ public struct ImportFlowView: View {
   /// pipeline; everything else keeps its existing parser above.
   private func isDocumentSource(filename: String, data: Data) -> Bool {
     if data.starts(with: Array("%PDF".utf8)) { return true }
+    // Sniff the bytes for any image type ImageIO recognizes. The picker
+    // admits all of `.image` (BMP, AVIF, extension-less files, ...);
+    // an extension list alone lets those fall through to the CSV text
+    // path and error confusingly.
+    if let source = CGImageSourceCreateWithData(data as CFData, nil),
+      CGImageSourceGetType(source) != nil
+    {
+      return true
+    }
     let ext = (filename as NSString).pathExtension.lowercased()
-    // Must cover everything `UTType.importBank`'s `.image` lets through, or
-    // a GIF/TIFF pick falls through to the text dispatcher and errors.
-    return ["pdf", "png", "jpg", "jpeg", "heic", "heif", "gif", "webp", "tiff", "tif"]
+    return ["pdf", "png", "jpg", "jpeg", "heic", "heif", "gif", "webp", "tiff", "tif", "bmp", "avif"]
       .contains(ext)
   }
 
@@ -566,15 +655,20 @@ public struct ImportFlowView: View {
       documentGeneration += 1
       let generation = documentGeneration
       let name = filename
-      Task {
+      photoLoadTask = Task {
         let loaded = try? await item.loadTransferable(type: Data.self)
         await MainActor.run {
           guard generation == self.documentGeneration else { return }
-          if let data = loaded, !data.isEmpty {
+          if let data = loaded, !data.isEmpty, data.count <= Self.maxImportBytes {
             self.startDocumentImport(filename: name, data: data, isPDF: false)
+          } else if let data = loaded, !data.isEmpty {
+            self.isReadingDocument = false
+            self.parseError = "That screenshot is too large to import here — choose a smaller one."
+            self.announceToVoiceOver(self.parseError ?? "")
           } else {
             self.isReadingDocument = false
             self.parseError = "Couldn't read that screenshot. Try choosing it again."
+            self.announceToVoiceOver(self.parseError ?? "")
           }
         }
       }
@@ -594,51 +688,118 @@ public struct ImportFlowView: View {
     isDocumentImport = true
     isCSV = false
     guard !data.isEmpty else { rawDataEmpty = true; return }
+    guard data.count <= Self.maxImportBytes else {
+      parseError = "That file is too large to import here — choose a smaller statement or screenshot."
+      return
+    }
     isReadingDocument = true
     documentGeneration += 1
     let generation = documentGeneration
     let name = self.filename
     let bytes = data
     let pdfFlag = isPDF
-    Task {
-      let outcome = await Task.detached(priority: .userInitiated) { () -> Result<DocumentImportResult, Error> in
-        do {
-          var result = DocumentImporter.parse(
-            try DocumentTextExtractor.extract(filename: name, data: bytes))
-          if pdfFlag, result.kind == .unknown, result.rows.isEmpty, !result.usedOCR {
-            result = DocumentImporter.parse(DocumentTextExtractor.forceOCR(bytes))
-          }
-          return .success(result)
-        } catch {
-          return .failure(error)
+    // The detached task is stored so reset/Close/disappear can cancel it
+    // (the generation check below only drops superseded *results*).
+    let extraction = Task.detached(priority: .userInitiated) { () -> Result<DocumentImportResult, Error> in
+      do {
+        var result = DocumentImporter.parse(
+          try DocumentTextExtractor.extract(filename: name, data: bytes))
+        if pdfFlag, result.kind == .unknown, result.rows.isEmpty, !result.usedOCR {
+          let retry = DocumentImporter.parse(DocumentTextExtractor.forceOCR(bytes))
+          // Never replace a read that produced text with an empty one:
+          // a worse OCR pass must not erase what the text layer gave us.
+          let retryIsEmpty = retry.rows.isEmpty
+            && retry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          let originalIsEmpty = result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          if !retryIsEmpty || originalIsEmpty { result = retry }
         }
-      }.value
+        return .success(result)
+      } catch {
+        return .failure(error)
+      }
+    }
+    documentTask = extraction
+    Task {
+      let outcome = await extraction.value
       await MainActor.run {
         guard generation == self.documentGeneration else { return }
+        self.documentTask = nil
         self.isReadingDocument = false
         switch outcome {
         case .success(let result):
           self.documentResult = result
           self.rows = result.rows
           self.reclassify()
-        case .failure:
-          self.parseError = "Couldn't read that document. Try a clearer copy, or choose a different file."
+          if self.rows.isEmpty {
+            self.announceToVoiceOver("Reading finished. No transactions found in that document.")
+          } else {
+            self.announceToVoiceOver(
+              "Reading finished. \(self.rows.count) rows found, \(self.freshCount) new.")
+          }
+        case .failure(let error):
+          if (error as? DocumentTextError) == .locked {
+            self.parseError = "That PDF is password-protected. Remove the password, then choose it again."
+          } else {
+            self.parseError = "Couldn't read that document. Try a clearer copy, or choose a different file."
+          }
+          self.announceToVoiceOver(self.parseError ?? "")
         }
       }
     }
   }
 
-  /// A fixed row keeps its id and bank id, so its include/exclude state
-  /// (keyed on that id) survives the fix; dedupe then re-runs on the
-  /// corrected name, amount, and date.
+  /// Cancel any in-flight photo load / extraction. Called on a new pick
+  /// (via `resetImportState`), on Close, and on disappear — the work
+  /// itself, not just its result application, should stop.
+  private func cancelInFlightReads() {
+    documentTask?.cancel()
+    documentTask = nil
+    #if canImport(PhotosUI)
+      photoLoadTask?.cancel()
+      photoLoadTask = nil
+    #endif
+  }
+
+  /// One-shot VoiceOver announcement for async outcomes (house pattern:
+  /// DeviceEnrollmentView / TrustSettings). No-op off iOS.
+  private func announceToVoiceOver(_ message: String) {
+    #if canImport(UIKit)
+      UIAccessibility.post(notification: .announcement, argument: message)
+    #endif
+  }
+
+  /// A fixed row keeps its row id; its bank id is rebuilt from the
+  /// corrected fields, so include/exclude state is carried over
+  /// explicitly below. Dedupe then re-runs on the corrected values.
   private func applyRowEdit(_ updated: ImportedRow) {
     guard let idx = rows.firstIndex(where: { $0.id == updated.id }) else { return }
+    // Capture exclusion BEFORE the fid is regenerated below: exclusion is
+    // keyed on the fid, and an edit that changes date/amount changes the
+    // fid — without this, fixing an excluded row silently re-includes it.
+    let oldExclusionKey = exclusionKey(for: rows[idx])
+    let wasExcluded = excludedKeys.contains(oldExclusionKey)
     var fixed = updated
     if let kind = documentResult?.kind {
       fixed.financialID = DocumentImporter.regeneratedFID(
         for: fixed, kind: kind, existing: fixed.financialID)
     }
+    // An edit can land a row on a sibling's fid (same day/amount/payee);
+    // disambiguate with the parser's occurrence suffix so the row is not
+    // stranded as an in-batch duplicate with no way to fix it.
+    if let fid = fixed.financialID, !fid.isEmpty {
+      var candidate = fid
+      var occurrence = 2
+      while rows.contains(where: { $0.id != fixed.id && $0.financialID == candidate }) {
+        candidate = "\(fid)#\(occurrence)"
+        occurrence += 1
+      }
+      fixed.financialID = candidate
+    }
     rows[idx] = fixed
+    if wasExcluded {
+      excludedKeys.remove(oldExclusionKey)
+      excludedKeys.insert(exclusionKey(for: fixed))
+    }
     if let result = documentResult,
       !result.notes.contains(where: { $0.hasPrefix("You changed a row") })
     {
@@ -661,7 +822,7 @@ public struct ImportFlowView: View {
   }
 
   private func reclassify() {
-    let deleted = DeletedFIDStore.load()
+    let deleted = DeletedFIDStore.load(forAccount: accountID)
     decisions = ImportDedupe.classify(
       rows, existing: store.transactions.filter { $0.accountID == accountID },
       deletedFIDs: deleted, allowReimportDeleted: allowReimportDeleted)
@@ -685,6 +846,7 @@ public struct ImportFlowView: View {
   /// New pick = new session (P1-7): stale rows/decisions must never
   /// survive an empty or unreadable file.
   private func resetImportState() {
+    cancelInFlightReads()
     rows = []
     decisions = []
     skippedInfo = nil

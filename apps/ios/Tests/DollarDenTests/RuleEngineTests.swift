@@ -99,6 +99,23 @@ final class RuleEngineTests: XCTestCase {
     XCTAssertEqual(t2.note, "")
   }
 
+  func testSetClearedFalseOnOpeningMarkerIsNotReportedApplied() {
+    // Opening markers are always cleared (Models normalization undoes a
+    // `false` assignment instantly); the engine must not claim the rule
+    // applied when nothing changed.
+    let rule = BudgetRule(
+      name: "unclear", stage: .standard, conditionsOp: .all,
+      conditions: [RuleCondition(field: .payee, op: .contains, value: "wallet")],
+      actions: [RuleAction(kind: .setCleared, value: "false")])
+    var opening = BudgetTransaction(
+      date: Date(), payee: "Wallet", amountCents: 1000, cleared: false,
+      isOpeningBalance: true)
+    XCTAssertTrue(opening.cleared)
+    let outcome = RuleEngine.run(tx: &opening, rules: [rule], context: RuleContext())
+    XCTAssertTrue(opening.cleared)
+    XCTAssertEqual(outcome.appliedRuleIDs, [])
+  }
+
   func testSetSplitAmountRemainderKeepsSum() {
     let a = UUID(), b = UUID()
     var t = tx(payee: "Split", cents: 1000)

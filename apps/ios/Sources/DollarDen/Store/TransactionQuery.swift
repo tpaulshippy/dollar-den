@@ -165,9 +165,12 @@ public struct TransactionSection: Equatable {
   public var items: [BudgetTransaction]
   public var totalCents: Int
 
+  // No default for incomeCategoryIDs: silently defaulting to empty would
+  // count manual income as outflow in any future hand-built section.
+  // Callers that genuinely have no income categories pass [] explicitly.
   public init(
     id: String, title: String, items: [BudgetTransaction],
-    incomeCategoryIDs: Set<UUID> = []
+    incomeCategoryIDs: Set<UUID>
   ) {
     self.id = id
     self.title = title

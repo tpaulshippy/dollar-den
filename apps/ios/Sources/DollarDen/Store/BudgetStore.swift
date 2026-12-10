@@ -1456,7 +1456,7 @@ public final class BudgetStore: ObservableObject {
       // deleted ledger, so future imports stay excluded unless the user
       // opts into Re-import deleted.
       if let fid = ImportDedupe.fidTag(in: tx) {
-        DeletedFIDStore.record([fid])
+        DeletedFIDStore.record([fid], accountID: tx.accountID)
       }
       transactions.remove(at: idx)
       indexRemove(id: id)
