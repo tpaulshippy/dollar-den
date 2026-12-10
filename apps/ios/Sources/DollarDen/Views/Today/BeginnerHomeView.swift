@@ -315,7 +315,6 @@ public struct BeginnerHomeView: View {
   @AppStorage(BeginnerMode.defaultWalletIDKey) private var defaultWalletIDString = ""
   @AppStorage("dd.discreetAmounts") private var discreet = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.sizeCategory) private var sizeCategory
 
   @State private var onboardingDone: Bool
   @State private var logKind: BeginnerLogKind = .spending
@@ -356,10 +355,6 @@ public struct BeginnerHomeView: View {
 
   private var daysLeft: Int {
     BeginnerMath.daysLeft(monthKey: store.month.monthKey)
-  }
-
-  private var perDayCents: Int {
-    BeginnerMath.perDayCents(totalCents: totalCents, daysLeft: daysLeft)
   }
 
   private var incomeCategoryIDs: Set<UUID> {
@@ -497,7 +492,6 @@ public struct BeginnerHomeView: View {
           VStack(spacing: 16) {
             greetingHeader
             heroCard
-            streakPill
             actionButtons
             recentCard
             goalsCard
@@ -528,88 +522,41 @@ public struct BeginnerHomeView: View {
   }
 
   private var greetingHeader: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      Text(greeting)
-        .font(.title2.bold())
-        .accessibilityAddTraits(.isHeader)
-      Text(monthTitle(store.month.monthKey))
-        .font(.subheadline)
-        .foregroundStyle(Color.beginnerMuted)
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(greeting) \(monthTitle(store.month.monthKey)).")
+    Text(greeting)
+      .font(.title2.bold())
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityAddTraits(.isHeader)
+      .accessibilityLabel(greeting)
   }
 
   // MARK: Hero
 
   private var heroCard: some View {
     VStack(alignment: .leading, spacing: 8) {
-      // Label + amount + pace read as one VoiceOver element; the goal line
-      // below stays a separate button so it remains operable.
-      VStack(alignment: .leading, spacing: 8) {
-        HStack(spacing: 6) {
-          Image(systemName: "wallet.pass")
-            .font(.footnote)
-            .foregroundStyle(Color.beginnerMuted)
-            .accessibilityHidden(true)
-          Text("Left to spend")
-            .font(.subheadline)
-            .foregroundStyle(Color.beginnerMuted)
-        }
+      Text(masked(totalCents))
+        .font(.largeTitle.bold())
+        .monospacedDigit()
+        .minimumScaleFactor(0.6)
+        .lineLimit(1)
+        .foregroundStyle(heroTint)
+        .accessibilityLabel(heroAccessibilityLabel)
+        .accessibilityAddTraits(.isHeader)
 
-        Text(masked(totalCents))
-          .font(.largeTitle.bold())
-          .monospacedDigit()
-          .minimumScaleFactor(0.6)
-          .lineLimit(1)
-          .foregroundStyle(heroTint)
-
-        if history.isEmpty && store.liveFunds.isEmpty {
-          Text("Nothing logged yet — add income to begin.")
-            .font(.footnote)
-            .foregroundStyle(Color.beginnerMuted)
-            .fixedSize(horizontal: false, vertical: true)
-        } else {
-          Text("≈ \(masked(perDayCents))/day · \(daysLeft) day\(daysLeft == 1 ? "" : "s") left")
-            .font(.subheadline)
-            .monospacedDigit()
-            .foregroundStyle(Color.beginnerMuted)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      .accessibilityElement(children: .combine)
-      .accessibilityLabel(heroAccessibilityLabel)
-      .accessibilityAddTraits(.isHeader)
-
-      if let goal = primaryGoal {
-        Button { showingGoals = true } label: {
-          Text(goalLine(goal))
-            .font(.footnote)
-            .foregroundStyle(Color.beginnerMuted)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .buttonStyle(.plain)
-        .frame(minHeight: 44)
-        .accessibilityLabel(goalLine(goal))
-        .accessibilityHint("Open My goals")
-      } else {
-        Button("No goal yet") { showingGoals = true }
-          .font(.footnote.bold())
-          .frame(minHeight: 44)
-          .accessibilityHint("Add a goal")
-      }
-
-      if let goal = primaryGoal {
-        BudgetProgressBar(progress: goal.progress, tint: Color.beginnerAccent)
+      if beginnerWallets.isEmpty && history.isEmpty {
+        Text("No money yet — add your first $ to start!")
+          .font(.footnote)
+          .foregroundStyle(Color.beginnerMuted)
+          .fixedSize(horizontal: false, vertical: true)
       }
 
       if totalCents < 0 {
+        // Visual footnote only — VoiceOver already carries this text via
+        // the amount's label above, so hide the duplicate element.
         Text(overCopy)
           .font(.footnote)
           .foregroundStyle(Color.beginnerMuted)
           .fixedSize(horizontal: false, vertical: true)
+          .accessibilityHidden(true)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -632,134 +579,90 @@ public struct BeginnerHomeView: View {
       + "Add income when it comes in, or adjust spending."
   }
 
-  private func goalLine(_ goal: BeginnerGoalProgress) -> String {
-    let percent = Int((goal.progress * 100).rounded())
-    if let target = goal.targetCents, target > 0 {
-      return "\(goal.name) · \(percent)% of \(masked(target))"
-    }
-    return "\(goal.name) · \(masked(max(goal.savedCents, 0))) saved"
-  }
-
+  /// Just the amount (masked when discreet); the over-state math is
+  /// appended only when the balance is negative.
   private var heroAccessibilityLabel: String {
-    var parts = ["Left to spend \(masked(totalCents))"]
-    if !(history.isEmpty && store.liveFunds.isEmpty) {
-      parts.append(
-        "About \(masked(perDayCents)) a day, \(daysLeft) day\(daysLeft == 1 ? "" : "s") left")
+    if totalCents < 0 {
+      return "\(masked(totalCents)). \(overCopy)"
     }
-    if let goal = primaryGoal {
-      let percent = Int((goal.progress * 100).rounded())
-      if let target = goal.targetCents, target > 0 {
-        parts.append(
-          "\(goal.name), \(percent) percent of \(masked(target))")
-      } else {
-        parts.append("\(goal.name), \(masked(max(goal.savedCents, 0))) saved")
-      }
-    }
-    // The over-state footnote below is its own element; don't repeat it here.
-    return parts.joined(separator: ". ") + "."
-  }
-
-  // MARK: Streak
-
-  private var streakPill: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      HStack(spacing: 6) {
-        Image(systemName: "flame")
-          .font(.caption)
-          .foregroundStyle(Color.beginnerCoral)
-          .accessibilityHidden(true)
-        Text(streakText)
-          .font(.caption.bold())
-          .foregroundStyle(Color.beginnerInk)
-      }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 6)
-      .background(
-        Capsule().fill(Color.beginnerCoralTint))
-      .accessibilityElement(children: .combine)
-      .accessibilityLabel(streakAccessibilityLabel)
-
-      if !streak.hasLogged || streak.isPaused {
-        Text("Miss a day pauses it — no reset.")
-          .font(.footnote)
-          .foregroundStyle(Color.beginnerMuted)
-      }
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
-
-  private var streakText: String {
-    if !streak.hasLogged { return "Log today to start a streak" }
-    if streak.isPaused { return "Streak paused — log today" }
-    return "\(streak.count)-day streak"
-  }
-
-  private var streakAccessibilityLabel: String {
-    if !streak.hasLogged {
-      return "Log today to start a streak. Miss a day pauses it — no reset."
-    }
-    if streak.isPaused {
-      return "Streak paused at \(streak.count) days. Log today to pick it up. Miss a day pauses it — no reset."
-    }
-    return "\(streak.count)-day streak"
+    return masked(totalCents)
   }
 
   // MARK: Actions
 
   private var actionButtons: some View {
-    Group {
-      if sizeCategory.isAccessibilityCategory {
-        VStack(spacing: 12) {
-          addIncomeButton
-          logSpendingButton
-          myGoalsButton
-        }
-      } else {
-        VStack(spacing: 12) {
-          HStack(spacing: 12) {
-            addIncomeButton
-            logSpendingButton
-          }
-          myGoalsButton
+    VStack(spacing: 12) {
+      // Deterministic square tiles: the GeometryReader knows the row
+      // width, so each tile gets an explicit width x width frame.
+      // (Aspect-ratio-only sizing followed the content instead.)
+      // The reader's own height is pinned by aspect ratio
+      // (row width : tile ≈ 2.07 on 375-440pt screens, <1pt error).
+      GeometryReader { proxy in
+        let tile = (proxy.size.width - 12) / 2
+        HStack(spacing: 12) {
+          incomeTile(width: tile)
+          spendingTile(width: tile)
         }
       }
+      .aspectRatio(2.07, contentMode: .fit)
+      myGoalsButton
     }
     .frame(maxWidth: .infinity)
   }
 
-  private var addIncomeButton: some View {
+  private func incomeTile(width: CGFloat) -> some View {
     Button {
       logKind = .income
       showingLog = true
     } label: {
-      Label("Add income", systemImage: "dollarsign.circle.fill")
-        .font(.headline)
-        .imageScale(.large)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
+      VStack(spacing: 12) {
+        Image(systemName: "dollarsign.circle.fill")
+          .font(.largeTitle)
+          .accessibilityHidden(true)
+        Text("Add income")
+          .font(.headline)
+          .multilineTextAlignment(.center)
+          .lineLimit(2)
+          .minimumScaleFactor(0.5)
+      }
+      .padding(16)
+      .foregroundStyle(.white)
+      .frame(width: width, height: width)
+      .background(
+        RoundedRectangle(cornerRadius: 22)
+          .fill(Color.beginnerAccentFill))
+      .contentShape(RoundedRectangle(cornerRadius: 22))
     }
-    .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-    .frame(minHeight: 56)
+    .buttonStyle(.plain)
     .disabled(beginnerWallets.isEmpty)
     .accessibilityLabel("Add income")
     .accessibilityHint("Log money you received")
   }
 
-  private var logSpendingButton: some View {
+  private func spendingTile(width: CGFloat) -> some View {
     Button {
       logKind = .spending
       showingLog = true
     } label: {
-      Label("Log spending", systemImage: "plus.circle.fill")
-        .font(.headline)
-        .imageScale(.large)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
+      VStack(spacing: 12) {
+        Image(systemName: "plus.circle.fill")
+          .font(.largeTitle)
+          .accessibilityHidden(true)
+        Text("Log spending")
+          .font(.headline)
+          .multilineTextAlignment(.center)
+          .lineLimit(2)
+          .minimumScaleFactor(0.5)
+      }
+      .padding(16)
+      .foregroundStyle(Color.beginnerAccent)
+      .frame(width: width, height: width)
+      .background(
+        RoundedRectangle(cornerRadius: 22)
+          .fill(Color.beginnerInset))
+      .contentShape(RoundedRectangle(cornerRadius: 22))
     }
-    .buttonStyle(.bordered)
-        .tint(Color.beginnerAccent)
-    .frame(minHeight: 56)
+    .buttonStyle(.plain)
     .disabled(beginnerWallets.isEmpty)
     .accessibilityLabel("Log spending")
     .accessibilityHint("Log money you spent")
@@ -767,15 +670,21 @@ public struct BeginnerHomeView: View {
 
   private var myGoalsButton: some View {
     Button { showingGoals = true } label: {
-      Label("My goals", systemImage: "target")
-        .font(.headline)
-        .imageScale(.large)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
+      HStack(spacing: 10) {
+        Image(systemName: "target")
+          .font(.title2)
+          .accessibilityHidden(true)
+        Text("My goals")
+          .font(.headline)
+      }
+      .foregroundStyle(Color.beginnerAccent)
+      .frame(maxWidth: .infinity, minHeight: 96)
+      .background(
+        RoundedRectangle(cornerRadius: 22)
+          .fill(Color.beginnerInset))
+      .contentShape(RoundedRectangle(cornerRadius: 22))
     }
-    .buttonStyle(.bordered)
-        .tint(Color.beginnerAccent)
-    .frame(minHeight: 52)
+    .buttonStyle(.plain)
     .accessibilityLabel("My goals")
     .accessibilityHint("See your goals and progress")
   }
