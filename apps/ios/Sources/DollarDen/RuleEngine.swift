@@ -590,6 +590,9 @@ public enum RuleEngine {
       tx.note = next
       return true
     case .setCleared:
+      // Opening markers are always cleared (Models normalization would
+      // instantly undo `false`); reporting that as applied would lie.
+      guard !tx.isOpeningBalance else { return false }
       guard let raw = action.value?.lowercased() else { return false }
       let want = raw == "true"
       guard raw == "true" || raw == "false", tx.cleared != want else { return false }

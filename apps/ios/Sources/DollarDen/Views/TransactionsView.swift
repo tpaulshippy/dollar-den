@@ -497,14 +497,18 @@ public struct TransactionsView: View {
           .tint(.purple)
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-          Button {
-            store.setCleared(id: tx.id, cleared: !tx.cleared)
-          } label: {
-            Label(
-              tx.cleared ? "Unclear" : "Clear",
-              systemImage: tx.cleared ? "circle" : "checkmark.circle")
+          // Opening markers are always cleared — an Unclear action would
+          // silently no-op in the store, so don't offer it.
+          if !tx.isOpeningBalance {
+            Button {
+              store.setCleared(id: tx.id, cleared: !tx.cleared)
+            } label: {
+              Label(
+                tx.cleared ? "Unclear" : "Clear",
+                systemImage: tx.cleared ? "circle" : "checkmark.circle")
+            }
+            .tint(tx.cleared ? .gray : .green)
           }
-          .tint(tx.cleared ? .gray : .green)
         }
       }
     }

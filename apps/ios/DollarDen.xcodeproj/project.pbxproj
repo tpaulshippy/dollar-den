@@ -13,6 +13,8 @@
 		083DECA82BF86D35A4E0843D /* QuickActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73EC10D91D0BA56939DE6E67 /* QuickActions.swift */; };
 		1A416BCC3A90F1A9DBEA66D7 /* RecurSchedule.swift in Sources */ = {isa = PBXBuildFile; fileRef = 450038312DE7F957C7FDF189 /* RecurSchedule.swift */; };
 		1C0BB20CCC2B59957D2D4417 /* ImportKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70682B0F0949A73B9293FC6F /* ImportKit.swift */; };
+		B2C3D4E5F60718293A4B5C6D /* StatementKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5C /* StatementKit.swift */; };
+		D4E5F60718293A4B5C6D7E8F /* DocumentTextExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3D4E5F60718293A4B5C6D7E /* DocumentTextExtractor.swift */; };
 		1CFE54B0D98858A00A3E997F /* HouseholdPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04567069782A14C36E42E583 /* HouseholdPaths.swift */; };
 		213002EAC72F5FA093FB89E7 /* Config.swift in Sources */ = {isa = PBXBuildFile; fileRef = C863ECC049DEDAB1A5687DE3 /* Config.swift */; };
 		219C7F81520F54B6AA634DF3 /* BulkBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49ADB400D5B457FDC184D970 /* BulkBar.swift */; };
@@ -46,6 +48,7 @@
 		B0A22418068677031836EA2A /* DeviceEnrollmentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D341FAADC8608AB57CACE4AD /* DeviceEnrollmentView.swift */; };
 		B794446F2F885AF7084DA429 /* DenWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17C00FF2085708B133A18B11 /* DenWidgets.swift */; };
 		BFC020F43BF0858C5B7A192F /* ImportFlowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 868617359D02994699878D3C /* ImportFlowView.swift */; };
+		E5F60718293A4B5C6D7E8F90 /* DocumentImportViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F60718293A4B5C6D7E8F90A1 /* DocumentImportViews.swift */; };
 		C5CF2A1C73D4DF9384E63E7F /* AccountDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF95A5FFA478EF1B55FADB4C /* AccountDetailView.swift */; };
 		C88B2D6E9D1B82D07E884022 /* MonthStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F13B555A7343F59B1044440 /* MonthStore.swift */; };
 		CF6A553078730EC12E96643B /* TransactionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF0E60D8D5D9ED0A63274391 /* TransactionsView.swift */; };
@@ -92,6 +95,8 @@
 		6C027E0D8DA813F4B81FD713 /* StructureSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StructureSheets.swift; sourceTree = "<group>"; };
 		6E8D92D8591DB977C66A60BA /* HouseholdIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HouseholdIdentity.swift; sourceTree = "<group>"; };
 		70682B0F0949A73B9293FC6F /* ImportKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportKit.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B5C /* StatementKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatementKit.swift; sourceTree = "<group>"; };
+		C3D4E5F60718293A4B5C6D7E /* DocumentTextExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentTextExtractor.swift; sourceTree = "<group>"; };
 		7192B3FB702E12616739912D /* EntrySheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntrySheets.swift; sourceTree = "<group>"; };
 		AE0A518110BE4247AA7401BF /* DeviceInviteSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceInviteSupport.swift; sourceTree = "<group>"; };
 		7221616EB29F1F300D48962A /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -101,6 +106,7 @@
 		E62A3FF2BC2CC7FF0A2EB083 /* BeginnerHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeginnerHomeView.swift; sourceTree = "<group>"; };
 		F50A357EF68348808978ADA2 /* Onboarding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Onboarding.swift; sourceTree = "<group>"; };
 		868617359D02994699878D3C /* ImportFlowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportFlowView.swift; sourceTree = "<group>"; };
+		F60718293A4B5C6D7E8F90A1 /* DocumentImportViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentImportViews.swift; sourceTree = "<group>"; };
 		88227F82192F8EA69543A441 /* DollarDen.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DollarDen.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		962C0379F3C882C0361E4A4F /* TransactionDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransactionDetailView.swift; sourceTree = "<group>"; };
 		994B1631B9B1AC04825FF476 /* TodaySnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodaySnapshot.swift; sourceTree = "<group>"; };
@@ -148,6 +154,7 @@
 			isa = PBXGroup;
 			children = (
 				868617359D02994699878D3C /* ImportFlowView.swift */,
+				F60718293A4B5C6D7E8F90A1 /* DocumentImportViews.swift */,
 			);
 			path = Import;
 			sourceTree = "<group>";
@@ -353,6 +360,8 @@
 			isa = PBXGroup;
 			children = (
 				70682B0F0949A73B9293FC6F /* ImportKit.swift */,
+				A1B2C3D4E5F60718293A4B5C /* StatementKit.swift */,
+				C3D4E5F60718293A4B5C6D7E /* DocumentTextExtractor.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -483,7 +492,10 @@
 				D9C91BE4EE6E93E5D635D0AE /* HouseholdIdentity.swift in Sources */,
 				1CFE54B0D98858A00A3E997F /* HouseholdPaths.swift in Sources */,
 				BFC020F43BF0858C5B7A192F /* ImportFlowView.swift in Sources */,
+				E5F60718293A4B5C6D7E8F90 /* DocumentImportViews.swift in Sources */,
 				1C0BB20CCC2B59957D2D4417 /* ImportKit.swift in Sources */,
+				B2C3D4E5F60718293A4B5C6D /* StatementKit.swift in Sources */,
+				D4E5F60718293A4B5C6D7E8F /* DocumentTextExtractor.swift in Sources */,
 				651E3F56B58753AF6107F464 /* Insights.swift in Sources */,
 				EDE3F9608541585D553F8B84 /* InsightsView.swift in Sources */,
 				D154BA3E7D7A497CACC654B5 /* TrustDelight.swift in Sources */,

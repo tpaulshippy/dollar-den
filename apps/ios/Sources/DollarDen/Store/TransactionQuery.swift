@@ -154,17 +154,30 @@ public enum QueryExclusionReason: String, Equatable, Hashable, CaseIterable {
 }
 
 /// One result section (day / payee / category / account) with its total.
+/// `totalCents` is net outflow (see `BeginnerMath.netOutflowCents`):
+/// expenses positive, income negative, opening-balance markers excluded.
+/// A raw `amountCents` sum misreads both — manual income is stored
+/// positive-outflow, and a $100 starting-balance marker next to a $10
+/// grocery (stored +10000/+1000) totaled $110 instead of $10 spent.
 public struct TransactionSection: Equatable {
   public var id: String
   public var title: String
   public var items: [BudgetTransaction]
   public var totalCents: Int
 
-  public init(id: String, title: String, items: [BudgetTransaction]) {
+  // No default for incomeCategoryIDs: silently defaulting to empty would
+  // count manual income as outflow in any future hand-built section.
+  // Callers that genuinely have no income categories pass [] explicitly.
+  public init(
+    id: String, title: String, items: [BudgetTransaction],
+    incomeCategoryIDs: Set<UUID>
+  ) {
     self.id = id
     self.title = title
     self.items = items
-    self.totalCents = items.reduce(0) { $0 + $1.amountCents }
+    self.totalCents = items.reduce(0) {
+      $0 + BeginnerMath.netOutflowCents($1, incomeCategoryIDs: incomeCategoryIDs)
+    }
   }
 }
 
@@ -904,6 +917,8 @@ public enum TransactionQueryEngine {
   static func group(
     _ sorted: [ResolvedRow], query: TransactionQuery, context: TransactionQueryContext
   ) -> [TransactionSection] {
+    // Section totals are net outflow: income-group categories sign-flip.
+    let incomeCategoryIDs = incomeCategoryIDs(in: context.month)
     switch query.groupBy {
     case .day:
       let grouped = Dictionary(grouping: sorted) { row in
@@ -920,7 +935,7 @@ public enum TransactionQueryEngine {
         TransactionSection(
           id: "day-\(day.date.timeIntervalSince1970)",
           title: dayTitle(for: day.date, calendar: context.calendar),
-          items: day.rows.map(\.tx))
+          items: day.rows.map(\.tx), incomeCategoryIDs: incomeCategoryIDs)
       }
     case .payee:
       let grouped = Dictionary(grouping: sorted) {
@@ -930,7 +945,7 @@ public enum TransactionQueryEngine {
         TransactionSection(
           id: "payee-\(rows[0].payeeID?.uuidString ?? "name-\(fold(rows[0].payeeName))")",
           title: rows[0].payeeName,
-          items: rows.map(\.tx))
+          items: rows.map(\.tx), incomeCategoryIDs: incomeCategoryIDs)
       }.sorted { fold($0.title) < fold($1.title) }
     case .category:
       // Category sections follow the month's group order (unassigned last).
@@ -947,7 +962,7 @@ public enum TransactionQueryEngine {
         TransactionSection(
           id: "cat-\(rows[0].tx.categoryID?.uuidString ?? "none")",
           title: categoryName(for: rows[0].tx.categoryID, in: context.month),
-          items: rows.map(\.tx))
+          items: rows.map(\.tx), incomeCategoryIDs: incomeCategoryIDs)
       }.sorted {
         let ao = $0.id == "cat-none" ? Int.max : order[UUID(uuidString: String($0.id.dropFirst(4))) ?? UUID()] ?? Int.max
         let bo = $1.id == "cat-none" ? Int.max : order[UUID(uuidString: String($1.id.dropFirst(4))) ?? UUID()] ?? Int.max
@@ -962,7 +977,7 @@ public enum TransactionQueryEngine {
         TransactionSection(
           id: "acct-\(rows[0].tx.accountID?.uuidString ?? "none")",
           title: accountName(for: rows[0].tx.accountID, in: context.accounts),
-          items: rows.map(\.tx))
+          items: rows.map(\.tx), incomeCategoryIDs: incomeCategoryIDs)
       }.sorted {
         let aid = $0.id == "acct-none" ? nil : UUID(uuidString: String($0.id.dropFirst(5)))
         let bid = $1.id == "acct-none" ? nil : UUID(uuidString: String($1.id.dropFirst(5)))

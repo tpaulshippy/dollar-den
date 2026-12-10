@@ -717,6 +717,7 @@ public final class BudgetStore: ObservableObject {
     let sidecars = preparePayeeLink(for: &next, fillCategory: false, clock: next.updatedAt)
     if old.isOpeningBalance {
       next.isOpeningBalance = true
+      next.cleared = true
       next.amountCents = old.amountCents
       next.accountID = old.accountID
       next.transferID = nil
@@ -979,15 +980,30 @@ public final class BudgetStore: ObservableObject {
 
   private func isAlive(_ tx: BudgetTransaction) -> Bool { tx.deletedAt == nil }
 
+  /// Income-group category ids for net-outflow signing (see
+  /// `BeginnerMath.netOutflowCents`). Named distinctly from the global
+  /// `incomeCategoryIDs(in:)` helper it forwards to — same-name members
+  /// shadow globals inside the type.
+  private var monthIncomeCategoryIDs: Set<UUID> {
+    incomeCategoryIDs(in: month)
+  }
+
   /// Register header totals over ALIVE transactions only (trash lives on its
   /// own screen). Spent accounting is historical: trashing never refunds
-  /// `spent`, so flags cannot move any budget total.
+  /// `spent`, so flags cannot move any budget total. Net-outflow signing
+  /// matches the section totals: income credits negative and
+  /// opening-balance markers contribute 0, so a $100 starting balance
+  /// never reads as $100 of pending spend.
   public var clearedTotal: Int {
-    aliveTransactions.filter(\.cleared).reduce(0) { $0 + $1.amountCents }
+    aliveTransactions.filter(\.cleared).reduce(0) {
+      $0 + BeginnerMath.netOutflowCents($1, incomeCategoryIDs: monthIncomeCategoryIDs)
+    }
   }
 
   public var unclearedTotal: Int {
-    aliveTransactions.filter { !$0.cleared }.reduce(0) { $0 + $1.amountCents }
+    aliveTransactions.filter { !$0.cleared }.reduce(0) {
+      $0 + BeginnerMath.netOutflowCents($1, incomeCategoryIDs: monthIncomeCategoryIDs)
+    }
   }
 
   /// Transactions with an unsent `.transaction` envelope in the outbox
@@ -1001,10 +1017,13 @@ public final class BudgetStore: ObservableObject {
       })
   }
 
-  /// Mark a transaction cleared/uncleared. Unknown ids are a no-op. The
-  /// stamp is monotonic (never ties or steps back — see `updateTransaction`).
+  /// Mark a transaction cleared/uncleared. Unknown ids are a no-op, as are
+  /// opening-balance markers (always cleared — the baseline is never pending
+  /// confirmation; see `BudgetTransaction.cleared`). The stamp is monotonic
+  /// (never ties or steps back — see `updateTransaction`).
   public func setCleared(id: UUID, cleared: Bool) {
     guard let idx = transactions.firstIndex(where: { $0.id == id }) else { return }
+    guard !transactions[idx].isOpeningBalance else { return }
     guard transactions[idx].cleared != cleared else { return }
     var next = transactions[idx]
     next.cleared = cleared
@@ -1180,8 +1199,9 @@ public final class BudgetStore: ObservableObject {
     return undo
   }
 
-  /// Bulk clear/unclear over alive rows: skips unknown, trashed, and
-  /// already-matching rows. Chunked at 200. Returns undo with prior flags.
+  /// Bulk clear/unclear over alive rows: skips unknown, trashed,
+  /// already-matching rows, and opening markers (always cleared). Chunked
+  /// at 200. Returns undo with prior flags.
   @discardableResult
   public func bulkSetCleared(ids: [UUID], cleared: Bool) -> BulkUndo {
     var undo = BulkUndo()
@@ -1190,6 +1210,7 @@ public final class BudgetStore: ObservableObject {
     for id in ids {
       guard let idx = txs.firstIndex(where: { $0.id == id }),
         txs[idx].deletedAt == nil,
+        !txs[idx].isOpeningBalance,
         txs[idx].cleared != cleared
       else { continue }
       targets.append(idx)
@@ -1311,6 +1332,7 @@ public final class BudgetStore: ObservableObject {
         for id in chunk {
           guard let idx = txs.firstIndex(where: { $0.id == id }),
             txs[idx].deletedAt == nil,
+            !txs[idx].isOpeningBalance,
             let before = undo.cleared[id],
             txs[idx].cleared != before
           else { continue }
@@ -1437,7 +1459,7 @@ public final class BudgetStore: ObservableObject {
       // deleted ledger, so future imports stay excluded unless the user
       // opts into Re-import deleted.
       if let fid = ImportDedupe.fidTag(in: tx) {
-        DeletedFIDStore.record([fid])
+        DeletedFIDStore.record([fid], accountID: tx.accountID)
       }
       transactions.remove(at: idx)
       indexRemove(id: id)
@@ -2161,8 +2183,7 @@ public final class BudgetStore: ObservableObject {
   /// carry no category and keep the signed rule (out `−`, in `+`).
   public func currentBalance(accountID: UUID) -> Int? {
     guard let acct = account(id: accountID) else { return nil }
-    let incomeCategoryIDs = Set(
-      month.groups.filter(\.isIncomeGroup).flatMap(\.categories).map(\.id))
+    let incomeIDs = incomeCategoryIDs(in: month)
     var balance = acct.startingBalance
     for tx in transactions
     where tx.accountID == accountID && !tx.isOpeningBalance {
@@ -2171,13 +2192,13 @@ public final class BudgetStore: ObservableObject {
         // filter — balances count trashed rows): income slices credit,
         // expense slices debit, whatever the parent's sign convention.
         for child in tx.splits ?? [] {
-          if let cid = child.categoryID, incomeCategoryIDs.contains(cid) {
+          if let cid = child.categoryID, incomeIDs.contains(cid) {
             balance += abs(child.amountCents)
           } else {
             balance -= child.amountCents
           }
         }
-      } else if BeginnerMath.isIncomeTransaction(tx, incomeCategoryIDs: incomeCategoryIDs) {
+      } else if BeginnerMath.isIncomeTransaction(tx, incomeCategoryIDs: incomeIDs) {
         balance += abs(tx.amountCents)
       } else {
         balance -= tx.amountCents
@@ -2245,8 +2266,10 @@ public final class BudgetStore: ObservableObject {
       nickname: name, startingBalance: startingBalance, offBudget: offBudget)
     accounts.append(row)
     // Opening entry (ordinary transaction otherwise): markers ride the
-    // existing transaction path with zero special handling, so history,
-    // search, and math see one consistent ledger.
+    // existing transaction path, so history, search, and math see one
+    // consistent ledger. Cleared state is the one special case — the
+    // baseline is always cleared (`BudgetTransaction` normalizes), so a
+    // starting balance never reads as pending spend.
     var opening = BudgetTransaction(
       date: Date(), payee: name, amountCents: startingBalance,
       note: "Starting balance", accountID: row.id, isOpeningBalance: true)

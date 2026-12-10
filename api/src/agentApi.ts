@@ -917,7 +917,9 @@ async function handleAccounts(
         payee: account.nickname,
         amountCents: account.startingBalance,
         note: 'Starting balance',
-        cleared: false,
+        // Opening markers are always cleared on iOS (Models.swift
+        // normalization); mirror that so agent reads match the register.
+        cleared: true,
         isOpeningBalance: true,
         updatedAt: account.updatedAt,
         accountID: account.id,

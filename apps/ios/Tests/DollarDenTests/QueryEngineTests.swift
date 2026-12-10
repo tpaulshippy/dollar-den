@@ -68,8 +68,10 @@ final class QueryEngineTests: XCTestCase {
       timeZone: TimeZone(secondsFromGMT: 0), year: 2026, month: 12, day: 15,
       hour: 12))!
     let (store, _) = try await seedStore(dir: dir, month: month)
-    _ = await store.addAccount(kind: .banking, nickname: "AAAA")
-    _ = await store.addAccount(kind: .cash, nickname: "BBBB")
+    // Nonzero starting balances: section totals must exclude the opening
+    // markers (the fuzz oracle below would pass vacuously at 0).
+    _ = await store.addAccount(kind: .banking, nickname: "AAAA", startingBalance: 7_500)
+    _ = await store.addAccount(kind: .cash, nickname: "BBBB", startingBalance: 2_500)
     let accounts = await store.openAccounts
     XCTAssertEqual(accounts.count, 2)
     let payeePool = [
@@ -185,9 +187,19 @@ final class QueryEngineTests: XCTestCase {
       XCTAssertEqual(indexed.totalCount, naive.totalCount, "iter \(iter)")
       XCTAssertEqual(indexed.totalCents, naive.totalCents, "iter \(iter)")
       XCTAssertEqual(indexed.exclusionReasons, naive.exclusionReasons, "iter \(iter)")
-      // Per-day totals equal the day's item sum (plan 09 §2).
+      // Per-day totals are net outflow over the day's items (plan 09 §2 as
+      // corrected). Independent inline oracle — deliberately NOT the
+      // production helper, so a signing bug can't ratify itself: this fuzz
+      // month has no income group (so no income sign-flips; those are
+      // pinned by the dedicated tests below), splits are all-expense with
+      // children summing to the parent, and transfer legs stay signed —
+      // leaving exactly one correction to the raw signed sum: opening
+      // markers contribute 0.
       for section in indexed.sections {
-        XCTAssertEqual(section.totalCents, section.items.reduce(0) { $0 + $1.amountCents })
+        let expected = section.items.reduce(0) { sum, tx in
+          tx.isOpeningBalance ? sum : sum + tx.amountCents
+        }
+        XCTAssertEqual(section.totalCents, expected)
       }
     }
     // Read-only queries never rebuild the index: the freshness version is
@@ -197,6 +209,120 @@ final class QueryEngineTests: XCTestCase {
     _ = await store.runQuery(TransactionQuery(), now: now, calendar: calendar)
     let versionAfterReads = await store.searchIndexVersion
     XCTAssertEqual(versionAfterReads, version)
+  }
+
+  // MARK: - Section totals (net outflow)
+
+  /// Screenshot regression: a $100 starting-balance marker and a $10
+  /// grocery on the same day read "Today $110" under a raw amount sum.
+  /// Opening markers are the baseline (contribute 0), so the day total is
+  /// the $10 spent; the $90 balance lives in `currentBalance`, not here.
+  func testSectionTotalsExcludeOpeningBalance() {
+    let opening = BudgetTransaction(
+      payee: "Cash", amountCents: 10_000, note: "Starting balance",
+      isOpeningBalance: true)
+    let groceries = BudgetTransaction(payee: "Groceries", amountCents: 1_000)
+    let section = TransactionSection(
+      id: "s", title: "Today", items: [opening, groceries], incomeCategoryIDs: [])
+    XCTAssertEqual(section.totalCents, 1_000)
+  }
+
+  /// Net-outflow signing: manual income (positive-outflow storage in an
+  /// income-group category) and imported income (negative ordinary row)
+  /// credit negative; transfer legs keep their signed amounts; split
+  /// parents fan out per slice.
+  func testSectionTotalsNetOutflowSigning() {
+    let incomeID = UUID()
+    let groceries = BudgetTransaction(payee: "Groceries", amountCents: 1_000)
+    let paycheck = BudgetTransaction(
+      payee: "Paycheck", categoryID: incomeID, amountCents: 5_000)
+    XCTAssertEqual(
+      TransactionSection(
+        id: "s", title: "Today", items: [paycheck, groceries],
+        incomeCategoryIDs: [incomeID]).totalCents,
+      -4_000)
+    let imported = BudgetTransaction(payee: "Refund", amountCents: -4_000)
+    XCTAssertEqual(
+      TransactionSection(
+        id: "s", title: "Today", items: [imported, groceries], incomeCategoryIDs: []).totalCents,
+      -3_000)
+    let outID = UUID()
+    let inID = UUID()
+    let outLeg = BudgetTransaction(
+      payee: "Transfer", amountCents: 5_000, transferID: inID)
+    let inLeg = BudgetTransaction(
+      payee: "Transfer", amountCents: -5_000, transferID: outID)
+    XCTAssertEqual(
+      TransactionSection(id: "s", title: "Today", items: [outLeg], incomeCategoryIDs: []).totalCents, 5_000)
+    XCTAssertEqual(
+      TransactionSection(id: "s", title: "Today", items: [inLeg], incomeCategoryIDs: []).totalCents, -5_000)
+    let split = BudgetTransaction(
+      payee: "Split", amountCents: 3_000,
+      splits: [
+        TransactionSplit(categoryID: incomeID, amountCents: 1_000),
+        TransactionSplit(categoryID: nil, amountCents: 2_000),
+      ])
+    XCTAssertEqual(
+      TransactionSection(
+        id: "s", title: "Today", items: [split],
+        incomeCategoryIDs: [incomeID]).totalCents,
+      1_000)
+    // Negative (imported) split parent: children are non-positive and the
+    // total stays the raw signed sum (mirrors `currentBalance` slices).
+    let negativeSplit = BudgetTransaction(
+      payee: "Imported split", amountCents: -3_000,
+      splits: [
+        TransactionSplit(categoryID: incomeID, amountCents: -1_000),
+        TransactionSplit(categoryID: nil, amountCents: -2_000),
+      ])
+    XCTAssertEqual(
+      TransactionSection(
+        id: "s", title: "Today", items: [negativeSplit],
+        incomeCategoryIDs: [incomeID]).totalCents,
+      -3_000)
+    // Positive all-expense split: children sum to the parent (invariance).
+    let expenseSplit = BudgetTransaction(
+      payee: "Expense split", amountCents: 3_000,
+      splits: [
+        TransactionSplit(categoryID: nil, amountCents: 1_000),
+        TransactionSplit(categoryID: nil, amountCents: 2_000),
+      ])
+    XCTAssertEqual(
+      TransactionSection(
+        id: "s", title: "Today", items: [expenseSplit],
+        incomeCategoryIDs: [incomeID]).totalCents,
+      3_000)
+  }
+
+  /// Engine wiring: `group` derives income-category ids from the context
+  /// month, so a day holding the opening marker, a grocery, and a paycheck
+  /// totals net outflow (1000 − 5000), not the raw sum (16000).
+  func testEngineDayTotalsUseMonthIncomeGroup() throws {
+    let calendar = Calendar(identifier: .gregorian)
+    let base = calendar.date(from: DateComponents(
+      timeZone: TimeZone(secondsFromGMT: 0), year: 2026, month: 12, day: 15,
+      hour: 12))!
+    let incomeID = UUID()
+    let month = BudgetMonth(
+      monthKey: "2026-12",
+      groups: [CategoryGroup(
+        name: "Income",
+        categories: [BudgetCategory(id: incomeID, name: "Paycheck", planned: 0)])])
+    let opening = BudgetTransaction(
+      date: base, payee: "Cash", amountCents: 10_000, note: "Starting balance",
+      isOpeningBalance: true)
+    let groceries = BudgetTransaction(
+      date: base, payee: "Groceries", amountCents: 1_000, cleared: true)
+    let paycheck = BudgetTransaction(
+      date: base, payee: "Paycheck", categoryID: incomeID, amountCents: 5_000)
+    let context = TransactionQueryContext(
+      transactions: [opening, groceries, paycheck], month: month,
+      now: base, calendar: calendar)
+    let result = TransactionQueryEngine.run(query: TransactionQuery(), context: context)
+    let section = try XCTUnwrap(result.sections.first)
+    XCTAssertEqual(result.sections.count, 1)
+    XCTAssertEqual(section.totalCents, -4_000)
+    XCTAssertEqual(result.totalCents, -4_000)
   }
 
   // MARK: - Tombstone + merge-forwarding

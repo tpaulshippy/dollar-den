@@ -110,6 +110,19 @@ final class PendingTrashTests: XCTestCase {
     XCTAssertEqual(tx.checkNumber, "12")
   }
 
+  func testLegacyOpeningMarkerDecodesCleared() throws {
+    // Legacy JSON: an opening marker persisted uncleared (the pre-fix
+    // addAccount path relied on the ordinary default `false`). Decode
+    // heals it — the starting-balance baseline is never pending.
+    let json = """
+      {"id":"\(UUID().uuidString)","date":789000000,"payee":"Cash","amountCents":10000,"note":"Starting balance","cleared":false,"isOpeningBalance":true}
+      """.data(using: .utf8)!
+    let tx = try JSONDecoder().decode(BudgetTransaction.self, from: json)
+    XCTAssertTrue(tx.isOpeningBalance)
+    XCTAssertTrue(tx.cleared)
+    XCTAssertFalse(tx.isPending)
+  }
+
   func testNewTransactionsArrivePending() async throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -188,6 +201,67 @@ final class PendingTrashTests: XCTestCase {
     let ut = await store.unclearedTotal
     XCTAssertEqual(ct, 1_000)
     XCTAssertEqual(ut, 2_000)
+  }
+
+  /// Screenshot regression: creating a $100 Cash account wrote a pending
+  /// opening-balance marker, so the register strip read "Pending $100"
+  /// (and the day header $110 with a cleared $10 grocery). Opening markers
+  /// are the baseline — never spend — so both totals ignore them; the $90
+  /// belongs to `currentBalance`.
+  func testClearedPendingTotalsExcludeOpeningBalance() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (store, _) = try await seedStore(dir: dir)
+    let accountID = await store.addAccount(
+      kind: .cash, nickname: "Cash", startingBalance: 10_000)!
+    await store.addTransaction(BudgetTransaction(
+      payee: "Groceries", amountCents: 1_000, accountID: accountID))
+    let groceryID = await store.transactions.first { !$0.isOpeningBalance }!.id
+    await store.setCleared(id: groceryID, cleared: true)
+
+    let cleared = await store.clearedTotal
+    let pending = await store.unclearedTotal
+    let balance = await store.currentBalance(accountID: accountID)
+    XCTAssertEqual(cleared, 1_000)
+    XCTAssertEqual(pending, 0)
+    XCTAssertEqual(balance, 9_000)
+  }
+
+  /// A starting balance is the baseline, never awaiting statement
+  /// confirmation: opening markers are born cleared (even though
+  /// `addAccount` passes no flag), never appear in pending views, and
+  /// cannot be toggled back to pending.
+  func testOpeningMarkerIsBornClearedAndStaysCleared() async throws {
+    let marker = BudgetTransaction(
+      payee: "Cash", amountCents: 10_000, isOpeningBalance: true)
+    XCTAssertTrue(marker.cleared)
+    XCTAssertFalse(marker.isPending)
+    // The didSet funnel heals post-init flips in both directions.
+    var flipped = BudgetTransaction(payee: "Coffee", amountCents: 100)
+    flipped.isOpeningBalance = true
+    XCTAssertTrue(flipped.cleared)
+    var repended = marker
+    repended.cleared = false
+    XCTAssertTrue(repended.cleared)
+    // Ordinary rows keep the pending default.
+    XCTAssertFalse(BudgetTransaction(payee: "Coffee", amountCents: 100).cleared)
+
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (store, _) = try await seedStore(dir: dir)
+    _ = await store.addAccount(kind: .cash, nickname: "Cash", startingBalance: 10_000)
+    let openingID = await store.transactions.first { $0.isOpeningBalance }!.id
+    let pending = await store.pendingTransactions.count
+    XCTAssertEqual(pending, 0)
+    // The register's Pending scope (the engine's own predicate) agrees.
+    let pendingScope = await store.runQuery(TransactionQuery(scope: .pendingOnly))
+    XCTAssertEqual(pendingScope.totalCount, 0)
+
+    await store.setCleared(id: openingID, cleared: false)
+    let undo = await store.bulkSetCleared(ids: [openingID], cleared: false)
+    XCTAssertEqual(undo.appliedCount, 0)
+    let cleared = await store.transactions.first { $0.id == openingID }!.cleared
+    XCTAssertTrue(cleared)
   }
 
   func testEmptyTrashTombstonesAndKeepsSpent() async throws {

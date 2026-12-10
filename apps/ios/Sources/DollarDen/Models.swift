@@ -218,7 +218,16 @@ public struct BudgetTransaction: Codable, Equatable, Identifiable {
   /// statement, `true` = cleared. Display + reconcile state only — never
   /// moves any budget total. New transactions default `false`; pre-02
   /// snapshots decode missing keys as `true` (never rewrite history).
-  public var cleared: Bool
+  /// Opening-balance markers are the exception: the starting balance is the
+  /// baseline, never awaiting statement confirmation, so they are always
+  /// cleared — normalization in `didSet` plus both inits (observers don't
+  /// fire in inits), mirroring `checkNumber`. Legacy snapshots that
+  /// persisted a pending opening marker heal on decode.
+  public var cleared: Bool {
+    didSet {
+      if isOpeningBalance && !cleared { cleared = true }
+    }
+  }
   /// Trash bin state (plan 02): `nil` = alive, set = in trash (restorable).
   /// Emptying the trash removes the row and records a tombstone; a tombstone
   /// is NOT display state — it only suppresses older-or-equal live versions.
@@ -248,8 +257,13 @@ public struct BudgetTransaction: Codable, Equatable, Identifiable {
   public var transferAccountID: UUID?
   /// Starting-balance marker (plan 04): the creation opening entry. Excluded
   /// from spend totals and balance deltas (the starting balance itself is the
-  /// baseline); ordinary history/search still see it.
-  public var isOpeningBalance: Bool
+  /// baseline); ordinary history/search still see it. Always cleared (see
+  /// `cleared`): flipping this on heals a pending row via `didSet`.
+  public var isOpeningBalance: Bool {
+    didSet {
+      if isOpeningBalance && !cleared { cleared = true }
+    }
+  }
   /// Split children (plan 08): `nil`/empty = unsplit. Children carry their
   /// own category + amount (+ optional note); the parent amount always
   /// equals Σ children (store-enforced), the parent category is forced nil
@@ -280,7 +294,9 @@ public struct BudgetTransaction: Codable, Equatable, Identifiable {
     self.amountCents = amountCents
     self.note = note
     self.checkNumber = Self.normalizeCheckNumber(checkNumber)
-    self.cleared = cleared
+    // Opening markers are born cleared (see `cleared`): the baseline is
+    // never pending confirmation, whatever the caller passed.
+    self.cleared = cleared || isOpeningBalance
     self.deletedAt = deletedAt
     self.payeeID = payeeID
     self.importedName = importedName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -329,6 +345,10 @@ public struct BudgetTransaction: Codable, Equatable, Identifiable {
     splits = try c.decodeIfPresent([TransactionSplit].self, forKey: .splits)
     // Pre-updatedAt snapshots sort as oldest, so any real edit wins LWW.
     updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
+    // Opening-balance markers are always cleared (see `cleared`): legacy
+    // snapshots persisted them pending behind the default-false add path.
+    // `updatedAt` is untouched, so LWW ties still keep the stored row.
+    if isOpeningBalance { cleared = true }
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -2101,6 +2121,36 @@ public enum BeginnerMath {
       return true
     }
     return tx.amountCents < 0
+  }
+
+  /// Net-outflow cents for register totals: expense positive, income
+  /// negative, so a section total can sum rows directly. Mirrors the
+  /// per-row delta `BudgetStore.currentBalance` applies (negated):
+  /// income rows credit `-abs(amount)`, ordinary rows keep their signed
+  /// amount (expenses positive; transfer-in legs and imported income
+  /// negative), and split parents fan out per child slice. Opening-balance
+  /// markers contribute 0 — the starting balance is the baseline, never a
+  /// delta (see `BudgetTransaction.isOpeningBalance`). Liveness-agnostic:
+  /// callers scope-filter (register totals take alive rows; trash sections
+  /// total trashed rows as before). The split branch intentionally mirrors
+  /// `currentBalance` — splits on transfer legs are refused at every entry
+  /// point, so no transfer case arises there. Pure.
+  public static func netOutflowCents(
+    _ tx: BudgetTransaction, incomeCategoryIDs: Set<UUID>
+  ) -> Int {
+    guard !tx.isOpeningBalance else { return 0 }
+    if tx.isSplit {
+      return (tx.splits ?? []).reduce(0) { sum, child in
+        if let cid = child.categoryID, incomeCategoryIDs.contains(cid) {
+          return sum - abs(child.amountCents)
+        }
+        return sum + child.amountCents
+      }
+    }
+    if isIncomeTransaction(tx, incomeCategoryIDs: incomeCategoryIDs) {
+      return -abs(tx.amountCents)
+    }
+    return tx.amountCents
   }
 
   /// Distinct calendar days with at least one log. Opening-balance
