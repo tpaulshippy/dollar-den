@@ -288,7 +288,9 @@ public struct DollarDenApp: App {
       householdID = id
       rebuild(accountID: id.isEmpty ? nil : id, monthKey: MonthKey.current)
       #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("dd-screenshot-seed") {
+        if ProcessInfo.processInfo.arguments.contains("dd-screenshot-seed")
+          || ProcessInfo.processInfo.arguments.contains("dd-beginner-seed")
+        {
           Self.seedScreenshotMonth(store: store)
         }
       #endif
@@ -321,6 +323,88 @@ public struct DollarDenApp: App {
   /// Simulator month, and the reason this stays out of release).
   #if DEBUG
   @MainActor static func seedScreenshotMonth(store: BudgetStore) {
+    // Beginner-lens fixture (#26, `dd-beginner-seed`): a clean first-budget
+    // household (Checking + Cash, one paycheck, two spends, one goal) with
+    // Beginner mode materialized, so harness launches land on BeginnerHome.
+    // Branches before the screenshot seed below (its paycheck/loans would
+    // bury this fixture's history); idempotent per month via its own flag.
+    if ProcessInfo.processInfo.arguments.contains("dd-beginner-seed") {
+      let beginnerFlag = "dd-beginner-seeded-\(store.month.monthKey)"
+      guard !UserDefaults.standard.bool(forKey: beginnerFlag) else { return }
+      UserDefaults.standard.set(true, forKey: beginnerFlag)
+      // Lane-F harness hygiene (mirrors the screenshot seed): never land a
+      // harness launch on the LockScreen.
+      for key in [
+        AppLock.enabledKey,
+        ReminderSettings.enabledKey,
+        ReminderSettings.hourKey,
+        ReminderSettings.minuteKey,
+        ReminderSettings.softAskedKey,
+      ] {
+        UserDefaults.standard.removeObject(forKey: key)
+      }
+      UserDefaults.standard.set(true, forKey: BeginnerMode.storageKey)
+      UserDefaults.standard.set(true, forKey: BeginnerMode.initializedKey)
+      UserDefaults.standard.set("Alex", forKey: BeginnerMode.nameKey)
+
+      func beginnerDay(_ d: Int) -> Date {
+        let parts = MonthKey.current.split(separator: "-").compactMap { Int($0) }
+        var comps = DateComponents()
+        comps.year = parts.count == 2 ? parts[0] : 2026
+        comps.month = parts.count == 2 ? parts[1] : 12
+        comps.day = d
+        comps.hour = 12
+        return Calendar.current.date(from: comps) ?? Date()
+      }
+      func walletID(named nickname: String) -> UUID? {
+        store.accounts.first { !$0.tombstone && $0.nickname == nickname }?.id
+      }
+
+      var checkingID = walletID(named: "Checking")
+      var cashID = walletID(named: "Cash")
+      if checkingID == nil {
+        checkingID = store.addAccount(
+          kind: .banking, subtype: .checking,
+          nickname: "Checking", startingBalance: 20_000)
+        cashID = store.addAccount(
+          kind: .cash, nickname: "Cash", startingBalance: 4_500)
+      }
+      if cashID == nil {
+        cashID = store.addAccount(
+          kind: .cash, nickname: "Cash", startingBalance: 4_500)
+      }
+      guard let checkingID, let cashID else { return }
+
+      if let incomeCategoryID = store.ensureIncomeCategory(named: "Paycheck") {
+        store.addTransaction(
+          BudgetTransaction(
+            date: beginnerDay(2), payee: "Paycheck",
+            categoryID: incomeCategoryID,
+            amountCents: 140_000, cleared: true, accountID: checkingID))
+      }
+      store.addTransaction(
+        BudgetTransaction(
+          date: beginnerDay(3), payee: "Groceries",
+          amountCents: 1_250, cleared: true, accountID: cashID))
+      store.addTransaction(
+        BudgetTransaction(
+          date: beginnerDay(8), payee: "Transport",
+          amountCents: 4_000, cleared: true, accountID: checkingID))
+
+      let goalsGroupID =
+        store.month.groups.first(where: {
+          $0.name.localizedCaseInsensitiveCompare("Goals") == .orderedSame
+        })?.id
+        ?? store.addGroup(name: "Goals")
+      if let goalsGroupID,
+        let goalCategoryID = store.addCategory(
+          groupID: goalsGroupID, name: "Emergency cushion", planned: 12_000)
+      {
+        store.setFundState(
+          categoryID: goalCategoryID, isFund: true, targetAmount: 50_000)
+      }
+      return
+    }
     // Idempotent harness seed: re-launches must not duplicate groups,
     // expectations, transactions, or loans. The flag is month-scoped so a
     // new month still seeds fresh.
@@ -345,6 +429,11 @@ public struct DollarDenApp: App {
     ] {
       UserDefaults.standard.removeObject(forKey: key)
     }
+    // Harness hygiene: a sim previously launched with `dd-beginner-seed`
+    // must not land screenshot-seed launches on BeginnerHome (which
+    // ignores `initialTab`). Erase between harness modes.
+    UserDefaults.standard.set(false, forKey: BeginnerMode.storageKey)
+    UserDefaults.standard.set(true, forKey: BeginnerMode.initializedKey)
     func day(_ d: Int) -> Date {
       let parts = MonthKey.current.split(separator: "-").compactMap { Int($0) }
       var comps = DateComponents()

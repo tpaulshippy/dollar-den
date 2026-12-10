@@ -21,6 +21,7 @@
 		29A5EE3C7F8FC90B08A4CB14 /* RuleEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50456528FC6B46A45EDA6947 /* RuleEngine.swift */; };
 		2E3FA98B6237DDD97FB61F78 /* AppGroups.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACFD026781DA93778F5C0008 /* AppGroups.swift */; };
 		2FBFA2F0718AA1EFD717E0DD /* TodayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75B6A7AE6BE26269F937D3BF /* TodayView.swift */; };
+		CFB64B8E32D90E2C9C3CE8A6 /* BeginnerHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E62A3FF2BC2CC7FF0A2EB083 /* BeginnerHomeView.swift */; };
 		CCF3C86752ED48E3A918DB29 /* Onboarding.swift in Sources */ = {isa = PBXBuildFile; fileRef = F50A357EF68348808978ADA2 /* Onboarding.swift */; };
 		395DB2A650B0F815291690CC /* YearInReviewCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2CB9E4EBF52174507009CB2 /* YearInReviewCard.swift */; };
 		3D1E56D7C594ECDF3A09B0CC /* DollarDenApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B92148A30F468FBBDB19BD3C /* DollarDenApp.swift */; };
@@ -97,6 +98,7 @@
 		73EC10D91D0BA56939DE6E67 /* QuickActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickActions.swift; sourceTree = "<group>"; };
 		751F4A08D7996DCA1932F87E /* AutomationUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationUI.swift; sourceTree = "<group>"; };
 		75B6A7AE6BE26269F937D3BF /* TodayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayView.swift; sourceTree = "<group>"; };
+		E62A3FF2BC2CC7FF0A2EB083 /* BeginnerHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeginnerHomeView.swift; sourceTree = "<group>"; };
 		F50A357EF68348808978ADA2 /* Onboarding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Onboarding.swift; sourceTree = "<group>"; };
 		868617359D02994699878D3C /* ImportFlowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportFlowView.swift; sourceTree = "<group>"; };
 		88227F82192F8EA69543A441 /* DollarDen.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DollarDen.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -262,6 +264,7 @@
 			isa = PBXGroup;
 			children = (
 				75B6A7AE6BE26269F937D3BF /* TodayView.swift */,
+				E62A3FF2BC2CC7FF0A2EB083 /* BeginnerHomeView.swift */,
 				F50A357EF68348808978ADA2 /* Onboarding.swift */,
 			);
 			path = Today;
@@ -504,6 +507,7 @@
 				4A4D3E1C9BB6CC00047E63C9 /* TemplateParser.swift in Sources */,
 				F4A29F19A134FD96A8B5DFD5 /* TodaySnapshot.swift in Sources */,
 				2FBFA2F0718AA1EFD717E0DD /* TodayView.swift in Sources */,
+				CFB64B8E32D90E2C9C3CE8A6 /* BeginnerHomeView.swift in Sources */,
 				CCF3C86752ED48E3A918DB29 /* Onboarding.swift in Sources */,
 				D3947A316B9D9983352936B4 /* TransactionDetailView.swift in Sources */,
 				FC4B923075E77F2FE5100180 /* TransactionQuery.swift in Sources */,

@@ -60,6 +60,16 @@ public struct MonthlyPlanView: View {
   /// More tab. Defaults to Today — normal launches are unaffected.
   var initialTab: DenTab
   @StateObject private var router: DenRouter
+  /// Beginner lens (#26): device-local flag + one-time materialization.
+  /// Resolved once on first launch (fresh installs start in Beginner;
+  /// existing households keep the full app), then the stored flag wins —
+  /// including an explicit graduate.
+  @AppStorage(BeginnerMode.storageKey) private var beginnerFlag = false
+  @AppStorage(BeginnerMode.initializedKey) private var beginnerInitialized = false
+  /// Lens choice frozen at init (store is already loaded by then): a
+  /// sync landing between first render and the materialize task can
+  /// never flip the root mid-onboarding and destroy view state.
+  @State private var beginnerFrozen: Bool
 
   public init(
     store: BudgetStore, outbox: OutboxStore, session: SessionManager,
@@ -75,9 +85,50 @@ public struct MonthlyPlanView: View {
     self.initialTab = initialTab
     self.appLock = appLock
     _router = StateObject(wrappedValue: DenRouter(tab: initialTab))
+    let storedInitialized =
+      UserDefaults.standard.object(forKey: BeginnerMode.initializedKey) != nil
+    _beginnerFrozen = State(
+      initialValue: BeginnerMode.resolve(
+        stored: storedInitialized
+          ? UserDefaults.standard.bool(forKey: BeginnerMode.storageKey) : nil,
+        initialized: storedInitialized,
+        hasAccounts: store.accounts.contains { !$0.tombstone },
+        hasHistory: store.transactions.contains { !$0.isOpeningBalance }))
   }
 
   public var body: some View {
+    Group {
+      if beginnerFrozen {
+        BeginnerHomeView(
+          store: store,
+          onGraduate: {
+            beginnerFlag = false
+            beginnerFrozen = false
+          })
+      } else {
+        fullTabView
+      }
+    }
+    .task {
+      // Materialize the first-launch default exactly once: after this the
+      // stored flag (incl. an explicit graduate) is authoritative.
+      guard !beginnerInitialized else { return }
+      beginnerFlag = beginnerFrozen
+      beginnerInitialized = true
+    }
+    .onChange(of: router.monthKey) { _, _ in
+      // Month jump from Insights trends / Today rollover drafts (plan 14):
+      // swap the visible month, show Budget, clear the request. The consume
+      // keeps it one-shot so a re-render never re-fires (P1-3).
+      if let key = router.consumeMonthJump() {
+        onSelectMonth?(key)
+        router.tab = .budget
+      }
+    }
+  }
+
+  /// The full five-tab app (unchanged when Beginner is off).
+  private var fullTabView: some View {
     // Tab audit (SE/AX5): 5 single-word labels (Today/Budget/Track/Accounts/
     // More) fit the 320pt SE width and scale to AX5 without truncation —
     // verified in the screenshot harness. Labels stay single-word so the
@@ -103,15 +154,6 @@ public struct MonthlyPlanView: View {
       MoreTabContent(
         engine: sharedEngine, store: store, outbox: outbox, session: session,
         coordinator: coordinator, router: router, appLock: appLock)
-    }
-    .onChange(of: router.monthKey) { _, _ in
-      // Month jump from Insights trends / Today rollover drafts (plan 14):
-      // swap the visible month, show Budget, clear the request. The consume
-      // keeps it one-shot so a re-render never re-fires (P1-3).
-      if let key = router.consumeMonthJump() {
-        onSelectMonth?(key)
-        router.tab = .budget
-      }
     }
   }
 }
