@@ -26,7 +26,7 @@ const pages = {
 const allCopy = [index, support, privacy, notFound].join("\n");
 
 // Required sections on the home page
-for (const s of ["tour", "how", "free", "get", "faq", "contact"]) {
+for (const s of ["tour", "beginner", "how", "free", "get", "faq", "contact"]) {
   check(`section #${s} present`, index.includes(`id="${s}"`));
 }
 check("hero section present", index.includes('class="hero"') && index.includes('id="hero-title"'));
@@ -34,7 +34,7 @@ check("hero section present", index.includes('class="hero"') && index.includes('
 for (const w of ["safe to spend", "Plan the month, envelope by envelope", "Pay off debt", "Track it by hand", "Import on your phone", "Goals, insights"]) {
   check(`tour card "${w}"`, index.includes(w));
 }
-for (const w of ["zero-based", "held for next month", "auto-assign", "avalanche", "snowball", "Face ID", "Sync now", "invite code", "24 hours", "never expires", "CAMT.053", "CSV"]) {
+for (const w of ["zero-based", "held for next month", "auto-assign", "avalanche", "snowball", "Face ID", "Sync now", "invite code", "24 hours", "never expires", "CAMT.053", "CSV", "Beginner mode", "Add income", "Log spending"]) {
   check(`feature "${w}"`, allCopy.toLowerCase().includes(w.toLowerCase()));
 }
 
@@ -189,7 +189,7 @@ function jpegWidth(buf) {
   }
   return 0;
 }
-for (const s of ["today", "budget", "track", "debts", "import", "insights"]) {
+for (const s of ["today", "budget", "track", "debts", "import", "insights", "beginner-setup", "beginner-home"]) {
   const rel = `img/${s}.jpg`;
   const exists = existsSync(join(pub, rel));
   check(`screenshot ${rel} exists`, exists);
@@ -204,7 +204,8 @@ check("no app dir in public", !existsSync(join(pub, "app")));
 // Required assets
 for (const f of ["index.html", "privacy.html", "support.html", "404.html", "styles.css", "nav.js", "favicon.svg",
   "og-image.svg", "og-image.png", "robots.txt", "sitemap.xml", "_headers",
-  "img/today.jpg", "img/budget.jpg", "img/track.jpg", "img/debts.jpg", "img/import.jpg", "img/insights.jpg"]) {
+  "img/today.jpg", "img/budget.jpg", "img/track.jpg", "img/debts.jpg", "img/import.jpg", "img/insights.jpg",
+  "img/beginner-setup.jpg", "img/beginner-home.jpg"]) {
   check(`asset ${f} exists`, existsSync(join(pub, f)));
 }
 check("404 page links home/support/privacy", notFound.includes('href="/"') && notFound.includes('href="/support"') && notFound.includes('href="/privacy"'));

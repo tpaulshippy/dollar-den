@@ -17,8 +17,9 @@ split Pages/Workers projects use — keeping deploys and ownership separate.
 
 ## Layout
 
-- `public/index.html` — home: hero, feature tour, how-it-works,
-  privacy/open-source, FAQ, and Get (join-the-test) sections. Dollar Den
+- `public/index.html` — home: hero, feature tour, Beginner mode
+  highlight, how-it-works, privacy/open-source, FAQ, and Get
+  (join-the-test) sections. Dollar Den
   is in testing now, so there is deliberately **no App Store download
   link** and no `downloadUrl` in the JSON-LD.
 - `public/support.html` — support contact, what to include in a bug
@@ -34,7 +35,11 @@ split Pages/Workers projects use — keeping deploys and ownership separate.
   Track/Budget/Debts frames crop the right-edge scrollbar strip, and
   Track additionally crops just above the "Yesterday" section so the
   floating + button doesn't occlude a total. Light-mode captures only
-  — there are no dark-mode app shots to show.
+  — there are no dark-mode app shots to show. The two `beginner-*.jpg`
+  frames are simulator captures (640px-wide, cropped at row boundaries)
+  from the `dd-beginner-seed` seed, tapped through onboarding into the
+  empty first-run state — the setup question screen and Beginner Home
+  before any income, spending, or goals are added.
 - `public/favicon.svg` / `og-image.svg` — the app icon recreated as SVG
   (white "D" with chevron on the sampled brand green `#147d64`).
   `og-image.png` is a committed 1200×630 render of `og-image.svg` (flat
