@@ -1444,18 +1444,10 @@ private struct BeginnerOnboardingView: View {
       Text("Which sounds most like you?")
         .font(.title2.bold())
         .accessibilityAddTraits(.isHeader)
-      Text("Pick the closest one — if any part fits, choose it. Same data either way, and you can switch anytime.")
-        .font(.footnote)
-        .foregroundStyle(Color.beginnerMuted)
-        .fixedSize(horizontal: false, vertical: true)
 
       VStack(spacing: 8) {
         ForEach(BeginnerOnboardingScenario.allCases) { scenario in
           let isSelected = scenario == scenarioChoice
-          // Sentence-terminate titles missing final punctuation (row 3)
-          // so the folded-in caption reads as its own sentence.
-          let labelTitle =
-            scenario.title.hasSuffix(".") ? scenario.title : "\(scenario.title)."
           Button {
             scenarioChoice = scenario
             beginnerAnnounce(
@@ -1464,16 +1456,10 @@ private struct BeginnerOnboardingView: View {
                 : "Selected. Continuing starts Beginner — log spending and save toward a goal.")
           } label: {
             HStack(alignment: .top) {
-              VStack(alignment: .leading, spacing: 2) {
-                Text(scenario.title)
-                  .font(.subheadline.bold())
-                  .foregroundStyle(Color.beginnerInk)
-                  .fixedSize(horizontal: false, vertical: true)
-                Text(scenario.caption)
-                  .font(.footnote)
-                  .foregroundStyle(Color.beginnerMuted)
-                  .fixedSize(horizontal: false, vertical: true)
-              }
+              Text(scenario.title)
+                .font(.subheadline.bold())
+                .foregroundStyle(Color.beginnerInk)
+                .fixedSize(horizontal: false, vertical: true)
               Spacer()
               // Fixed-width slot: the check appearing must not rewrap text.
               ZStack {
@@ -1497,7 +1483,7 @@ private struct BeginnerOnboardingView: View {
                 .stroke(isSelected ? Color.beginnerAccent : Color.clear, lineWidth: 2))
           }
           .buttonStyle(.plain)
-          .accessibilityLabel("\(labelTitle) \(scenario.caption)")
+          .accessibilityLabel(scenario.title)
           .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         }
       }
@@ -1520,11 +1506,6 @@ private struct BeginnerOnboardingView: View {
           : scenarioChoice?.routesToFullVersion == true
             ? "Continue opens the full version, with budgets, accounts, charts, and sync"
             : "Continue in Beginner — log spending and save toward a goal")
-      if scenarioChoice == nil {
-        Text("Pick one above to continue")
-          .font(.footnote)
-          .foregroundStyle(Color.beginnerMuted)
-      }
     }
   }
 

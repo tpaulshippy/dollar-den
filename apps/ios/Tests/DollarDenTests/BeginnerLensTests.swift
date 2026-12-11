@@ -185,8 +185,6 @@ final class BeginnerLensTests: XCTestCase {
       BeginnerOnboardingScenario.logAsISpend.title.contains("track savings goals"))
     XCTAssertTrue(
       BeginnerOnboardingScenario.planAcrossAccounts.title.contains("import transactions"))
-    XCTAssertTrue(BeginnerOnboardingScenario.planAcrossAccounts.caption.contains("full version"))
-    XCTAssertTrue(BeginnerOnboardingScenario.notSure.caption.contains("Beginner"))
   }
 
   func testOnboardingScenarioRoutesToFullVersion() {

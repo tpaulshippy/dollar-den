@@ -2079,17 +2079,6 @@ public enum BeginnerOnboardingScenario: String, CaseIterable, Identifiable, Hash
     }
   }
 
-  /// Destination caption shown under the title so the fork is visible
-  /// before the user commits to a pick.
-  public var caption: String {
-    switch self {
-    case .logAsISpend, .notSure:
-      return "Start in Beginner"
-    case .planAcrossAccounts:
-      return "Start in the full version — budgets, accounts, charts, and sync"
-    }
-  }
-
   /// Whether picking this scenario routes straight to the full version.
   public var routesToFullVersion: Bool {
     self == .planAcrossAccounts
