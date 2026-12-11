@@ -2056,6 +2056,33 @@ public enum BeginnerMode {
   }
 }
 
+/// Day-one needs the Beginner lens cannot do (onboarding Q0): credit-card
+/// wallets are deliberately absent there, and it has no transfer logging,
+/// import, paycheck planning, or debt-payoff tracking. Selecting any one
+/// routes a fresh install straight to the full version; selecting none
+/// (or skipping) starts in Beginner. Routing only — the wizard owns the
+/// selection state.
+public enum BeginnerOnboardingNeed: String, CaseIterable, Identifiable, Hashable {
+  case creditCardSpending, recordTransfers, importActivity, paycheckPlanning, debtPayoff
+
+  public var id: String { rawValue }
+
+  public var title: String {
+    switch self {
+    case .creditCardSpending: return "Spend on a credit card"
+    case .recordTransfers: return "Record transfers between accounts"
+    case .importActivity: return "Import bank or card activity"
+    case .paycheckPlanning: return "Plan bills around paychecks"
+    case .debtPayoff: return "Pay down a debt balance"
+    }
+  }
+
+  /// Any selected day-one need routes to the full version.
+  public static func needsFullVersion(_ selected: Set<BeginnerOnboardingNeed>) -> Bool {
+    !selected.isEmpty
+  }
+}
+
 /// Forgiving check-in streak: consecutive logged days ending at the most
 /// recent log. A missed day PAUSES the streak (count preserved, pill
 /// says so) instead of resetting it to 0; logging again after a gap

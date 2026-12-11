@@ -171,6 +171,29 @@ final class BeginnerLensTests: XCTestCase {
       BeginnerMode.resolve(stored: true, initialized: true, hasAccounts: true, hasHistory: true))
   }
 
+  // MARK: - Onboarding Q0 needs routing
+
+  func testBeginnerOnboardingNeedsEmptySetStaysBeginner() {
+    XCTAssertFalse(BeginnerOnboardingNeed.needsFullVersion([]))
+  }
+
+  func testBeginnerOnboardingNeedsAnySingleCaseRoutesToFullVersion() {
+    for need in BeginnerOnboardingNeed.allCases {
+      XCTAssertTrue(BeginnerOnboardingNeed.needsFullVersion([need]), "\(need) should route to full version")
+    }
+  }
+
+  func testBeginnerOnboardingNeedsTwoCasesRouteToFullVersion() {
+    XCTAssertTrue(BeginnerOnboardingNeed.needsFullVersion([.creditCardSpending, .debtPayoff]))
+  }
+
+  func testBeginnerOnboardingNeedsChecklistIsComplete() {
+    XCTAssertEqual(BeginnerOnboardingNeed.allCases.count, 5)
+    let titles = BeginnerOnboardingNeed.allCases.map(\.title)
+    XCTAssertEqual(Set(titles).count, titles.count)
+    XCTAssertTrue(titles.allSatisfy { !$0.isEmpty })
+  }
+
   // MARK: - Store integration
 
   private func makeTempDir() throws -> URL {
