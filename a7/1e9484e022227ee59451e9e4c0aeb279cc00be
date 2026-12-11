@@ -1,0 +1,52 @@
+api/AGENT.md
+  h_6bbd00fe0a456a 121
+api/src/agentApi.ts
+  h_6bbd00fe0a456a 527-532,538
+api/src/agentState.ts
+  h_6bbd00fe0a456a 191-193,201,348-350,605,810-811,815
+api/test/agent-api.test.js
+  h_6bbd00fe0a456a 819-846
+api/test/agent-state.test.js
+  h_6bbd00fe0a456a 330,344,605,622,626-627,629,633,638,640,643
+apps/ios/Sources/DollarDen/Models.swift
+  h_6bbd00fe0a456a 1180-1182,1189,1194
+apps/ios/Sources/DollarDen/Store/BudgetStore.swift
+  h_6bbd00fe0a456a 29-35,197-199,203,435-437,823-830,832,1038-1040,1087-1092,1108-1110,1143-1144,1195-1196,1209-1210,1474-1476,1487-1499,1506,2223-2229,2242,2244-2246,2266-2270,3613-3614,3831,4665-4669
+apps/ios/Sources/DollarDen/Store/Insights.swift
+  h_6bbd00fe0a456a 159-167,715-719
+apps/ios/Sources/DollarDen/Views/Accounts/AccountDetailView.swift
+  h_6bbd00fe0a456a 117
+apps/ios/Sources/DollarDen/Views/Budget/StructureSheets.swift
+  h_6bbd00fe0a456a 324-326,470
+apps/ios/Sources/DollarDen/Views/Insights/InsightsView.swift
+  h_6bbd00fe0a456a 651
+apps/ios/Sources/DollarDen/Views/MonthlyPlanView.swift
+  h_6bbd00fe0a456a 993-995
+apps/ios/Sources/DollarDen/Views/Today/BeginnerHomeView.swift
+  h_6bbd00fe0a456a 423-426
+apps/ios/Tests/DollarDenTests/AccountsTabTests.swift
+  h_6bbd00fe0a456a 45-46,51
+apps/ios/Tests/DollarDenTests/AccountsTests.swift
+  h_6bbd00fe0a456a 777-781,792-836
+apps/ios/Tests/DollarDenTests/BeginnerLensTests.swift
+  h_6bbd00fe0a456a 311-314,337,341-344,433-434,460-461,471
+apps/ios/Tests/DollarDenTests/DeletedIsGoneScreenshots.swift
+  h_6bbd00fe0a456a 1-82
+apps/ios/Tests/DollarDenTests/InsightsTests.swift
+  h_6bbd00fe0a456a 363-365,388-394,401,421,424-425,431-432,492,496,500-501,505,532
+apps/ios/Tests/DollarDenTests/LifecycleTests.swift
+  h_6bbd00fe0a456a 602-604,617-619
+apps/ios/Tests/DollarDenTests/PendingTrashTests.swift
+  h_6bbd00fe0a456a 267,280,282,289,310-312,345-346,350-351,353-354,356-358,410-412,435-436,439,441,443,447,449,463-509
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a71e9484e022227ee59451e9e4c0aeb279cc00be",
+  "prompts": {},
+  "humans": {
+    "h_6bbd00fe0a456a": {
+      "author": "Paul Shippy <pshippy@gmail.com>"
+    }
+  }
+}
