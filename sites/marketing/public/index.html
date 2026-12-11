@@ -138,7 +138,7 @@
       <ol class="steps">
         <li><strong>1. Bring money in.</strong> Record a paycheck — or hold a paycheck for next month — then assign dollars to envelopes until ready-to-place reaches zero. The auto-assign preview can sketch a first pass.</li>
         <li><strong>2. Spend, then cover honestly.</strong> Log spending as it happens, including splits and transfers. If an envelope goes over, cover it by moving money from another envelope instead of pretending it didn&rsquo;t happen.</li>
-        <li><strong>3. Sync your household.</strong> Everything works offline and queues on-device. When you&rsquo;re ready, tap Sync now: changes are encrypted before upload, and the server stores only opaque ciphertext plus routing metadata.</li>
+        <li><strong>3. Sync your household.</strong> Everything works offline and queues on-device. When you&rsquo;re ready, tap Sync now: changes are scrambled on your phone before upload, so the server only ever holds unreadable copies, plus the delivery details it needs to pass them between your devices.</li>
       </ol>
       <p>New to budgeting? The beginner-friendly first run explains each step in plain language as you go.</p>
     </section>
@@ -149,7 +149,7 @@
       <p>There is no subscription, no premium tier, and no paywall. Dollar Den is <a href="https://github.com/tpaulshippy/dollar-den">open source under the MIT License</a> — a permissive license, not copyleft. Read the code, fork it, or host the sync backend yourself.</p>
       <ul>
         <li><strong>On your phone first.</strong> Your budget lives on your device, in the app&rsquo;s iOS sandbox, and works fully offline. Changes queue on-device until you choose to sync.</li>
-        <li><strong>Encrypted before upload.</strong> Household sync encrypts envelopes on your devices before anything leaves the phone. The server stores opaque ciphertext plus routing metadata only — such as the household hash, per-envelope ids and kids, a plaintext JSON header, nonces, deletion flags, device ids and public keys, timestamps, and one-time server codes — never your contents. Encryption keys are held in the Keychain on your devices; sharing your invite code is how a new device gets them.</li>
+        <li><strong>Encrypted before upload.</strong> Household sync encrypts envelopes on your devices before anything leaves the phone. The server stores only scrambled, unreadable copies of your envelopes — never their contents — plus the routing details it needs to deliver them, such as the household hash, envelope and device ids, timestamps, and one-time server codes. It can&rsquo;t read your transactions, envelope names, or balances. Encryption keys are held in the Keychain on your devices; sharing your invite code is how a new device gets them.</li>
         <li><strong>Treat your invite code like a password.</strong> Joining an existing household takes two codes from the host device: the invite code, plus a separate one-time server code the host creates (valid 24 hours, used once). The invite code carries the household secret itself — the key that decrypts your synced data. It never expires, and removing a device does not change it, so anyone who has it can join as a new device and decrypt. Share it only with people and devices in your household.</li>
         <li><strong>No bank linking, no credentials.</strong> Accounts are manual. Import a statement file or screenshot and let the app parse it on-device — documents are never uploaded for parsing.</li>
         <li><strong>Your data leaves with you.</strong> Export a month ledger and your envelopes as CSV anytime. Deletions propagate to your other devices as tombstones when you sync, and those tombstone markers are retained on the server so deleted records stay deleted.</li>
@@ -171,7 +171,7 @@
       </details>
       <details>
         <summary>How does household sync work?</summary>
-        <p>Dollar Den is offline-first: changes queue on your device, and nothing syncs until you tap Sync now. Before upload, each change is encrypted on your device; the server stores only opaque ciphertext plus routing metadata such as the household hash, envelope ids, device ids, and timestamps. To add a second device to an existing household, it needs the invite code plus a separate one-time server code the host creates (valid 24 hours). Treat the invite code like a password: it carries the household secret itself, it never expires, and removing a device does not change it — anyone who has it can join and decrypt.</p>
+        <p>Dollar Den is offline-first: changes queue on your device, and nothing syncs until you tap Sync now. Before upload, each change is scrambled on your device, so the server only ever holds unreadable copies it can&rsquo;t read — plus routing details such as the household hash, envelope and device ids, and timestamps. To add a second device to an existing household, it needs the invite code plus a separate one-time server code the host creates (valid 24 hours). Treat the invite code like a password: it carries the household secret itself, it never expires, and removing a device does not change it — anyone who has it can join and decrypt.</p>
       </details>
       <details>
         <summary>What can I import and export?</summary>
