@@ -192,6 +192,13 @@ final class BeginnerLensTests: XCTestCase {
     let titles = BeginnerOnboardingNeed.allCases.map(\.title)
     XCTAssertEqual(Set(titles).count, titles.count)
     XCTAssertTrue(titles.allSatisfy { !$0.isEmpty })
+    // Semantic pins: the capability each case names must stay attached
+    // to the case that routes on it.
+    XCTAssertTrue(
+      BeginnerOnboardingNeed.creditCardSpending.title.contains("credit card"))
+    XCTAssertTrue(
+      BeginnerOnboardingNeed.importActivity.title.contains("transactions"))
+    XCTAssertTrue(BeginnerOnboardingNeed.debtPayoff.title.contains("paying back"))
   }
 
   // MARK: - Store integration

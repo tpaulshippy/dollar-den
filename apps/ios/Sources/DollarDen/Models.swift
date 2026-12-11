@@ -2060,8 +2060,7 @@ public enum BeginnerMode {
 /// wallets are deliberately absent there, and it has no transfer logging,
 /// import, paycheck planning, or debt-payoff tracking. Selecting any one
 /// routes a fresh install straight to the full version; selecting none
-/// (or skipping) starts in Beginner. Routing only — the wizard owns the
-/// selection state.
+/// starts in Beginner. Routing only — the wizard owns the selection state.
 public enum BeginnerOnboardingNeed: String, CaseIterable, Identifiable, Hashable {
   case creditCardSpending, recordTransfers, importActivity, paycheckPlanning, debtPayoff
 
@@ -2069,11 +2068,11 @@ public enum BeginnerOnboardingNeed: String, CaseIterable, Identifiable, Hashable
 
   public var title: String {
     switch self {
-    case .creditCardSpending: return "Spend on a credit card"
-    case .recordTransfers: return "Record transfers between accounts"
-    case .importActivity: return "Import bank or card activity"
+    case .creditCardSpending: return "Track spending on a credit card"
+    case .recordTransfers: return "Log transfers between my accounts"
+    case .importActivity: return "Bring in bank or card transactions"
     case .paycheckPlanning: return "Plan bills around paychecks"
-    case .debtPayoff: return "Pay down a debt balance"
+    case .debtPayoff: return "Work on paying back a debt"
     }
   }
 
