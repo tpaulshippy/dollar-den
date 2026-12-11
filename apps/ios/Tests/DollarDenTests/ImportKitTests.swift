@@ -492,6 +492,169 @@ final class ImportKitTests: XCTestCase {
   }
 
   @MainActor
+  func testSplitLegsCommitIntoTheirOwnAccounts() throws {
+    let store = try makeStore()
+    let checking = store.addAccount(
+      kind: .banking, subtype: .checking, nickname: "Checking",
+      startingBalance: 100000)!
+    let savings = store.addAccount(
+      kind: .banking, subtype: .savings, nickname: "Savings",
+      startingBalance: 0)!
+    let checkingLeg = ImportedRow(
+      date: Date(), payee: "Acme Robotics Inc", amountCents: -450000,
+      memo: "Net pay · direct deposit to Checking ****1234",
+      financialID: "paystub:2026-11-13:450000:acme robotics inc:checking1234",
+      accountHint: "Checking ****1234", accountID: checking)
+    let savingsLeg = ImportedRow(
+      date: Date(), payee: "Acme Robotics Inc", amountCents: -150000,
+      memo: "Net pay · direct deposit to Savings ****5678",
+      financialID: "paystub:2026-11-13:150000:acme robotics inc:savings5678",
+      accountHint: "Savings ****5678", accountID: savings)
+    // The parameter account is Checking; the Savings leg must still
+    // land in Savings via its own accountID.
+    XCTAssertEqual(
+      store.commitImportedTransactions([checkingLeg, savingsLeg], accountID: checking), 2)
+    XCTAssertEqual(store.currentBalance(accountID: checking), 550000)
+    XCTAssertEqual(store.currentBalance(accountID: savings), 150000)
+    let checkingTx = try XCTUnwrap(
+      store.transactions.first {
+        ImportDedupe.fidTag(in: $0)
+          == "paystub:2026-11-13:450000:acme robotics inc:checking1234"
+      })
+    XCTAssertEqual(checkingTx.accountID, checking)
+    let savingsTx = try XCTUnwrap(
+      store.transactions.first {
+        ImportDedupe.fidTag(in: $0)
+          == "paystub:2026-11-13:150000:acme robotics inc:savings5678"
+      })
+    XCTAssertEqual(savingsTx.accountID, savings)
+  }
+
+  @MainActor
+  func testSplitLegUnknownAccountFallsBackToParameter() throws {
+    let store = try makeStore()
+    let checking = store.addAccount(
+      kind: .banking, subtype: .checking, nickname: "Checking",
+      startingBalance: 1000)!
+    let stray = ImportedRow(
+      date: Date(), payee: "Acme Robotics Inc", amountCents: -2000,
+      financialID: "PAY-STRAY", accountHint: "Savings ****5678",
+      accountID: UUID())
+    XCTAssertEqual(store.commitImportedTransactions([stray], accountID: checking), 1)
+    let tx = try XCTUnwrap(
+      store.transactions.first { ImportDedupe.fidTag(in: $0) == "PAY-STRAY" })
+    XCTAssertEqual(tx.accountID, checking)
+    XCTAssertEqual(store.currentBalance(accountID: checking), 3000)
+  }
+
+  @MainActor
+  func testResolveAccountByNickname() throws {
+    let store = try makeStore()
+    let main = store.addAccount(
+      kind: .banking, subtype: .other, institutionName: "Acme Bank",
+      nickname: "Main Checking")!
+    _ = store.addAccount(
+      kind: .banking, subtype: .savings, institutionName: "Acme Bank",
+      nickname: "Rainy Day")!
+    XCTAssertEqual(
+      store.resolveAccount(forImportHint: "Main Checking ****1234"), main)
+  }
+
+  @MainActor
+  func testResolveAccountByUniqueSubtype() throws {
+    let store = try makeStore()
+    let everyday = store.addAccount(
+      kind: .banking, subtype: .checking, institutionName: "Other Bank",
+      nickname: "Everyday")!
+    let rainy = store.addAccount(
+      kind: .banking, subtype: .savings, institutionName: "Other Bank",
+      nickname: "Rainy Day")!
+    XCTAssertEqual(
+      store.resolveAccount(forImportHint: "Checking ****9999"), everyday)
+    XCTAssertEqual(
+      store.resolveAccount(forImportHint: "Savings ****8888"), rainy)
+  }
+
+  @MainActor
+  func testResolveAccountAmbiguousSubtypeIsNil() throws {
+    let store = try makeStore()
+    _ = store.addAccount(
+      kind: .banking, subtype: .checking, nickname: "Alpha")!
+    _ = store.addAccount(
+      kind: .banking, subtype: .checking, nickname: "Beta")!
+    XCTAssertNil(store.resolveAccount(forImportHint: "Checking ****1234"))
+  }
+
+  @MainActor
+  func testResolveAccountByInstitution() throws {
+    let store = try makeStore()
+    let everyday = store.addAccount(
+      kind: .banking, subtype: .other, institutionName: "Acme Bank",
+      nickname: "Everyday")!
+    _ = store.addAccount(
+      kind: .banking, subtype: .other, institutionName: "Other Bank",
+      nickname: "Spare")!
+    XCTAssertEqual(
+      store.resolveAccount(forImportHint: "Acme Bank ****1234"), everyday)
+  }
+
+  @MainActor
+  func testResolveAccountNoMatchAndBlankAreNil() throws {
+    let store = try makeStore()
+    _ = store.addAccount(
+      kind: .banking, subtype: .other, institutionName: "Acme Bank",
+      nickname: "Everyday")!
+    XCTAssertNil(store.resolveAccount(forImportHint: "Brokerage ****1234"))
+    XCTAssertNil(store.resolveAccount(forImportHint: nil))
+    XCTAssertNil(store.resolveAccount(forImportHint: "   "))
+    XCTAssertNil(store.resolveAccount(forImportHint: "****1234"))
+  }
+
+  @MainActor
+  func testResolveAccountNicknamePhraseBeatsSubstringTrap() throws {
+    // A checking account nicknamed "Savings goal" must not steal a
+    // "Savings" hint by substring — the savings-subtype account wins.
+    let store = try makeStore()
+    _ = store.addAccount(
+      kind: .banking, subtype: .checking, nickname: "Savings goal")!
+    let rainy = store.addAccount(
+      kind: .banking, subtype: .savings, nickname: "Rainy Day")!
+    XCTAssertEqual(
+      store.resolveAccount(forImportHint: "Savings ****5678"), rainy)
+  }
+
+  @MainActor
+  func testResolveAccountAmbiguousNicknameFallsThroughToSubtype() throws {
+    // Both nicknames phrase-match "Checking bills"; the nickname tier
+    // is ambiguous, so the subtype tier decides instead of nil.
+    let store = try makeStore()
+    let everyday = store.addAccount(
+      kind: .banking, subtype: .checking, nickname: "Checking")!
+    _ = store.addAccount(
+      kind: .banking, subtype: .savings, nickname: "Checking — bills")!
+    XCTAssertEqual(
+      store.resolveAccount(forImportHint: "Checking bills ****1234"), everyday)
+  }
+
+  func testAllAccountFIDsCollectsLiveAndTrashedAndStripsScoping() {
+    let acctA = UUID()
+    let acctB = UUID()
+    let live = BudgetTransaction(
+      payee: "Acme", amountCents: -4500,
+      note: "Net pay ⟦fid:PAY-LIVE⟧", accountID: acctA)
+    var trashed = BudgetTransaction(
+      payee: "Acme", amountCents: -1500,
+      note: "Net pay ⟦fid:PAY-TRASH⟧", accountID: acctB)
+    trashed.deletedAt = Date()
+    let plain = BudgetTransaction(payee: "Shop", amountCents: 500, accountID: acctB)
+    let (liveSet, deletedSet) = ImportDedupe.allAccountFIDs(
+      in: [live, trashed, plain],
+      deletedRaw: ["\(acctA.uuidString)|PAY-OLD", "PAY-BARE", "not-a-uuid|PAY-KEPT"])
+    XCTAssertEqual(liveSet, ["PAY-LIVE", "PAY-TRASH"])
+    XCTAssertEqual(deletedSet, ["PAY-OLD", "PAY-BARE", "not-a-uuid|PAY-KEPT"])
+  }
+
+  @MainActor
   func testNegativeParentSplitsSignConsistent() throws {
     let store = try makeStore()
     let acct = store.addAccount(kind: .banking, nickname: "Checking", startingBalance: 0)!

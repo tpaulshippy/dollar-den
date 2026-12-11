@@ -219,6 +219,148 @@ final class StatementKitTests: XCTestCase {
     XCTAssertFalse(result.rows[0].memo.contains("0201"))
   }
 
+  private func splitPaystub(_ distribution: [String]) -> DocumentImportResult {
+    DocumentImporter.parse(
+      DocumentText(pages: [LayoutPage(lines: paystubLines + distribution)]))
+  }
+
+  func testPaystubSameLineDistributionSplitsIntoLegs() {
+    let result = splitPaystub([
+      "DIRECT DEPOSIT",
+      "Checking ****1234  $4,500.00",
+      "Savings ****5678  $1,500.00",
+    ])
+    XCTAssertEqual(result.kind, .paystub)
+    XCTAssertEqual(result.rows.count, 2)
+    XCTAssertEqual(result.rows.map(\.amountCents), [-450_000, -150_000])
+    XCTAssertEqual(result.rows.map(\.accountHint), ["Checking ****1234", "Savings ****5678"])
+    XCTAssertEqual(
+      result.rows[0].financialID,
+      "paystub:2026-11-13:450000:acme robotics inc:checking1234")
+    XCTAssertEqual(
+      result.rows[1].financialID,
+      "paystub:2026-11-13:150000:acme robotics inc:savings5678")
+    XCTAssertNotEqual(result.rows[0].financialID, result.rows[1].financialID)
+    XCTAssertTrue(result.rows[0].memo.contains("direct deposit to Checking ****1234"))
+    XCTAssertTrue(result.rows[1].memo.contains("direct deposit to Savings ****5678"))
+    let dist = result.checks.first { $0.label == "Deposits add up to net pay" }
+    XCTAssertEqual(dist?.printedCents, 600_000)
+    XCTAssertEqual(dist?.parsedCents, 600_000)
+    XCTAssertEqual(dist?.matches, true)
+    XCTAssertTrue(result.checks.contains { $0.label == "Net pay is not more than gross pay" })
+    XCTAssertTrue(result.notes.contains { $0.contains("splits net pay across 2 deposits") })
+    XCTAssertTrue(result.notes.contains { $0.contains("each deposit amount") })
+  }
+
+  func testPaystubLabelThenAmountDistributionSplitsIntoLegs() {
+    let result = splitPaystub([
+      "DIRECT DEPOSIT",
+      "Checking ****1234",
+      "$4,500.00",
+      "Savings ****5678",
+      "$1,500.00",
+    ])
+    XCTAssertEqual(result.rows.count, 2)
+    XCTAssertEqual(result.rows.map(\.amountCents), [-450_000, -150_000])
+    XCTAssertEqual(result.rows.map(\.accountHint), ["Checking ****1234", "Savings ****5678"])
+  }
+
+  func testPaystubRepeatedPrefixDistributionSplitsIntoLegs() {
+    let result = splitPaystub([
+      "DIRECT DEPOSIT - CHECKING ****1234 $4,500.00",
+      "DIRECT DEPOSIT - SAVINGS ****5678 $1,500.00",
+    ])
+    XCTAssertEqual(result.rows.count, 2)
+    XCTAssertEqual(result.rows.map(\.amountCents), [-450_000, -150_000])
+    XCTAssertEqual(result.rows.map(\.accountHint), ["CHECKING ****1234", "SAVINGS ****5678"])
+  }
+
+  func testPaystubFullAccountNumberIsMaskedInHintMemoAndFID() {
+    let full = "123456789012"
+    let result = splitPaystub([
+      "DIRECT DEPOSIT",
+      "Checking \(full)  $4,500.00",
+      "Savings ****5678  $1,500.00",
+    ])
+    XCTAssertEqual(result.rows.count, 2)
+    let leg = result.rows[0]
+    XCTAssertEqual(leg.accountHint, "Checking ****9012")
+    XCTAssertTrue(leg.memo.contains("****9012"))
+    XCTAssertTrue(leg.financialID?.contains("9012") ?? false)
+    for row in result.rows {
+      XCTAssertFalse(row.accountHint?.contains(full) ?? false)
+      XCTAssertFalse(row.memo.contains(full))
+      XCTAssertFalse(row.financialID?.contains(full) ?? false)
+    }
+  }
+
+  func testPaystubGroupedAccountNumbersAreMaskedEverywhere() {
+    // Grouped digits (space- or dash-separated) have no contiguous 5+
+    // run — the mask must still fire, or the full number syncs in the
+    // committed memo/fid.
+    let result = splitPaystub([
+      "DIRECT DEPOSIT",
+      "Checking 1234 5678 9012  $4,500.00",
+      "Savings 2222-3333-4444  $1,500.00",
+    ])
+    XCTAssertEqual(result.rows.count, 2)
+    XCTAssertEqual(
+      result.rows.map(\.accountHint), ["Checking ****9012", "Savings ****4444"])
+    for row in result.rows {
+      for leak in [
+        "1234 5678", "5678 9012", "123456789012", "2222-3333", "222233334444",
+      ] {
+        XCTAssertFalse(row.accountHint?.contains(leak) ?? false, leak)
+        XCTAssertFalse(row.memo.contains(leak), leak)
+        XCTAssertFalse(row.financialID?.contains(leak) ?? false, leak)
+      }
+    }
+  }
+
+  func testPaystubTotalDirectDepositLineIsNotALeg() {
+    let result = splitPaystub([
+      "DIRECT DEPOSIT",
+      "Checking ****1234  $4,500.00",
+      "Savings ****5678  $1,500.00",
+      "Total direct deposit $6,000.00",
+    ])
+    XCTAssertEqual(result.rows.count, 2)
+    XCTAssertEqual(result.rows.map(\.amountCents), [-450_000, -150_000])
+  }
+
+  func testPaystubDistributionMismatchFallsBackToSingleRow() {
+    let result = splitPaystub([
+      "DIRECT DEPOSIT",
+      "Checking ****1234  $4,000.00",
+      "Savings ****5678  $1,500.00",
+    ])
+    XCTAssertEqual(result.rows.count, 1)
+    XCTAssertEqual(result.rows[0].amountCents, -600_000)
+    XCTAssertNil(result.rows[0].accountHint)
+    XCTAssertEqual(
+      result.rows[0].financialID, "paystub:2026-11-13:600000:acme robotics inc")
+    XCTAssertTrue(result.notes.contains {
+      $0.contains("totaling $5,500.00")
+        && $0.contains("doesn't match net pay $6,000.00")
+        && $0.contains("imported as one paycheck")
+    })
+    XCTAssertFalse(result.checks.contains { $0.label == "Deposits add up to net pay" })
+  }
+
+  func testRegeneratedFIDKeepsHintSegmentForEditedLeg() {
+    let result = splitPaystub([
+      "DIRECT DEPOSIT",
+      "Checking ****1234  $4,500.00",
+      "Savings ****5678  $1,500.00",
+    ])
+    var edited = result.rows[0]
+    edited.amountCents = -460_000
+    XCTAssertEqual(
+      DocumentImporter.regeneratedFID(
+        for: edited, kind: .paystub, existing: edited.financialID),
+      "paystub:2026-11-13:460000:acme robotics inc:checking1234")
+  }
+
   // MARK: - Activity list (screenshot)
 
   func testActivityListRowsFromScreenshot() {

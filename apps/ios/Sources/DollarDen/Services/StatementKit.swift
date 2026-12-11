@@ -1178,10 +1178,9 @@ public enum PaystubParser {
     if let periodText { memoParts.append("pay period \(periodText)") }
     if let grossCents { memoParts.append("gross \(Money.string(cents: grossCents))") }
     let memo = memoParts.joined(separator: " · ")
-    let row = ImportedRow(
-      date: payDate, payee: name, amountCents: -netCents, memo: memo,
-      financialID:
-        "paystub:\(LineScan.isoDay(payDate)):\(netCents):\(ImportDedupe.normalizePayee(name).prefix(24))")
+    let employerSlug = ImportDedupe.normalizePayee(name).prefix(24)
+    let singleFID =
+      "paystub:\(LineScan.isoDay(payDate)):\(netCents):\(employerSlug)"
     var checks: [StatementCheck] = []
     if let grossCents {
       checks.append(
@@ -1190,12 +1189,232 @@ public enum PaystubParser {
           printedCents: grossCents, parsedCents: netCents,
           matches: netCents <= grossCents))
     }
+    var notes = [
+      "If you import this stub again, we'll spot it by its pay date and net amount, so nothing lands twice."
+    ]
+    let legs = distributionLegs(in: nonEmpty)
+    let legSum = legs.reduce(0) { $0 + $1.cents }
+    if legs.count >= 2, legSum == netCents {
+      var rows: [ImportedRow] = []
+      var fidCounts: [String: Int] = [:]
+      for leg in legs {
+        var fid =
+          "paystub:\(LineScan.isoDay(payDate)):\(leg.cents):\(employerSlug):\(hintSlug(for: leg.hint))"
+        let n = (fidCounts[fid] ?? 0) + 1
+        fidCounts[fid] = n
+        if n > 1 { fid += "#\(n)" }
+        rows.append(
+          ImportedRow(
+            date: payDate, payee: name, amountCents: -leg.cents,
+            memo: "\(memo) · direct deposit to \(leg.hint)",
+            financialID: fid, accountHint: leg.hint))
+      }
+      checks.append(
+        StatementCheck(
+          label: "Deposits add up to net pay",
+          printedCents: netCents, parsedCents: legSum, matches: true))
+      notes[0] =
+        "If you import this stub again, we'll spot it by its pay date and each deposit amount, so nothing lands twice."
+      notes.append(
+        "This stub splits net pay across \(legs.count) deposits — each row below is one deposit. Tap the pencil on a row to change its account if needed.")
+      return DocumentImportResult(
+        kind: .paystub, rows: rows, checks: checks, notes: notes,
+        text: lines.joined(separator: "\n"))
+    }
+    if !legs.isEmpty {
+      notes.append(
+        "Found deposit lines totaling \(Money.string(cents: legSum)), which doesn't match net pay \(Money.string(cents: netCents)) — imported as one paycheck. Import each account's statement, or fix the row amount, to split it.")
+    }
+    let row = ImportedRow(
+      date: payDate, payee: name, amountCents: -netCents, memo: memo,
+      financialID: singleFID)
     return DocumentImportResult(
       kind: .paystub,
       rows: [row],
       checks: checks,
-      notes: ["Paystubs carry no bank id — re-importing the same stub is deduped by pay date and net amount."],
+      notes: notes,
       text: lines.joined(separator: "\n"))
+  }
+
+  /// Hint slug for a split-leg fid: normalized payee with spaces removed,
+  /// capped at 24 chars (the hint is already sanitized, so no digits of a
+  /// full account number can appear here).
+  static func hintSlug(for hint: String) -> String {
+    String(
+      ImportDedupe.normalizePayee(hint)
+        .replacingOccurrences(of: " ", with: "").prefix(24))
+  }
+
+  /// Mask any digit sequence of 5+ (contiguous, or grouped by
+  /// space/tab/hyphen/comma like "1234 5678 9012") to `****` + last 4
+  /// digits, collapse whitespace, cap at ~48 chars. Full account
+  /// numbers must never reach a hint, memo, or fid.
+  static func sanitizeAccountHint(_ raw: String) -> String {
+    var t = raw
+    if let re = try? NSRegularExpression(pattern: #"\d(?:[ \t\-,\u00A0]*\d){4,}"#) {
+      let ns = t as NSString
+      let matches = re.matches(in: t, range: NSRange(location: 0, length: ns.length))
+      if !matches.isEmpty {
+        let mutable = NSMutableString(string: t)
+        for m in matches.reversed() {
+          let run = ns.substring(with: m.range)
+          let digits = run.filter { $0.isNumber }
+          mutable.replaceCharacters(
+            in: m.range, with: "****\(digits.suffix(4))")
+        }
+        t = mutable as String
+      }
+    }
+    if let re = try? NSRegularExpression(pattern: #"\d{5,}"#) {
+      let ns = t as NSString
+      let matches = re.matches(in: t, range: NSRange(location: 0, length: ns.length))
+      if !matches.isEmpty {
+        let mutable = NSMutableString(string: t)
+        for m in matches.reversed() {
+          let run = ns.substring(with: m.range)
+          mutable.replaceCharacters(
+            in: m.range, with: "****\(String(run.suffix(4)))")
+        }
+        t = mutable as String
+      }
+    }
+    t = t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    if t.count > 48 {
+      t = String(t.prefix(48)).trimmingCharacters(in: .whitespaces)
+    }
+    t = t.trimmingCharacters(in: CharacterSet(charactersIn: " -:·•/|"))
+    return LineScan.collapse(t)
+  }
+
+  /// Label text of a distribution line: money token(s) removed (when
+  /// `stripMoney`), "DIRECT DEPOSIT"/"DISTRIBUTION" words removed, leading
+  /// punctuation trimmed, whitespace collapsed.
+  static func distributionLabel(from line: String, stripMoney: Bool) -> String {
+    var t = line
+    if stripMoney {
+      if let re = try? NSRegularExpression(
+        pattern: #"[+\-]?\s*[$]?\s*[0-9][0-9,]*[.][0-9]{2}"#)
+      {
+        let ns = t as NSString
+        t = re.stringByReplacingMatches(
+          in: t, range: NSRange(location: 0, length: ns.length), withTemplate: " ")
+      }
+      t = t.replacingOccurrences(of: "$", with: " ")
+    }
+    for phrase in ["DIRECT DEPOSIT", "DISTRIBUTION"] {
+      t = t.replacingOccurrences(of: phrase, with: " ", options: [.caseInsensitive])
+    }
+    t = LineScan.collapse(t)
+    t = t.trimmingCharacters(in: CharacterSet(charactersIn: " -:·•/|"))
+    return LineScan.collapse(t)
+  }
+
+  static let distributionStopLabels = [
+    "NET PAY", "GROSS PAY", "PAY DATE", "PAY PERIOD", "DEDUCTIONS",
+    "FEDERAL TAX", "STATE TAX", "TAX", "EMPLOYER", "PAID TO",
+    "EARNINGS STATEMENT",
+  ]
+
+  /// Direct-deposit distribution legs, scanned from the first
+  /// "DIRECT DEPOSIT"/"DISTRIBUTION" header (or a repeated-prefix leg
+  /// line) for at most ~24 lines. Supports same-line legs, a label line
+  /// followed by a bare amount line (pending-label pairing), and
+  /// repeated `DIRECT DEPOSIT - …` lines. Conservative: NET PAY/TOTAL/
+  /// SSN/SOCIAL lines and digit-led labels are rejected, and scanning
+  /// stops at a stop-label once a leg exists.
+  static func distributionLegs(
+    in lines: [String]
+  ) -> [(hint: String, cents: Int)] {
+    guard
+      let firstHeader = lines.firstIndex(where: { line in
+        let upper = line.uppercased()
+        return upper.contains("DIRECT DEPOSIT") || upper.contains("DISTRIBUTION")
+      })
+    else { return [] }
+    let end = min(lines.count, firstHeader + 24)
+    var legs: [(hint: String, cents: Int)] = []
+    var pendingLabel: String? = nil
+    for idx in firstHeader..<end {
+      let line = lines[idx].trimmingCharacters(in: .whitespaces)
+      if line.isEmpty { continue }
+      let upper = line.uppercased()
+      let isStop = distributionStopLabels.contains {
+        labelRange(in: upper, label: $0) != nil
+      }
+      if isStop {
+        if !legs.isEmpty { break }
+        pendingLabel = nil
+        continue
+      }
+      if upper.contains("NET PAY") {
+        if !legs.isEmpty { break }
+        pendingLabel = nil
+        continue
+      }
+      if upper.contains("TOTAL") {
+        pendingLabel = nil
+        continue
+      }
+      if upper.contains("SSN") || upper.contains("SOCIAL") {
+        pendingLabel = nil
+        continue
+      }
+      if let rawCents = LineScan.firstMoneyCents(in: line), rawCents != 0 {
+        let cents = abs(rawCents)
+        let label = distributionLabel(from: line, stripMoney: true)
+        let hintSourceRaw: String?
+        if label.isEmpty {
+          hintSourceRaw = pendingLabel
+        } else if let first = label.first, first.isNumber {
+          // Digit-led/address (or left-column) text beside the amount:
+          // discard it, fall back to a pending label if there is one.
+          hintSourceRaw = pendingLabel
+        } else {
+          hintSourceRaw = label
+        }
+        guard let source = hintSourceRaw else {
+          pendingLabel = nil
+          continue
+        }
+        if let first = source.first, first.isNumber {
+          pendingLabel = nil
+          continue
+        }
+        let sourceUpper = source.uppercased()
+        if sourceUpper.contains("SSN") || sourceUpper.contains("SOCIAL") {
+          pendingLabel = nil
+          continue
+        }
+        let hint = sanitizeAccountHint(source)
+        guard !hint.isEmpty,
+          LineScan.hasLetters(hint, minimum: 1)
+            || hint.contains(where: { $0.isNumber })
+        else {
+          pendingLabel = nil
+          continue
+        }
+        legs.append((hint: hint, cents: cents))
+        pendingLabel = nil
+        continue
+      }
+      // No money on this line: a label for the next bare amount, or a
+      // bare header ("DIRECT DEPOSIT") which clears any pending label.
+      let label = distributionLabel(from: line, stripMoney: false)
+      if label.isEmpty {
+        pendingLabel = nil
+        continue
+      }
+      if let first = label.first, first.isNumber {
+        pendingLabel = nil
+        continue
+      }
+      guard LineScan.hasLetters(label, minimum: 2) || label.contains("****") else {
+        pendingLabel = nil
+        continue
+      }
+      pendingLabel = label
+    }
+    return legs
   }
 
   /// Every label a stub value search must stop at: crossing into the next
@@ -1451,6 +1670,10 @@ public enum DocumentImporter {
       return "stmt:\(LineScan.isoDay(row.date)):\(row.amountCents):\(suffix)"
     case .paystub:
       let slug = ImportDedupe.normalizePayee(row.payee).prefix(24)
+      if let hint = row.accountHint {
+        return
+          "paystub:\(LineScan.isoDay(row.date)):\(abs(row.amountCents)):\(slug):\(PaystubParser.hintSlug(for: hint))\(occurrence)"
+      }
       return "paystub:\(LineScan.isoDay(row.date)):\(abs(row.amountCents)):\(slug)\(occurrence)"
     case .activityList:
       let slug = ImportDedupe.normalizePayee(row.payee).prefix(24)
