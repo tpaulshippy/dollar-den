@@ -171,6 +171,28 @@ final class BeginnerLensTests: XCTestCase {
       BeginnerMode.resolve(stored: true, initialized: true, hasAccounts: true, hasHistory: true))
   }
 
+  // MARK: - Onboarding Q0 scenario routing
+
+  func testOnboardingScenarioCasesAndTitles() {
+    XCTAssertEqual(BeginnerOnboardingScenario.allCases.count, 3)
+    let titles = BeginnerOnboardingScenario.allCases.map(\.title)
+    XCTAssertEqual(Set(titles).count, titles.count)
+    XCTAssertTrue(titles.allSatisfy { !$0.isEmpty })
+    // Pin title <-> case semantically: swapping the two long titles is
+    // the dangerous regression (it would route the wrong description
+    // to the full version) and must not pass on uniqueness alone.
+    XCTAssertTrue(
+      BeginnerOnboardingScenario.logAsISpend.title.contains("track savings goals"))
+    XCTAssertTrue(
+      BeginnerOnboardingScenario.planAcrossAccounts.title.contains("import transactions"))
+  }
+
+  func testOnboardingScenarioRoutesToFullVersion() {
+    XCTAssertFalse(BeginnerOnboardingScenario.logAsISpend.routesToFullVersion)
+    XCTAssertFalse(BeginnerOnboardingScenario.notSure.routesToFullVersion)
+    XCTAssertTrue(BeginnerOnboardingScenario.planAcrossAccounts.routesToFullVersion)
+  }
+
   // MARK: - Store integration
 
   private func makeTempDir() throws -> URL {

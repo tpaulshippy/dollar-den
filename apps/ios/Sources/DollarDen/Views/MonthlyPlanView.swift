@@ -112,9 +112,11 @@ public struct MonthlyPlanView: View {
           onGraduate: {
             // Flag flips the root once initialized; also clear the frozen
             // value so a graduate tapped inside the pre-materialization
-            // window still switches immediately.
+            // window still switches immediately, and mark initialized so
+            // being killed in that window can't resurrect Beginner.
             beginnerFlag = false
             beginnerFrozen = false
+            beginnerInitialized = true
           })
       } else {
         fullTabView

@@ -506,7 +506,7 @@ public struct BeginnerHomeView: View {
       if !onboardingDone {
         // NOT gated on wallets staying empty: step 2 creates the first
         // wallet mid-flow, and the goal step must still follow it.
-        BeginnerOnboardingView(store: store) { onboardingDone = true }
+        BeginnerOnboardingView(store: store, onGraduate: onGraduate) { onboardingDone = true }
       } else {
         homeStack
       }
@@ -1360,12 +1360,14 @@ public struct BeginnerHomeView: View {
 
 private struct BeginnerOnboardingView: View {
   @ObservedObject var store: BudgetStore
+  var onGraduate: () -> Void
   var onFinish: () -> Void
 
   @AppStorage(BeginnerMode.nameKey) private var beginnerName = ""
   @AppStorage(BeginnerMode.defaultWalletIDKey) private var defaultWalletIDString = ""
 
-  @State private var step = 1
+  @State private var step = 0
+  @State private var scenarioChoice: BeginnerOnboardingScenario?
   @State private var nameDraft = ""
   @State private var walletKind: BeginnerWalletKind = .checking
   @State private var walletNicknameDraft = "Checking"
@@ -1410,11 +1412,16 @@ private struct BeginnerOnboardingView: View {
     NavigationStack {
       ScrollView {
         VStack(alignment: .leading, spacing: 16) {
-          Text("Step \(min(step, 3)) of 3")
-            .font(.caption)
-            .foregroundStyle(Color.beginnerMuted)
+          // No counter on Q0: the full-version route exits after this
+          // question, so "Step 1 of 4" would promise steps it never sees.
+          if step != 0 {
+            Text("Step \(min(step + 1, 4)) of 4")
+              .font(.caption)
+              .foregroundStyle(Color.beginnerMuted)
+          }
 
           switch step {
+          case 0: scenarioStep
           case 1: nameStep
           case 2: walletStep
           case 3: goalStep
@@ -1432,6 +1439,85 @@ private struct BeginnerOnboardingView: View {
     }
   }
 
+  private var scenarioStep: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Which sounds most like you?")
+        .font(.title2.bold())
+        .accessibilityAddTraits(.isHeader)
+
+      VStack(spacing: 8) {
+        ForEach(BeginnerOnboardingScenario.allCases) { scenario in
+          let isSelected = scenario == scenarioChoice
+          Button {
+            scenarioChoice = scenario
+            beginnerAnnounce(
+              scenario.routesToFullVersion
+                ? "Selected. Continuing opens the full version, with budgets, accounts, charts, and sync."
+                : "Selected. Continuing starts Beginner — log spending and save toward a goal.")
+          } label: {
+            HStack(alignment: .top) {
+              Text(scenario.title)
+                .font(.subheadline.bold())
+                .foregroundStyle(Color.beginnerInk)
+                .fixedSize(horizontal: false, vertical: true)
+              Spacer()
+              // Fixed-width slot: the check appearing must not rewrap text.
+              ZStack {
+                if isSelected {
+                  Image(systemName: "checkmark")
+                    .foregroundStyle(Color.beginnerAccent)
+                    .accessibilityHidden(true)
+                }
+              }
+              .frame(width: 24, alignment: .trailing)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+            .background(
+              RoundedRectangle(cornerRadius: 10)
+                .fill(Color.beginnerInset))
+            .overlay(
+              RoundedRectangle(cornerRadius: 10)
+                .stroke(isSelected ? Color.beginnerAccent : Color.clear, lineWidth: 2))
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(scenario.title)
+          .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        }
+      }
+
+      Button {
+        continueFromScenario()
+      } label: {
+        // Size on the label (not after buttonStyle) so the capsule
+        // stretches full-width; 38 + style padding ≈ 52pt total.
+        Text("Continue")
+          .font(.subheadline.bold())
+          .frame(maxWidth: .infinity, minHeight: 38)
+      }
+      .buttonStyle(.borderedProminent)
+      .tint(Color.beginnerAccentFill)
+      .disabled(scenarioChoice == nil)
+      .accessibilityHint(
+        scenarioChoice == nil
+          ? "Choose an option above to continue"
+          : scenarioChoice?.routesToFullVersion == true
+            ? "Continue opens the full version, with budgets, accounts, charts, and sync"
+            : "Continue in Beginner — log spending and save toward a goal")
+    }
+  }
+
+  private func continueFromScenario() {
+    guard let scenarioChoice else { return }
+    if scenarioChoice.routesToFullVersion {
+      onGraduate()
+    } else {
+      step = 1
+    }
+  }
+
   private var nameStep: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text("What should we call you?")
@@ -1444,22 +1530,29 @@ private struct BeginnerOnboardingView: View {
         .textFieldStyle(.roundedBorder)
         .onSubmit { continueFromName() }
         .accessibilityLabel("Your name")
-      Button("Continue") { continueFromName() }
-        .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-        .font(.subheadline.bold())
-        .frame(maxWidth: .infinity)
-        .frame(minHeight: 52)
-        .disabled(
-          nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      Button { continueFromName() } label: {
+        Text("Continue")
+          .font(.subheadline.bold())
+          .frame(maxWidth: .infinity, minHeight: 38)
+      }
+      .buttonStyle(.borderedProminent)
+      .tint(Color.beginnerAccentFill)
+      .disabled(
+        nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       Button("Skip for now") {
         beginnerName = ""
+        nameDraft = ""
         step = 2
       }
       .font(.footnote)
       .foregroundStyle(Color.beginnerMuted)
       .buttonStyle(.plain)
       .frame(minHeight: 44)
+      Button("Back") { step = 0 }
+        .font(.footnote)
+        .foregroundStyle(Color.beginnerMuted)
+        .buttonStyle(.plain)
+        .frame(minHeight: 44)
     }
   }
 
@@ -1539,13 +1632,14 @@ private struct BeginnerOnboardingView: View {
           .foregroundStyle(Color.beginnerWarning)
       }
 
-      Button("Continue") { createWalletAndContinue() }
-        .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-        .font(.subheadline.bold())
-        .frame(maxWidth: .infinity)
-        .frame(minHeight: 52)
-        .disabled(startingBalanceCents == nil)
+      Button { createWalletAndContinue() } label: {
+        Text("Continue")
+          .font(.subheadline.bold())
+          .frame(maxWidth: .infinity, minHeight: 38)
+      }
+      .buttonStyle(.borderedProminent)
+      .tint(Color.beginnerAccentFill)
+      .disabled(startingBalanceCents == nil)
       Button("Skip for now") { createDefaultWalletAndContinue() }
         .font(.footnote)
         .foregroundStyle(Color.beginnerMuted)
@@ -1664,14 +1758,15 @@ private struct BeginnerOnboardingView: View {
           .fixedSize(horizontal: false, vertical: true)
       }
 
-      Button(canCreateGoal ? "Create my goal" : "Skip for now") {
+      Button {
         finishGoalStep()
+      } label: {
+        Text(canCreateGoal ? "Create my goal" : "Skip for now")
+          .font(.subheadline.bold())
+          .frame(maxWidth: .infinity, minHeight: 38)
       }
       .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-      .font(.subheadline.bold())
-      .frame(maxWidth: .infinity)
-      .frame(minHeight: 52)
+      .tint(Color.beginnerAccentFill)
 
       Button("Back") { step = 2 }
         .font(.footnote)
@@ -1733,12 +1828,13 @@ private struct BeginnerOnboardingView: View {
       .foregroundStyle(Color.beginnerMuted)
       .fixedSize(horizontal: false, vertical: true)
 
-      Button("Open my home") { onFinish() }
-        .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-        .font(.subheadline.bold())
-        .frame(maxWidth: .infinity)
-        .frame(minHeight: 52)
+      Button { onFinish() } label: {
+        Text("Open my home")
+          .font(.subheadline.bold())
+          .frame(maxWidth: .infinity, minHeight: 38)
+      }
+      .buttonStyle(.borderedProminent)
+      .tint(Color.beginnerAccentFill)
     }
   }
 }
@@ -2306,13 +2402,14 @@ private struct BeginnerAddWalletSheet: View {
               .fixedSize(horizontal: false, vertical: true)
           }
 
-          Button("Add wallet") { addWallet() }
-            .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-            .font(.subheadline.bold())
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 52)
-            .disabled(balanceCents == nil)
+          Button { addWallet() } label: {
+            Text("Add wallet")
+              .font(.subheadline.bold())
+              .frame(maxWidth: .infinity, minHeight: 38)
+          }
+          .buttonStyle(.borderedProminent)
+          .tint(Color.beginnerAccentFill)
+          .disabled(balanceCents == nil)
 
           Button("Cancel") { dismiss() }
             .font(.footnote)
@@ -2369,15 +2466,16 @@ private struct BeginnerGraduateSheet: View {
             .foregroundStyle(Color.beginnerMuted)
             .fixedSize(horizontal: false, vertical: true)
 
-          Button("Switch to full version") {
+          Button {
             dismiss()
             onConfirm()
+          } label: {
+            Text("Switch to full version")
+              .font(.subheadline.bold())
+              .frame(maxWidth: .infinity, minHeight: 38)
           }
           .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-          .font(.subheadline.bold())
-          .frame(maxWidth: .infinity)
-          .frame(minHeight: 52)
+          .tint(Color.beginnerAccentFill)
 
           Button("Stay in Beginner") { dismiss() }
             .font(.subheadline.bold())
