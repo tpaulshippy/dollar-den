@@ -239,9 +239,9 @@ secret and don't log it.)
   agent API returns `413 household-too-large` (iOS sync itself is
   unaffected). Repeat reads are incremental (watermark), so steady-state
   cost is per-new-envelope.
-- **Derived-spent parity edges:** expunged transactions keep their spent
-  contribution (like iOS), but resurrecting an expunged id counts it once
-  here, whereas iOS double-counts (expunge never un-bumps, re-append
-  bumps again). Fund `carryover` is sticky once a live fund lands for a
+- **Derived-spent parity edges:** deleted is gone on both sides —
+  trashed and expunged transactions contribute no spent (like iOS), and
+  resurrecting an expunged id counts it once, exactly once-derived.
+  Fund `carryover` is sticky once a live fund lands for a
   category-month (mirroring iOS flip-on-only), so a stale structure
   arriving later won't clear it in agent views.

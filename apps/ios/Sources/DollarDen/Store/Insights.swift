@@ -68,7 +68,8 @@ public func dayGreeting(now: Date = Date(), calendar: Calendar = .current) -> St
 
 /// Build the Today digest from one store read (plan 14 §4.1). Totals reuse
 /// envelope semantics: assigned = totalPlanned, spent = assigned spend +
-/// unassigned rows + expunged ledger (exactly the Budget summary number),
+/// unassigned alive rows + expunged term (retired, always 0 from current
+/// stores; exactly the Budget summary number),
 /// leftToAssign = plannedIncome − assigned. Top categories are expense
 /// spend only (income groups excluded, like the Budget list). Recents are
 /// the 5 latest alive, non-opening rows.
@@ -649,8 +650,8 @@ public func spendingDonutComparison(
 
 /// One month of income-vs-spend bars (plan 04 §1): `income` is received money
 /// (income-group category spend — the Budget tab's "Income in" number),
-/// `spend` is the Budget-tab summary number (planned spend + unassigned +
-/// expunged). Pure.
+/// `spend` is the Budget-tab summary number (planned spend + unassigned
+/// alive rows + retired expunged term, 0 from current stores). Pure.
 public struct IncomeSpendPoint: Equatable {
   public var monthKey: String
   public var income: Int

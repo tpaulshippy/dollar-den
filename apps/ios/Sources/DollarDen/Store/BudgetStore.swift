@@ -34,6 +34,16 @@ public final class BudgetStore: ObservableObject {
   /// compatibility — views and digest builders still add it, now always
   /// 0 for current stores.
   public private(set) var expungedUnassignedCents: Int = 0
+  /// One-time legacy spent migration marker (deleted-is-gone): snapshots
+  /// written before trash unbumped spend persist trashed rows still
+  /// folded into category `spent`. On first load of such a file the
+  /// trashed share is subtracted exactly once and this flag sticks
+  /// (persisted in the snapshot) so reloads never subtract twice.
+  /// Fresh stores (no file at load) start applied — nothing to migrate.
+  /// Pre-change EXPUNGED categorized spend has no surviving row to
+  /// attribute it to and is indistinguishable from legitimately seeded
+  /// spent, so it is deliberately left as-is.
+  private var spentTrashMigrationApplied = false
   /// Structure clock + per-id delete clocks (plan 11): whole-month LWW for
   /// group/category membership/names/order/planned/hidden. Bumped on every
   /// local structure or planned-amount mutation; remote `.structure` pages
@@ -201,6 +211,27 @@ public final class BudgetStore: ObservableObject {
     var total = 0
     for tx in transactions {
       guard tx.deletedAt == nil, tx.transferID == nil, !tx.isOpeningBalance else { continue }
+      if let splits = tx.splits, !splits.isEmpty {
+        for child in splits where child.categoryID == categoryID {
+          total += child.amountCents
+        }
+        continue
+      }
+      if tx.categoryID == categoryID { total += tx.amountCents }
+    }
+    return total
+  }
+
+  /// Mirror of `foldedSpent` over TRASHED rows only (same system-row
+  /// exclusions). Used by `restoreCategory`: a row trashed while its
+  /// category was deleted was unbumped nowhere (the category was absent,
+  /// so the fold no-ops), and reinserting the captured row verbatim
+  /// would resurrect its spend while still trashed — subtract exactly
+  /// the trashed share instead (restore re-folds it later).
+  private func trashedFoldedSpent(for categoryID: UUID) -> Int {
+    var total = 0
+    for tx in transactions {
+      guard tx.deletedAt != nil, tx.transferID == nil, !tx.isOpeningBalance else { continue }
       if let splits = tx.splits, !splits.isEmpty {
         for child in splits where child.categoryID == categoryID {
           total += child.amountCents
@@ -394,7 +425,13 @@ public final class BudgetStore: ObservableObject {
     // losing both the row and its tombstone.
     deletedCategoryIDs.removeValue(forKey: category.id)
     let at = min(max(index, 0), month.groups[gi].categories.count)
-    month.groups[gi].categories.insert(category, at: at)
+    var restored = category
+    // Rows trashed while the category was absent left no fold behind
+    // (bumpSpent no-ops on a missing category) but the captured row's
+    // `spent` still includes them — subtract the trashed share so a
+    // later restore re-folds exactly once instead of double-counting.
+    restored.spent -= trashedFoldedSpent(for: category.id)
+    month.groups[gi].categories.insert(restored, at: at)
     touchStructure()
   }
 
@@ -829,7 +866,16 @@ public final class BudgetStore: ObservableObject {
   /// the parent row. Unknown categories no-op, like the original
   /// `addTransaction` inline logic this replaces.
   private func bumpSpent(for tx: BudgetTransaction, sign: Int) {
-    guard tx.deletedAt == nil, tx.transferID == nil, !tx.isOpeningBalance else { return }
+    applySpentFold(for: tx, sign: sign, allowTrashed: false)
+  }
+
+  /// Shared fold core: `allowTrashed` exists ONLY for the one-time legacy
+  /// load migration (pre-change snapshots persisted trashed rows still
+  /// folded into `spent`) — every live path goes through `bumpSpent`'s
+  /// liveness guard above.
+  private func applySpentFold(for tx: BudgetTransaction, sign: Int, allowTrashed: Bool) {
+    guard allowTrashed || tx.deletedAt == nil, tx.transferID == nil, !tx.isOpeningBalance
+    else { return }
     if let splits = tx.splits, !splits.isEmpty {
       for child in splits {
         if let categoryID = child.categoryID {
@@ -4552,6 +4598,7 @@ public final class BudgetStore: ObservableObject {
       Snapshot(
         month: month, transactions: transactions, tombstones: tombstones,
         expungedUnassignedCents: expungedUnassignedCents,
+        spentTrashMigration: spentTrashMigrationApplied,
         expectations: expectations, fundStates: fundStates,
         fundAssignments: fundAssignments, loans: loans, rules: rules, schedules: schedules,
         closed: isClosed,
@@ -4570,6 +4617,9 @@ public final class BudgetStore: ObservableObject {
     var tombstones: [UUID: Date]
     /// Added in plan 02; missing in older files → 0 (nothing expunged yet).
     var expungedUnassignedCents: Int
+    /// Added in deleted-is-gone; missing in older files → false (legacy
+    /// migration pending: trashed rows still folded into `spent`).
+    var spentTrashMigration: Bool
     /// Added in plan 05; missing in older files → [] (migration synthesizes).
     var expectations: [IncomeExpectation]
     /// Added in plan 06; missing in older files → [] (absence = not a fund).
@@ -4594,6 +4644,7 @@ public final class BudgetStore: ObservableObject {
     init(
       month: BudgetMonth, transactions: [BudgetTransaction],
       tombstones: [UUID: Date] = [:], expungedUnassignedCents: Int = 0,
+      spentTrashMigration: Bool = false,
       expectations: [IncomeExpectation] = [],
       fundStates: [FundState] = [], fundAssignments: [FundAssignment] = [],
       loans: [Loan] = [],
@@ -4605,6 +4656,7 @@ public final class BudgetStore: ObservableObject {
       self.transactions = transactions
       self.tombstones = tombstones
       self.expungedUnassignedCents = expungedUnassignedCents
+      self.spentTrashMigration = spentTrashMigration
       self.expectations = expectations
       self.fundStates = fundStates
       self.fundAssignments = fundAssignments
@@ -4618,7 +4670,8 @@ public final class BudgetStore: ObservableObject {
     }
 
     private enum CodingKeys: String, CodingKey {
-      case month, transactions, tombstones, expungedUnassignedCents, expectations,
+      case month, transactions, tombstones, expungedUnassignedCents, spentTrashMigration,
+        expectations,
         fundStates, fundAssignments, loans, rules, schedules, closed, structureVersion,
         deletedGroupIDs, deletedCategoryIDs
     }
@@ -4630,6 +4683,8 @@ public final class BudgetStore: ObservableObject {
       tombstones = try c.decodeIfPresent([UUID: Date].self, forKey: .tombstones) ?? [:]
       expungedUnassignedCents =
         try c.decodeIfPresent(Int.self, forKey: .expungedUnassignedCents) ?? 0
+      spentTrashMigration =
+        try c.decodeIfPresent(Bool.self, forKey: .spentTrashMigration) ?? false
       expectations =
         try c.decodeIfPresent([IncomeExpectation].self, forKey: .expectations) ?? []
       fundStates =
@@ -4656,7 +4711,12 @@ public final class BudgetStore: ObservableObject {
   }
 
   private func load() {
-    guard let data = try? Data(contentsOf: fileURL) else { return }
+    guard let data = try? Data(contentsOf: fileURL) else {
+      // Fresh store: no legacy file, nothing to migrate — mark applied
+      // so the first persist stamps the flag and reloads never subtract.
+      spentTrashMigrationApplied = true
+      return
+    }
     do {
       let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
       month = snapshot.month
@@ -4667,6 +4727,20 @@ public final class BudgetStore: ObservableObject {
       // so the persisted value is deliberately discarded (decoded for
       // file compatibility, never surfaced again).
       expungedUnassignedCents = 0
+      // Categorized counterpart: files predating trash-unbump persist
+      // trashed rows still folded into category `spent`. Subtract exactly
+      // the trashed share, once (flag sticks on next persist; an atomic
+      // write means a crash before it simply re-runs this on the same
+      // legacy file). Deliberately NOT a full re-fold: legitimately
+      // seeded spent with no backing rows (pre-existing ledgers) must
+      // survive, and pre-change expunged ghosts are indistinguishable
+      // from it. Restoring a migrated row later re-folds exactly once.
+      spentTrashMigrationApplied = true
+      if !snapshot.spentTrashMigration {
+        for tx in transactions where tx.deletedAt != nil {
+          applySpentFold(for: tx, sign: -1, allowTrashed: true)
+        }
+      }
       expectations = snapshot.expectations
       fundStates = snapshot.fundStates
       fundAssignments = snapshot.fundAssignments
@@ -4684,6 +4758,8 @@ public final class BudgetStore: ObservableObject {
     } catch {
       // Preserve the corrupt file for forensics; the next successful save
       // replaces only the live file, never the `.corrupt-*` copy.
+      // The replacement file starts fresh, so no migration is pending.
+      spentTrashMigrationApplied = true
       lastLoadError = "Could not read \(fileURL.lastPathComponent): \(error.localizedDescription)"
       moveAside(fileURL)
     }

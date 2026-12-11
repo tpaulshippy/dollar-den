@@ -64,8 +64,9 @@ public func spendStatus(progress: Double) -> SpendStatus {
 }
 
 /// Safe-to-spend from one store read. `spent` must equal the Budget summary
-/// number (assigned spend + unassigned rows + expunged ledger) — the caller
-/// passes `MonthDigest.spent` so the hero can never drift from the tab.
+/// number (assigned spend + unassigned alive rows; the retired expunge
+/// ledger term is 0) — the caller passes `MonthDigest.spent` so the hero
+/// can never drift from the tab.
 public func safeSpend(
   planned: Int,
   spent: Int,

@@ -467,7 +467,7 @@ public struct BudgetItemDetailSheet: View {
       Section("Activity This Month") {
         if activity.isEmpty {
           if trashedActivityCount > 0 {
-            Text("Only trashed rows mention this category — restore them from Trash to see them here and in the spent total below.")
+            Text("Only trashed transactions belong to this category — restore them from Trash to see them here and in the spent total below.")
               .font(.footnote)
               .foregroundStyle(.secondary)
           } else {

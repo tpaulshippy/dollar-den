@@ -15,8 +15,7 @@
 //   stubs a distantPast row. deleteTransaction expunges rows with `at`
 //   newer than the row's updatedAt (unconditional cascade via the mutual
 //   transferID pointer to the partner leg), recording the tombstone
-//   either way; expunged spent persists in a per-tx ledger until the tx
-//   resurrects.
+//   either way; expunged rows leave every total (no spent ledger).
 // - structure: adopted only when its `updatedAt` beats the budget's
 //   structureVersion clock (plan/cover applications bump that clock to
 //   their envelope time, mirroring iOS `structureVersion` bumps — but

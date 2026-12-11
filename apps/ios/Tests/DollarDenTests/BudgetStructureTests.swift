@@ -163,6 +163,30 @@ final class BudgetStructureTests: XCTestCase {
     XCTAssertEqual(restored?.isHidden, true)
   }
 
+  /// Undoing a category delete after its row was trashed during the
+  /// absence must not resurrect the trashed share into `spent` (the
+  /// fold no-ops while the category is gone): restore subtracts the
+  /// trashed share, and restoring the row re-folds it exactly once.
+  func testRestoreCategoryAfterTrashDuringAbsence() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (store, _) = try await seedStore(dir: dir, month: seedMonth())
+    let groceries = store.month.groups[1].categories[0]
+    let tx = BudgetTransaction(
+      payee: "Market", categoryID: groceries.id, amountCents: 1_000)
+    store.addTransaction(tx)
+    let backup = try XCTUnwrap(store.deleteCategory(id: groceries.id))
+    store.trashTransaction(id: tx.id)
+    store.restoreCategory(
+      groupID: backup.groupID, index: backup.index, category: backup.category)
+    let restored = store.month.groups[1].categories.first(where: { $0.id == groceries.id })
+    // Seeded 60_000 baseline + 1_000 row − 1_000 trashed share.
+    XCTAssertEqual(restored?.spent, 60_000)
+    store.restoreTransaction(id: tx.id)
+    let afterRestore = store.month.groups[1].categories.first(where: { $0.id == groceries.id })
+    XCTAssertEqual(afterRestore?.spent, 61_000)
+  }
+
   func testMoveCategoryWithinAndAcrossGroups() async throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }

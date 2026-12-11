@@ -114,7 +114,7 @@ public struct AccountDetailView: View {
             .monospacedDigit()
             .foregroundStyle(balance < 0 ? .red : .primary)
             .accessibilityLabel("Balance, \(Money.string(cents: balance))")
-          Text("Derived from the starting balance plus every transaction that isn't in Trash — never stored.")
+          Text("Derived from the starting balance plus every transaction that hasn't been deleted — never stored.")
             .font(.footnote)
             .foregroundStyle(.secondary)
         }

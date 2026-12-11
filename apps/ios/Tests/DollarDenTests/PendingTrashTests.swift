@@ -509,6 +509,48 @@ final class PendingTrashTests: XCTestCase {
     XCTAssertEqual(spentNow, 1_000, "remote restore re-folds exactly once")
   }
 
+  /// Upgrade migration (oracle P0): a legacy snapshot persists a trashed
+  /// row STILL folded into category `spent` (pre-change trash never
+  /// unbumped). First load must subtract exactly the trashed share, once
+  /// — reloads must not subtract again, and restoring the row afterwards
+  /// must fold exactly once (not double-count on the inflated base).
+  /// Legitimately seeded spent with no backing rows is untouched.
+  func testLegacySnapshotTrashedSpendMigratedOnce() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let foodID = UUID()
+    // Legacy persisted state: Food spent 1_500 = alive 500 + trashed 1_000
+    // (plus a 700 seeded baseline with no backing rows, which must stay).
+    let month = BudgetMonth(
+      monthKey: "2026-12",
+      groups: [CategoryGroup(
+        name: "G", categories: [BudgetCategory(id: foodID, name: "Food", planned: 10_000, spent: 2_200)])])
+    let alive = BudgetTransaction(payee: "Alive", categoryID: foodID, amountCents: 500, cleared: true)
+    let trashed = BudgetTransaction(
+      payee: "Trashed", categoryID: foodID, amountCents: 1_000, cleared: true,
+      deletedAt: Date(timeIntervalSince1970: 1_700_000_000))
+    let (store, outbox) = try await seedStore(month: month, txs: [alive, trashed], dir: dir)
+
+    func foodSpent(_ s: BudgetStore) async -> Int {
+      let m = await s.month
+      return m.groups.flatMap(\.categories).first(where: { $0.id == foodID })?.spent ?? -1
+    }
+    // 2_200 − 1_000 trashed share = 1_200 (500 alive + 700 seeded baseline).
+    var spentNow = await foodSpent(store)
+    XCTAssertEqual(spentNow, 1_200)
+
+    // Persist (stamps the migration flag) and reload: no second subtract.
+    await store.setPlannedIncome(123)
+    let store2 = await BudgetStore(monthKey: "2026-12", directory: dir, outbox: outbox)
+    spentNow = await foodSpent(store2)
+    XCTAssertEqual(spentNow, 1_200)
+
+    // Restoring the migrated row folds it back exactly once.
+    await store2.restoreTransaction(id: trashed.id)
+    spentNow = await foodSpent(store2)
+    XCTAssertEqual(spentNow, 2_200)
+  }
+
   // MARK: - Sync convergence (live Keychain)
 
   func testClearVsTrashConvergesAndRestorable() async throws {
