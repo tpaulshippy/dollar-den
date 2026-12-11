@@ -203,12 +203,14 @@ check("no app dir in public", !existsSync(join(pub, "app")));
 
 // Required assets
 for (const f of ["index.html", "privacy.html", "support.html", "404.html", "styles.css", "nav.js", "favicon.svg",
-  "og-image.svg", "og-image.png", "robots.txt", "sitemap.xml", "_headers",
+  "og-image.svg", "og-image.png", "robots.txt", "sitemap.xml", "_headers", "_redirects",
   "img/today.jpg", "img/budget.jpg", "img/track.jpg", "img/debts.jpg", "img/import.jpg", "img/insights.jpg",
   "img/beginner-setup.jpg", "img/beginner-home.jpg"]) {
   check(`asset ${f} exists`, existsSync(join(pub, f)));
 }
 check("404 page links home/support/privacy", notFound.includes('href="/"') && notFound.includes('href="/support"') && notFound.includes('href="/privacy"'));
+// ASC metadata uses trailing-slash URLs (apps/ios/SUBMISSION.md): keep explicit 308s
+check("_redirects keeps ASC trailing-slash URLs working", read("_redirects").includes("/privacy/ /privacy 308") && read("_redirects").includes("/support/ /support 308"));
 check("sitemap lists extensionless dollarden.app URLs",
   read("sitemap.xml").includes("https://dollarden.app/privacy") && read("sitemap.xml").includes("https://dollarden.app/support") && !read("sitemap.xml").includes(".html"));
 check("robots points at sitemap", read("robots.txt").includes("https://dollarden.app/sitemap.xml"));

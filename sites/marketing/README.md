@@ -78,9 +78,15 @@ URL until the custom domains below are attached.
    project must show production branch `main`, or `--branch=main`
    deploys will not reach the custom domains).
 3. **Switch the apex off the old worker:** remove or disable the
-   `dollarden-web` Worker's apex + `www` route/custom domain. That
-   worker currently serves `dollarden.app`; the marketing site can
-   only take the apex once its route/custom domain is gone.
+   `dollarden-web` Worker's apex + `www` route/custom domain, then
+   delete the worker (this site supersedes it — its `site/` source
+   was removed from the repo in the same change). That worker
+   currently serves `dollarden.app`; this site can only take the
+   apex once its route/custom domain is gone. App Store metadata
+   (`apps/ios/SUBMISSION.md`) points at trailing-slash
+   `/privacy/` + `/support/` URLs: `public/_redirects` 308s them to
+   the extensionless canonicals — verify both still resolve after
+   the switch.
 4. Attach the custom domains `dollarden.app` and `www.dollarden.app`
    to the Pages project, and make sure DNS for both points at Pages.
 5. Verify `/api/*` still reaches the API worker afterwards — check
