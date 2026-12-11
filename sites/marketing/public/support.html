@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Support — Dollar Den</title>
+  <meta name="description" content="Get help with Dollar Den: contact support, browse quick answers about offline use, sync, imports, exports, device lock, and reminders, and find reviewer test info.">
+  <link rel="canonical" href="https://dollarden.app/support">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Dollar Den">
+  <meta property="og:title" content="Support — Dollar Den">
+  <meta property="og:description" content="Get help with Dollar Den: contact support, browse quick answers, and find reviewer test info.">
+  <meta property="og:url" content="https://dollarden.app/support">
+  <meta property="og:image" content="https://dollarden.app/og-image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Dollar Den logo and tagline: give every dollar a job.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Support — Dollar Den">
+  <meta name="twitter:description" content="Get help with Dollar Den: contact support, browse quick answers, and find reviewer test info.">
+  <meta name="twitter:image" content="https://dollarden.app/og-image.png">
+  <meta name="theme-color" content="#147d64">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <noscript><style>@media (max-width:40rem){.site-header nav{flex-wrap:wrap}.nav-toggle{display:none}.nav-links{display:flex;position:static;flex-basis:100%;flex-direction:column;align-items:flex-start;background:transparent;border-bottom:none;padding:.5rem 0 1rem}}</style></noscript>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav aria-label="Primary">
+      <a class="brand" href="/" aria-label="Dollar Den home">
+        <svg width="28" height="28" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#147d64"/><path fill-rule="evenodd" fill="#ffffff" d="M16 13 H29 C41 13 50 21.5 50 32.5 C50 43.5 41 52 29 52 H16 Z M23.5 20 H29.5 C37.5 20 43 25.3 43 32.5 C43 39.7 37.5 45 29.5 45 H23.5 Z"/><path d="M28.7 27.5 L33.25 32 L37.8 27.5" fill="none" stroke="#ffffff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Dollar Den</span>
+      </a>
+      <button class="nav-toggle" aria-expanded="false" aria-controls="nav-links" type="button">
+        <span class="sr-only">Menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+      <ul id="nav-links" class="nav-links">
+        <li><a href="/#tour">Features</a></li>
+        <li><a href="/#faq">FAQ</a></li>
+        <li><a class="btn btn-small" href="/#get">Join the test</a></li>
+      </ul>
+    </nav>
+  </header>
+  <main id="main" tabindex="-1">
+    <section aria-labelledby="support-title">
+      <p class="eyebrow">Support</p>
+      <h1 id="support-title">Get help</h1>
+      <p>Something not working, or just want to say hi? Write to <a href="mailto:support@dollarden.app">support@dollarden.app</a> — or open an issue on <a href="https://github.com/tpaulshippy/dollar-den/issues">GitHub</a>, where the project lives.</p>
+
+      <h2>What to include</h2>
+      <p>When you write in, tell us:</p>
+      <ul>
+        <li>Your device (for example, iPhone 15 or iPad) and iOS version</li>
+        <li>The app version, shown in the app</li>
+        <li>What you tapped, step by step, before things went wrong — a screenshot helps if it&rsquo;s safe to share</li>
+        <li>Whether you were offline, and whether the problem is about sync</li>
+      </ul>
+      <p>Please don&rsquo;t send bank passwords — Dollar Den has no bank connection and will never ask for them. And never send your household invite code or a one-time server code: support never needs either, and the invite code carries the household secret itself — anyone who has it can join the household and decrypt its synced data. Treat it like a password.</p>
+
+      <h2>Quick answers</h2>
+      <details>
+        <summary>Can I use Dollar Den offline?</summary>
+        <p>Yes. Dollar Den is offline-first: your budget lives on your device and everything works without a connection. Changes queue on-device and sync only when you tap Sync now.</p>
+      </details>
+      <details>
+        <summary>How do sync and invites work?</summary>
+        <p>Sync is manual — tap Sync now on a device when you want its queued changes to leave the phone. Each change is encrypted on-device before upload, and the server stores only opaque ciphertext plus routing metadata. To add a second device to an existing household, the host device gives you two codes: the invite code, and a separate one-time server code the host creates (valid 24 hours, used once). Enter both on the new device to join. Treat the invite code like a password and share both codes only with people and devices in your household: the invite code carries the household secret itself — the key that decrypts your synced data — it never expires, and removing a device does not change it, so anyone who has it can join and decrypt.</p>
+      </details>
+      <details>
+        <summary>What can I import?</summary>
+        <p>CSV, QIF, OFX, QFX, CAMT.053, and PDF statements, and screenshots of statements. Parsing happens on your device — documents are never uploaded for parsing — and you review the results before they join your budget. Rules and recurring schedules can file future transactions for you.</p>
+      </details>
+      <details>
+        <summary>How do I export or delete my data?</summary>
+        <p>Export anytime from the app: a month ledger and your envelopes as CSV. Deleting a record removes it from your device and records a deletion (a tombstone) that propagates to the server and your other devices when you sync, so the record stays deleted everywhere. The tombstone marker — with its ciphertext — is retained on the server so deletions don&rsquo;t resurrect, and there is no household-wide deletion endpoint, so server-held copies are removed record by record as you delete them in the app. For help revoking devices or deleting records in your household, write to <a href="mailto:support@dollarden.app">support@dollarden.app</a>.</p>
+      </details>
+      <details>
+        <summary>How does the device lock work?</summary>
+        <p>It&rsquo;s optional and off by default. Turn it on in the app&rsquo;s settings and Dollar Den will ask for Face ID, Touch ID, or your device passcode before the app opens. The lock gates the app&rsquo;s screen only: your data still lives in the app&rsquo;s iOS sandbox on your device and your encryption keys in the Keychain on the device.</p>
+      </details>
+      <details>
+        <summary>How do reminders work?</summary>
+        <p>The daily reminder is optional and off by default. Turn it on in the app&rsquo;s settings if a once-a-day nudge to log spending helps; turn it off anytime.</p>
+      </details>
+
+      <h2>For app reviewers</h2>
+      <p>No account, login, or password is required: the app opens straight to your budget, and the first-run walkthrough explains the basics. Local budgeting flows — envelopes, tracking, debts, goals, insights, import, and export — work offline on the device; household sync and invites need a connection. Dollar Den is in testing now and coming soon to the App Store, so there is no public download link yet; email <a href="mailto:support@dollarden.app">support@dollarden.app</a> to join the test. To check the live sync backend, test <a href="https://dollarden.app/api/health">https://dollarden.app/api/health</a> (expect HTTP 200 with a status of &ldquo;ok&rdquo;).</p>
+
+      <h2>Privacy</h2>
+      <p>Dollar Den runs no analytics, no cookies, and no trackers on this site — and the app has no accounts, no ads, and no bank linking. Read the full policy: <a href="/privacy">Privacy</a>.</p>
+      <p><a href="/">← Back home</a></p>
+    </section>
+  </main>
+  <footer>
+    <nav aria-label="Footer">
+      <a href="https://github.com/tpaulshippy/dollar-den">GitHub</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/support">Support</a>
+      <a href="mailto:support@dollarden.app">support@dollarden.app</a>
+    </nav>
+    <p>© 2026 Dollar Den · MIT License</p>
+  </footer>
+  <script src="/nav.js" defer></script>
+</body>
+</html>

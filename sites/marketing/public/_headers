@@ -1,0 +1,18 @@
+# Cloudflare Pages _headers: sensible security headers + light caching for a
+# static, tracker-free site. No Link headers advertising discovery files we
+# don't ship. CSP allows 'unsafe-inline' for styles only, so the <noscript>
+# nav fallback (a fixed <style> block in each page <head>) still works when
+# scripting is disabled; scripts remain 'self' (nav.js is the only script,
+# plus the non-executing JSON-LD data block).
+/*
+  X-Content-Type-Options: nosniff
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  X-Frame-Options: DENY
+/styles.css
+  Cache-Control: public, max-age=3600
+/nav.js
+  Cache-Control: public, max-age=3600
+/img/*
+  Cache-Control: public, max-age=86400

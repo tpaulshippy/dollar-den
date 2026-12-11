@@ -18,6 +18,7 @@ wrangler-dist/
 
 # Node
 node_modules/
+sites/marketing/dist/
 
 # macOS / editors
 .DS_Store

@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy — Dollar Den</title>
+  <meta name="description" content="Dollar Den's privacy policy: what the marketing site and the app collect, how encrypted household sync and on-device imports work, and how to export or delete your data.">
+  <link rel="canonical" href="https://dollarden.app/privacy">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Dollar Den">
+  <meta property="og:title" content="Privacy — Dollar Den">
+  <meta property="og:description" content="What Dollar Den collects, how encrypted sync and on-device imports work, and how to export or delete your data.">
+  <meta property="og:url" content="https://dollarden.app/privacy">
+  <meta property="og:image" content="https://dollarden.app/og-image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Dollar Den logo and tagline: give every dollar a job.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Privacy — Dollar Den">
+  <meta name="twitter:description" content="What Dollar Den collects, how encrypted sync and on-device imports work, and how to export or delete your data.">
+  <meta name="twitter:image" content="https://dollarden.app/og-image.png">
+  <meta name="theme-color" content="#147d64">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <noscript><style>@media (max-width:40rem){.site-header nav{flex-wrap:wrap}.nav-toggle{display:none}.nav-links{display:flex;position:static;flex-basis:100%;flex-direction:column;align-items:flex-start;background:transparent;border-bottom:none;padding:.5rem 0 1rem}}</style></noscript>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav aria-label="Primary">
+      <a class="brand" href="/" aria-label="Dollar Den home">
+        <svg width="28" height="28" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#147d64"/><path fill-rule="evenodd" fill="#ffffff" d="M16 13 H29 C41 13 50 21.5 50 32.5 C50 43.5 41 52 29 52 H16 Z M23.5 20 H29.5 C37.5 20 43 25.3 43 32.5 C43 39.7 37.5 45 29.5 45 H23.5 Z"/><path d="M28.7 27.5 L33.25 32 L37.8 27.5" fill="none" stroke="#ffffff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Dollar Den</span>
+      </a>
+      <button class="nav-toggle" aria-expanded="false" aria-controls="nav-links" type="button">
+        <span class="sr-only">Menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+      <ul id="nav-links" class="nav-links">
+        <li><a href="/#tour">Features</a></li>
+        <li><a href="/#faq">FAQ</a></li>
+        <li><a class="btn btn-small" href="/#get">Join the test</a></li>
+      </ul>
+    </nav>
+  </header>
+  <main id="main" tabindex="-1">
+    <section aria-labelledby="privacy-title">
+      <p class="eyebrow">Last updated December 11, 2026</p>
+      <h1 id="privacy-title">Privacy</h1>
+      <p>The short version: <strong>your budget is yours.</strong> Dollar Den has no accounts and no passwords, shows no ads, and runs no analytics or trackers — on this site or in the app. Your budget lives on your devices, and when you sync, it is encrypted before it leaves the phone.</p>
+
+      <h2>Who is behind Dollar Den</h2>
+      <p>Dollar Den is an <a href="https://github.com/tpaulshippy/dollar-den">MIT-licensed open-source project</a>, not a data business. There is no login and no password: devices prove who they are with a signing key created on the device itself. There are no accounts, no advertising profiles, and no data sale anywhere in the project.</p>
+
+      <h2>This website</h2>
+      <ul>
+        <li><strong>No analytics, no cookies, no trackers.</strong> These pages are static files. We run zero analytics — not even a &ldquo;privacy-respecting&rdquo; one — so there is nothing to opt out of.</li>
+        <li><strong>No forms and no sign-ups.</strong> To reach us, write to <a href="mailto:support@dollarden.app">support@dollarden.app</a> or follow links to GitHub, which is governed by GitHub&rsquo;s own policies once you leave this site.</li>
+        <li><strong>Hosting.</strong> The site is served by Cloudflare, which necessarily processes standard connection data (such as IP address and pages fetched) to deliver pages and prevent abuse. That operational data is short-lived and rotates; we never see or keep a copy of it ourselves.</li>
+      </ul>
+
+      <h2>The app on your device</h2>
+      <ul>
+        <li><strong>On-device first.</strong> Your budget — envelopes, transactions, accounts, debts, and goals — is stored on your own devices, in the app&rsquo;s iOS sandbox, and works fully offline. Changes queue on-device and sync only when you tap Sync now.</li>
+        <li><strong>Keys on the device.</strong> Encryption keys are held in the Keychain on your devices. They stay there except in cases you control: sharing your invite code — which carries the household secret itself — so another device can join (see below), and agent mode, where the household secret is sent to the server with each agent request (see the agent API section).</li>
+        <li><strong>Device keys, not identities.</strong> When a device joins a household, it registers a random device id, its public signing key, and an optional display name you choose. That is a key, not an identity: no email or account is attached. Revoking a device marks its key revoked so it can no longer write to the household.</li>
+        <li><strong>No tracking in the app.</strong> The app shows no ads, runs no analytics SDKs, and does no cross-app tracking. There is no bank linking: accounts are manual entries you create, and the app never receives bank credentials because it never asks for them.</li>
+      </ul>
+
+      <h2>Household sync, and what the server stores</h2>
+      <ul>
+        <li><strong>Encrypted before upload.</strong> When you sync, envelopes are encrypted on your devices first. The server stores only opaque ciphertext plus the routing metadata it needs to deliver updates. For each envelope that metadata includes its id, key id (kid), a plaintext JSON header, its nonce, a deletion flag, the originating device id, and its update timestamp; the ciphertext itself is stored too, so its length is observable (there is no separate size field). For each enrolled device it stores the device id, public signing key, optional display name, when it was bound, last seen, and revoked, if ever. One-time server invite codes are stored in plaintext with the household, who created them, when they expire, and who used them. The server cannot read your budget &mdash; not your transactions, not your envelope names, not your balances.</li>
+        <li><strong>Connection data on the sync backend.</strong> To deliver requests and rate-limit them, the sync backend processes your IP address transiently (for example, per-IP limits on enrollment and agent routes). It is used for that moment&rsquo;s delivery and limiting, not stored as a profile of you.</li>
+        <li><strong>Hash and invite code are different capabilities.</strong> The household hash alone is a read capability for stored ciphertext: anyone who has it can fetch your household&rsquo;s synced envelopes, though they still cannot decrypt them. The invite code is stronger — it carries the household secret itself, the key that decrypts the data. Anyone who has the invite code can decrypt, and can join the household with a new device once a host also gives them a separate one-time server code (valid 24 hours). The invite code never expires, and removing a device does not rotate it. That is why it should be treated like a password: share it only with people and devices in your household, and never send it to support.</li>
+        <li><strong>Manual sync.</strong> Nothing leaves the phone until you tap Sync now. If you never create a household or never sync, your data never leaves your devices at all.</li>
+      </ul>
+
+      <h2>Imports stay on your phone</h2>
+      <p>CSV, QIF, OFX, QFX, CAMT.053, and PDF statements and screenshots are parsed on-device, and documents are never uploaded for parsing. Only the transactions you choose to keep join your budget, on the device where you imported them.</p>
+
+      <h2>The one opt-in exception: the agent API</h2>
+      <p>Dollar Den&rsquo;s app sync is blind, with one deliberate, opt-in exception. If you enable the agent API for an enrolled, household-bound agent device, every agent request also sends the household secret to the server, which decrypts envelopes in memory only while serving that request, so an agent you control can work with your household&rsquo;s data. The secret and plaintext are never persisted or logged by that service. But anyone able to observe the server runtime while such a request is in flight could see that request&rsquo;s plaintext and the household key — and revoking the agent device afterwards cuts its access without rotating that key, so the key remains a decryption capability over your stored ciphertext. Only enable agent access for households that accept that trade-off. Turning it off is always an option; the app&rsquo;s sync remains blind either way.</p>
+
+      <h2>What we never do</h2>
+      <ul>
+        <li>No selling or renting your data, to anyone, for any purpose.</li>
+        <li>No sharing your budget with third parties. The only processors are the infrastructure the service runs on (Cloudflare hosting and its database), GitHub if you choose to contact us there, and email delivery if you write to <a href="mailto:support@dollarden.app">support@dollarden.app</a>.</li>
+        <li>No ads, no analytics, no cross-app or cross-site tracking, and no device fingerprinting for advertising.</li>
+      </ul>
+
+      <h2>Your controls: export, deletion, and your choices</h2>
+      <ul>
+        <li><strong>Export anytime.</strong> Export a month ledger and your envelopes to CSV from the app. No lock-in and no export fees.</li>
+        <li><strong>Delete in the app.</strong> Deleting a record removes it from your devices and records a tombstone — a deletion marker — that propagates to the server and your other devices on sync, so the record stays deleted everywhere. The tombstone marker, with its ciphertext, is retained on the server so the deletion does not resurrect. There is no household-wide deletion endpoint, so server-held copies are removed record by record as you delete them in the app.</li>
+        <li><strong>Remove a device.</strong> Revoke an enrolled device&rsquo;s key so it can no longer write to the household. (Reads are based on the household hash capability, so revoking a device stops its writes; the invite code still never expires and is not rotated by revocation.)</li>
+        <li><strong>Stay local.</strong> Use Dollar Den entirely on-device and never sync, in which case no budget data ever leaves your devices.</li>
+        <li><strong>Optional protections.</strong> The device lock (Face ID, Touch ID, or device passcode — it gates the app&rsquo;s screen only) and the daily reminder are both opt-in and off by default; enable either in the app&rsquo;s settings.</li>
+        <li><strong>Help with devices and records.</strong> Write to <a href="mailto:support@dollarden.app">support@dollarden.app</a> for help revoking devices or deleting records in your household.</li>
+      </ul>
+
+      <h2>Self-hosting</h2>
+      <p>The sync backend is part of the same MIT-licensed project. If you run it yourself, your household&rsquo;s synced data never touches the hosted server at all.</p>
+
+      <h2>Retention</h2>
+      <p>Your household&rsquo;s synced envelopes are kept until you delete them, so sync keeps working. Deletion markers (tombstones) — with their ciphertext — are retained on the server alongside them so a deleted record stays deleted on every device instead of resurrecting; there is no household-wide deletion endpoint that purges them. Website and sync connection data are handled by Cloudflare as described above and are not kept as a history about you.</p>
+
+      <h2>Changes to this policy</h2>
+      <p>If this policy changes in a material way, the &ldquo;Last updated&rdquo; date above will change with it, and the change will be visible in the project&rsquo;s public commit history. Continued use of the hosted service after a change means you accept the updated policy.</p>
+
+      <h2>Contact</h2>
+      <p>Questions about this policy or your data? Write to <a href="mailto:support@dollarden.app">support@dollarden.app</a> — or open an issue on <a href="https://github.com/tpaulshippy/dollar-den">GitHub</a>, where the project lives.</p>
+      <p><a href="/">← Back home</a></p>
+    </section>
+  </main>
+  <footer>
+    <nav aria-label="Footer">
+      <a href="https://github.com/tpaulshippy/dollar-den">GitHub</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/support">Support</a>
+      <a href="mailto:support@dollarden.app">support@dollarden.app</a>
+    </nav>
+    <p>© 2026 Dollar Den · MIT License</p>
+  </footer>
+  <script src="/nav.js" defer></script>
+</body>
+</html>
