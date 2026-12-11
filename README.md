@@ -11,12 +11,6 @@ and D1 stays opaque at rest; iOS sync remains blind. Anyone who can observe
 the Worker runtime during an agent request can see that request's plaintext —
 only enable agent access for households that accept that trade-off.
 
-This is a **fresh start, zero-data install**. There is no Actual Budget
-compat: no `/sync/*`, `/account/*`, or `/email/*` routes, no protobuf sync
-protocol, no passwords, no file blobs. If you are coming from the old
-monorepo, nothing carries over — create a new household and enroll fresh
-devices.
-
 ## Layout
 
 - `apps/ios/` — native SwiftUI client (XcodeGen spec in `apps/ios/project.yml`;
