@@ -1,0 +1,36 @@
+api/AGENT.md
+  h_6bbd00fe0a456a 242-245
+api/src/agentState.ts
+  h_6bbd00fe0a456a 18
+apps/ios/Sources/DollarDen/Store/BudgetStore.swift
+  h_6bbd00fe0a456a 37-46,225-245,428-434,869-878,4601,4620-4622,4647,4659,4673-4674,4686-4687,4714-4719,4730-4743,4761-4762
+apps/ios/Sources/DollarDen/Store/Insights.swift
+  h_6bbd00fe0a456a 71-72,653-654
+apps/ios/Sources/DollarDen/Views/Accounts/AccountDetailView.swift
+  h_6bbd00fe0a456a 117
+apps/ios/Sources/DollarDen/Views/Budget/StructureSheets.swift
+  h_6bbd00fe0a456a 470
+apps/ios/Sources/DollarDen/Views/Insights/InsightsView.swift
+  h_6bbd00fe0a456a 651
+apps/ios/Sources/DollarDen/Views/Insights/ReportsView.swift
+  h_6bbd00fe0a456a 236
+apps/ios/Sources/DollarDen/Views/Insights/TrustDelight.swift
+  h_6bbd00fe0a456a 141-145
+apps/ios/Sources/DollarDen/Views/Today/TodayView.swift
+  h_6bbd00fe0a456a 67-69
+apps/ios/Tests/DollarDenTests/BudgetStructureTests.swift
+  h_6bbd00fe0a456a 166-189
+apps/ios/Tests/DollarDenTests/PendingTrashTests.swift
+  h_6bbd00fe0a456a 512-553
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cd51f62dfb453510af3358ca26901ab1b78f5995",
+  "prompts": {},
+  "humans": {
+    "h_6bbd00fe0a456a": {
+      "author": "Paul Shippy <pshippy@gmail.com>"
+    }
+  }
+}
