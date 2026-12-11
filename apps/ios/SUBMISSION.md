@@ -37,8 +37,11 @@ via the ASC API with the team key in `~/shared_config`
 - **App preview:** 1× iPhone preview, COMPLETE (886×1920, 30 fps, 29 s,
   H.264 High@L4.0 ~11 Mbps + silent stereo AAC — Apple-spec encode of the
   first 29 s of the walkthrough video).
-- **Build:** latest VALID build attached to version 1.0 (build 69 at fill
-  time; re-attach after any newer build — builds expire after 90 days).
+- **Build:** latest VALID build attached to version 1.0 (re-attach the newest
+  VALID build after any push touching `apps/ios/` — builds expire after 90 days).
+- **Review detail:** created via API — Paul Shippy, pshippy@gmail.com,
+  +1 480-734-7803, `demoAccountRequired=false`, notes covering no-account
+  onboarding, optional sync, and on-device imports (text below).
 
 ## Remaining manual steps (**UI** = App Store Connect web only)
 
@@ -54,16 +57,12 @@ via the ASC API with the team key in `~/shared_config`
      (imports are parsed on-device; only derived transactions sync, covered
      by Financial Info), diagnostics, or browsing history. No analytics SDKs.
    - This mirrors `Config/PrivacyInfo.xcprivacy` — keep them in step.
-2. **Review contact phone.** Create the review detail (or give a phone number
-   to fill it via API): contact Paul Shippy, pshippy@gmail.com, phone in
-   `+<country code> …` format, `demoAccountRequired = false`, and the notes
-   below.
-3. **Agreements / banking (UI):** confirm the Paid Apps agreement state under
+2. **Agreements / banking (UI):** confirm the Paid Apps agreement state under
    Agreements. A $0 price schedule was created successfully, but if the
    agreement is unsigned, sales stay blocked in some territories until it's
    accepted in the UI. (Free app — no banking payout expected.)
-4. **Submit:** create a review submission (UI or
-   `POST /v1/reviewSubmissions` + attach `appStoreVersion`) only when 1–3 are
+3. **Submit:** create a review submission (UI or
+   `POST /v1/reviewSubmissions` + attach `appStoreVersion`) only when 1–2 are
    done and the attached build matches the code you intend to ship.
 
 ### Review notes text (paste into App Review details)
