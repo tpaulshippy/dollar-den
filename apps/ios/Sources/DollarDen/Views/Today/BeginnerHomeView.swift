@@ -2412,13 +2412,14 @@ private struct BeginnerAddWalletSheet: View {
               .fixedSize(horizontal: false, vertical: true)
           }
 
-          Button("Add wallet") { addWallet() }
-            .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-            .font(.subheadline.bold())
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 52)
-            .disabled(balanceCents == nil)
+          Button { addWallet() } label: {
+            Text("Add wallet")
+              .font(.subheadline.bold())
+              .frame(maxWidth: .infinity, minHeight: 38)
+          }
+          .buttonStyle(.borderedProminent)
+          .tint(Color.beginnerAccentFill)
+          .disabled(balanceCents == nil)
 
           Button("Cancel") { dismiss() }
             .font(.footnote)
@@ -2475,15 +2476,16 @@ private struct BeginnerGraduateSheet: View {
             .foregroundStyle(Color.beginnerMuted)
             .fixedSize(horizontal: false, vertical: true)
 
-          Button("Switch to full version") {
+          Button {
             dismiss()
             onConfirm()
+          } label: {
+            Text("Switch to full version")
+              .font(.subheadline.bold())
+              .frame(maxWidth: .infinity, minHeight: 38)
           }
           .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-          .font(.subheadline.bold())
-          .frame(maxWidth: .infinity)
-          .frame(minHeight: 52)
+          .tint(Color.beginnerAccentFill)
 
           Button("Stay in Beginner") { dismiss() }
             .font(.subheadline.bold())

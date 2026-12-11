@@ -197,7 +197,11 @@ final class BeginnerLensTests: XCTestCase {
     XCTAssertTrue(
       BeginnerOnboardingNeed.creditCardSpending.title.contains("credit card"))
     XCTAssertTrue(
+      BeginnerOnboardingNeed.recordTransfers.title.contains("transfers"))
+    XCTAssertTrue(
       BeginnerOnboardingNeed.importActivity.title.contains("transactions"))
+    XCTAssertTrue(
+      BeginnerOnboardingNeed.paycheckPlanning.title.contains("paychecks"))
     XCTAssertTrue(BeginnerOnboardingNeed.debtPayoff.title.contains("paying back"))
   }
 
