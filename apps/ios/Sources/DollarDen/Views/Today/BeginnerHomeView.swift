@@ -506,7 +506,7 @@ public struct BeginnerHomeView: View {
       if !onboardingDone {
         // NOT gated on wallets staying empty: step 2 creates the first
         // wallet mid-flow, and the goal step must still follow it.
-        BeginnerOnboardingView(store: store) { onboardingDone = true }
+        BeginnerOnboardingView(store: store, onGraduate: onGraduate) { onboardingDone = true }
       } else {
         homeStack
       }
@@ -1360,12 +1360,14 @@ public struct BeginnerHomeView: View {
 
 private struct BeginnerOnboardingView: View {
   @ObservedObject var store: BudgetStore
+  var onGraduate: () -> Void
   var onFinish: () -> Void
 
   @AppStorage(BeginnerMode.nameKey) private var beginnerName = ""
   @AppStorage(BeginnerMode.defaultWalletIDKey) private var defaultWalletIDString = ""
 
-  @State private var step = 1
+  @State private var step = 0
+  @State private var scenarioChoice: BeginnerOnboardingScenario?
   @State private var nameDraft = ""
   @State private var walletKind: BeginnerWalletKind = .checking
   @State private var walletNicknameDraft = "Checking"
@@ -1410,11 +1412,12 @@ private struct BeginnerOnboardingView: View {
     NavigationStack {
       ScrollView {
         VStack(alignment: .leading, spacing: 16) {
-          Text("Step \(min(step, 3)) of 3")
+          Text("Step \(min(step + 1, 4)) of 4")
             .font(.caption)
             .foregroundStyle(Color.beginnerMuted)
 
           switch step {
+          case 0: scenarioStep
           case 1: nameStep
           case 2: walletStep
           case 3: goalStep
@@ -1429,6 +1432,70 @@ private struct BeginnerOnboardingView: View {
       .onAppear {
         if nameDraft.isEmpty { nameDraft = beginnerName }
       }
+    }
+  }
+
+  private var scenarioStep: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Which sounds most like you?")
+        .font(.title2.bold())
+        .accessibilityAddTraits(.isHeader)
+      Text("Pick the closest one. Beginner and the full version use the same data, and you can switch anytime.")
+        .font(.footnote)
+        .foregroundStyle(Color.beginnerMuted)
+        .fixedSize(horizontal: false, vertical: true)
+
+      VStack(spacing: 8) {
+        ForEach(BeginnerOnboardingScenario.allCases) { scenario in
+          Button { scenarioChoice = scenario } label: {
+            HStack {
+              Text(scenario.title)
+                .font(.subheadline.bold())
+                .foregroundStyle(Color.beginnerInk)
+                .fixedSize(horizontal: false, vertical: true)
+              Spacer()
+              if scenario == scenarioChoice {
+                Image(systemName: "checkmark")
+                  .foregroundStyle(Color.beginnerAccent)
+                  .accessibilityHidden(true)
+              }
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+            .background(
+              RoundedRectangle(cornerRadius: 10)
+                .fill(Color.beginnerInset))
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(scenario.title)
+          .accessibilityAddTraits(scenario == scenarioChoice ? [.isButton, .isSelected] : .isButton)
+          .accessibilityHint(scenario == scenarioChoice ? "Selected" : "Select \(scenario.title)")
+        }
+      }
+
+      Button((scenarioChoice?.routesToFullVersion ?? false) ? "Use full version" : "Start simple") {
+        continueFromScenario()
+      }
+      .buttonStyle(.borderedProminent)
+      .tint(Color.beginnerAccentFill)
+      .font(.subheadline.bold())
+      .frame(maxWidth: .infinity)
+      .frame(minHeight: 52)
+      .disabled(scenarioChoice == nil)
+      .accessibilityHint(
+        (scenarioChoice?.routesToFullVersion ?? false)
+          ? "Open the full version with budgets, accounts, charts, and sync"
+          : "Continue in Beginner — log spending and save toward a goal")
+    }
+  }
+
+  private func continueFromScenario() {
+    guard let scenarioChoice else { return }
+    if scenarioChoice.routesToFullVersion {
+      onGraduate()
+    } else {
+      step = 1
     }
   }
 
@@ -1460,6 +1527,11 @@ private struct BeginnerOnboardingView: View {
       .foregroundStyle(Color.beginnerMuted)
       .buttonStyle(.plain)
       .frame(minHeight: 44)
+      Button("Back") { step = 0 }
+        .font(.footnote)
+        .foregroundStyle(Color.beginnerMuted)
+        .buttonStyle(.plain)
+        .frame(minHeight: 44)
     }
   }
 

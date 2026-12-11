@@ -171,6 +171,21 @@ final class BeginnerLensTests: XCTestCase {
       BeginnerMode.resolve(stored: true, initialized: true, hasAccounts: true, hasHistory: true))
   }
 
+  // MARK: - Onboarding Q0 scenario routing
+
+  func testOnboardingScenarioCasesAndTitles() {
+    XCTAssertEqual(BeginnerOnboardingScenario.allCases.count, 3)
+    let titles = BeginnerOnboardingScenario.allCases.map(\.title)
+    XCTAssertEqual(Set(titles).count, titles.count)
+    XCTAssertTrue(titles.allSatisfy { !$0.isEmpty })
+  }
+
+  func testOnboardingScenarioRoutesToFullVersion() {
+    XCTAssertFalse(BeginnerOnboardingScenario.logAsISpend.routesToFullVersion)
+    XCTAssertFalse(BeginnerOnboardingScenario.notSure.routesToFullVersion)
+    XCTAssertTrue(BeginnerOnboardingScenario.planAcrossAccounts.routesToFullVersion)
+  }
+
   // MARK: - Store integration
 
   private func makeTempDir() throws -> URL {

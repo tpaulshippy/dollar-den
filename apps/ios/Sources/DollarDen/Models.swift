@@ -2056,6 +2056,35 @@ public enum BeginnerMode {
   }
 }
 
+/// Bundled-scenario routing for onboarding Q0: the user picks the
+/// description closest to their life instead of answering raw facts
+/// (account count, transfers, debt) that get scored behind their back.
+/// Only the plan-ahead scenario needs capabilities Beginner lacks
+/// (credit-card wallets, transfer logging, paycheck planning); the
+/// log-as-I-spend and not-sure scenarios start in Beginner, which is
+/// reversible — both lenses share the same store data.
+public enum BeginnerOnboardingScenario: String, CaseIterable, Identifiable, Hashable {
+  case logAsISpend, planAcrossAccounts, notSure
+
+  public var id: String { rawValue }
+
+  public var title: String {
+    switch self {
+    case .logAsISpend:
+      return "I spend from bank or cash accounts and want to log it as I go"
+    case .planAcrossAccounts:
+      return "I use credit cards, move money between accounts, or plan around paychecks"
+    case .notSure:
+      return "Not sure yet"
+    }
+  }
+
+  /// Whether picking this scenario routes straight to the full version.
+  public var routesToFullVersion: Bool {
+    self == .planAcrossAccounts
+  }
+}
+
 /// Forgiving check-in streak: consecutive logged days ending at the most
 /// recent log. A missed day PAUSES the streak (count preserved, pill
 /// says so) instead of resetting it to 0; logging again after a gap
