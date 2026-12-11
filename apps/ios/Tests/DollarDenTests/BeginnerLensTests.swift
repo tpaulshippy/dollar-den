@@ -178,6 +178,15 @@ final class BeginnerLensTests: XCTestCase {
     let titles = BeginnerOnboardingScenario.allCases.map(\.title)
     XCTAssertEqual(Set(titles).count, titles.count)
     XCTAssertTrue(titles.allSatisfy { !$0.isEmpty })
+    // Pin title <-> case semantically: swapping the two long titles is
+    // the dangerous regression (it would route the wrong description
+    // to the full version) and must not pass on uniqueness alone.
+    XCTAssertTrue(
+      BeginnerOnboardingScenario.logAsISpend.title.contains("track savings goals"))
+    XCTAssertTrue(
+      BeginnerOnboardingScenario.planAcrossAccounts.title.contains("import transactions"))
+    XCTAssertTrue(BeginnerOnboardingScenario.planAcrossAccounts.caption.contains("full version"))
+    XCTAssertTrue(BeginnerOnboardingScenario.notSure.caption.contains("Beginner"))
   }
 
   func testOnboardingScenarioRoutesToFullVersion() {

@@ -1412,9 +1412,13 @@ private struct BeginnerOnboardingView: View {
     NavigationStack {
       ScrollView {
         VStack(alignment: .leading, spacing: 16) {
-          Text("Step \(min(step + 1, 4)) of 4")
-            .font(.caption)
-            .foregroundStyle(Color.beginnerMuted)
+          // No counter on Q0: the full-version route exits after this
+          // question, so "Step 1 of 4" would promise steps it never sees.
+          if step != 0 {
+            Text("Step \(min(step + 1, 4)) of 4")
+              .font(.caption)
+              .foregroundStyle(Color.beginnerMuted)
+          }
 
           switch step {
           case 0: scenarioStep
@@ -1440,53 +1444,83 @@ private struct BeginnerOnboardingView: View {
       Text("Which sounds most like you?")
         .font(.title2.bold())
         .accessibilityAddTraits(.isHeader)
-      Text("Pick the closest one. Beginner and the full version use the same data, and you can switch anytime.")
+      Text("Pick the closest one — if any part fits, choose it. Same data either way, and you can switch anytime.")
         .font(.footnote)
         .foregroundStyle(Color.beginnerMuted)
         .fixedSize(horizontal: false, vertical: true)
 
       VStack(spacing: 8) {
         ForEach(BeginnerOnboardingScenario.allCases) { scenario in
-          Button { scenarioChoice = scenario } label: {
-            HStack {
-              Text(scenario.title)
-                .font(.subheadline.bold())
-                .foregroundStyle(Color.beginnerInk)
-                .fixedSize(horizontal: false, vertical: true)
-              Spacer()
-              if scenario == scenarioChoice {
-                Image(systemName: "checkmark")
-                  .foregroundStyle(Color.beginnerAccent)
-                  .accessibilityHidden(true)
+          let isSelected = scenario == scenarioChoice
+          Button {
+            scenarioChoice = scenario
+            beginnerAnnounce(
+              scenario.routesToFullVersion
+                ? "Selected. Continuing opens the full version, with budgets, accounts, charts, and sync."
+                : "Selected. Continuing starts Beginner — log spending and save toward a goal.")
+          } label: {
+            HStack(alignment: .top) {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(scenario.title)
+                  .font(.subheadline.bold())
+                  .foregroundStyle(Color.beginnerInk)
+                  .fixedSize(horizontal: false, vertical: true)
+                Text(scenario.caption)
+                  .font(.footnote)
+                  .foregroundStyle(Color.beginnerMuted)
+                  .fixedSize(horizontal: false, vertical: true)
               }
+              Spacer()
+              // Fixed-width slot: the check appearing must not rewrap text.
+              ZStack {
+                if isSelected {
+                  Image(systemName: "checkmark")
+                    .foregroundStyle(Color.beginnerAccent)
+                    .accessibilityHidden(true)
+                }
+              }
+              .frame(width: 24, alignment: .trailing)
             }
             .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             .frame(minHeight: 48)
             .contentShape(Rectangle())
             .background(
               RoundedRectangle(cornerRadius: 10)
                 .fill(Color.beginnerInset))
+            .overlay(
+              RoundedRectangle(cornerRadius: 10)
+                .stroke(isSelected ? Color.beginnerAccent : Color.clear, lineWidth: 2))
           }
           .buttonStyle(.plain)
-          .accessibilityLabel(scenario.title)
-          .accessibilityAddTraits(scenario == scenarioChoice ? [.isButton, .isSelected] : .isButton)
-          .accessibilityHint(scenario == scenarioChoice ? "Selected" : "Select \(scenario.title)")
+          .accessibilityLabel("\(scenario.title) \(scenario.caption)")
+          .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         }
       }
 
-      Button((scenarioChoice?.routesToFullVersion ?? false) ? "Use full version" : "Start simple") {
+      Button {
         continueFromScenario()
+      } label: {
+        // Size on the label (not after buttonStyle) so the capsule
+        // stretches full-width; 38 + style padding ≈ 52pt total.
+        Text("Continue")
+          .font(.subheadline.bold())
+          .frame(maxWidth: .infinity, minHeight: 38)
       }
       .buttonStyle(.borderedProminent)
       .tint(Color.beginnerAccentFill)
-      .font(.subheadline.bold())
-      .frame(maxWidth: .infinity)
-      .frame(minHeight: 52)
       .disabled(scenarioChoice == nil)
       .accessibilityHint(
-        (scenarioChoice?.routesToFullVersion ?? false)
-          ? "Open the full version with budgets, accounts, charts, and sync"
-          : "Continue in Beginner — log spending and save toward a goal")
+        scenarioChoice == nil
+          ? "Choose an option above to continue"
+          : scenarioChoice?.routesToFullVersion == true
+            ? "Continue opens the full version, with budgets, accounts, charts, and sync"
+            : "Continue in Beginner — log spending and save toward a goal")
+      if scenarioChoice == nil {
+        Text("Pick one above to continue")
+          .font(.footnote)
+          .foregroundStyle(Color.beginnerMuted)
+      }
     }
   }
 
@@ -1511,16 +1545,18 @@ private struct BeginnerOnboardingView: View {
         .textFieldStyle(.roundedBorder)
         .onSubmit { continueFromName() }
         .accessibilityLabel("Your name")
-      Button("Continue") { continueFromName() }
-        .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-        .font(.subheadline.bold())
-        .frame(maxWidth: .infinity)
-        .frame(minHeight: 52)
-        .disabled(
-          nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      Button { continueFromName() } label: {
+        Text("Continue")
+          .font(.subheadline.bold())
+          .frame(maxWidth: .infinity, minHeight: 38)
+      }
+      .buttonStyle(.borderedProminent)
+      .tint(Color.beginnerAccentFill)
+      .disabled(
+        nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       Button("Skip for now") {
         beginnerName = ""
+        nameDraft = ""
         step = 2
       }
       .font(.footnote)
@@ -1611,13 +1647,14 @@ private struct BeginnerOnboardingView: View {
           .foregroundStyle(Color.beginnerWarning)
       }
 
-      Button("Continue") { createWalletAndContinue() }
-        .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-        .font(.subheadline.bold())
-        .frame(maxWidth: .infinity)
-        .frame(minHeight: 52)
-        .disabled(startingBalanceCents == nil)
+      Button { createWalletAndContinue() } label: {
+        Text("Continue")
+          .font(.subheadline.bold())
+          .frame(maxWidth: .infinity, minHeight: 38)
+      }
+      .buttonStyle(.borderedProminent)
+      .tint(Color.beginnerAccentFill)
+      .disabled(startingBalanceCents == nil)
       Button("Skip for now") { createDefaultWalletAndContinue() }
         .font(.footnote)
         .foregroundStyle(Color.beginnerMuted)
@@ -1736,14 +1773,15 @@ private struct BeginnerOnboardingView: View {
           .fixedSize(horizontal: false, vertical: true)
       }
 
-      Button(canCreateGoal ? "Create my goal" : "Skip for now") {
+      Button {
         finishGoalStep()
+      } label: {
+        Text(canCreateGoal ? "Create my goal" : "Skip for now")
+          .font(.subheadline.bold())
+          .frame(maxWidth: .infinity, minHeight: 38)
       }
       .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-      .font(.subheadline.bold())
-      .frame(maxWidth: .infinity)
-      .frame(minHeight: 52)
+      .tint(Color.beginnerAccentFill)
 
       Button("Back") { step = 2 }
         .font(.footnote)
@@ -1805,12 +1843,13 @@ private struct BeginnerOnboardingView: View {
       .foregroundStyle(Color.beginnerMuted)
       .fixedSize(horizontal: false, vertical: true)
 
-      Button("Open my home") { onFinish() }
-        .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-        .font(.subheadline.bold())
-        .frame(maxWidth: .infinity)
-        .frame(minHeight: 52)
+      Button { onFinish() } label: {
+        Text("Open my home")
+          .font(.subheadline.bold())
+          .frame(maxWidth: .infinity, minHeight: 38)
+      }
+      .buttonStyle(.borderedProminent)
+      .tint(Color.beginnerAccentFill)
     }
   }
 }

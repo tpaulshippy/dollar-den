@@ -2071,11 +2071,22 @@ public enum BeginnerOnboardingScenario: String, CaseIterable, Identifiable, Hash
   public var title: String {
     switch self {
     case .logAsISpend:
-      return "I spend from bank or cash accounts and want to log it as I go"
+      return "I spend from bank or cash accounts and want to track savings goals."
     case .planAcrossAccounts:
-      return "I use credit cards, move money between accounts, or plan around paychecks"
+      return "I need to import transactions, move money between accounts, or do full budgeting."
     case .notSure:
       return "Not sure yet"
+    }
+  }
+
+  /// Destination caption shown under the title so the fork is visible
+  /// before the user commits to a pick.
+  public var caption: String {
+    switch self {
+    case .logAsISpend, .notSure:
+      return "Start in Beginner"
+    case .planAcrossAccounts:
+      return "Start in the full version — budgets, accounts, charts, and sync"
     }
   }
 
