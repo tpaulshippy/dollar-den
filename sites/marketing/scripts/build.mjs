@@ -189,7 +189,7 @@ function jpegWidth(buf) {
   }
   return 0;
 }
-for (const s of ["today", "budget", "track", "debts"]) {
+for (const s of ["today", "budget", "track", "debts", "import", "insights"]) {
   const rel = `img/${s}.jpg`;
   const exists = existsSync(join(pub, rel));
   check(`screenshot ${rel} exists`, exists);
@@ -204,7 +204,7 @@ check("no app dir in public", !existsSync(join(pub, "app")));
 // Required assets
 for (const f of ["index.html", "privacy.html", "support.html", "404.html", "styles.css", "nav.js", "favicon.svg",
   "og-image.svg", "og-image.png", "robots.txt", "sitemap.xml", "_headers",
-  "img/today.jpg", "img/budget.jpg", "img/track.jpg", "img/debts.jpg"]) {
+  "img/today.jpg", "img/budget.jpg", "img/track.jpg", "img/debts.jpg", "img/import.jpg", "img/insights.jpg"]) {
   check(`asset ${f} exists`, existsSync(join(pub, f)));
 }
 check("404 page links home/support/privacy", notFound.includes('href="/"') && notFound.includes('href="/support"') && notFound.includes('href="/privacy"'));
