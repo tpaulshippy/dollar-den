@@ -524,16 +524,18 @@ function txMatches(sent: Transaction, row: Transaction | undefined): boolean {
 }
 
 // Account balance (agent approximation): startingBalance minus every
-// non-opening transaction on the account (raw rows incl. trashed; expunged
-// rows are absent from the map and do not count). Splits are NOT sliced
-// here: the parent amountCents total is subtracted regardless, unlike the
-// iOS month-local income-slice abs rule. Documented simplification.
+// non-opening ALIVE transaction on the account (trashed rows excluded,
+// matching iOS `currentBalance`; expunged rows are absent from the map
+// and likewise do not count). Splits are NOT sliced here: the parent
+// amountCents total is subtracted regardless, unlike the iOS month-local
+// income-slice abs rule. Documented simplification. (Budget `spent`
+// likewise excludes trashed/expunged rows — deleted is gone there too.)
 function accountBalance(state: HouseholdState, accountId: string): number {
   const acct = state.accounts.get(accountId);
   if (!acct) return 0;
   let balance = acct.startingBalance;
   for (const tx of state.transactions.values()) {
-    if (tx.accountID !== accountId || tx.isOpeningBalance) continue;
+    if (tx.accountID !== accountId || tx.isOpeningBalance || tx.deletedAt) continue;
     balance -= tx.amountCents;
   }
   return balance;

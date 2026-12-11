@@ -321,9 +321,9 @@ public struct BudgetItemDetailSheet: View {
   }
 
   /// Trashed (restorable) rows referencing this category. The Activity list
-  /// shows live rows only while the footer (`spent`) stays historical — so
-  /// when live activity is empty but trashed rows exist, say so instead of
-  /// claiming nothing happened.
+  /// shows live rows only and trashed rows are out of the footer (`spent`)
+  /// too — so when live activity is empty but trashed rows exist, say so
+  /// instead of claiming nothing happened.
   private var trashedActivityCount: Int {
     store.trashedTransactions.filter { tx in
       if tx.categoryID == categoryID { return true }
@@ -467,7 +467,7 @@ public struct BudgetItemDetailSheet: View {
       Section("Activity This Month") {
         if activity.isEmpty {
           if trashedActivityCount > 0 {
-            Text("Only trashed rows mention this category — restore them from Trash to see them here. The spent total below still counts their history.")
+            Text("Only trashed rows mention this category — restore them from Trash to see them here and in the spent total below.")
               .font(.footnote)
               .foregroundStyle(.secondary)
           } else {

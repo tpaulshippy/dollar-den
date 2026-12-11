@@ -308,10 +308,10 @@ final class BeginnerLensTests: XCTestCase {
     XCTAssertEqual(store.currentBalance(accountID: wallet), 2_000)
   }
 
-  /// Expunging a split parent credits only the nil-category children to
-  /// the ledger — categorized children stay folded in category spent,
-  /// so the summary total is invariant (no double-count).
-  func testExpungeSplitCreditsOnlyUncategorizedChildren() async throws {
+  /// Expunging a split parent refunds EVERY child: categorized children
+  /// leave category spent, the nil-category child leaves the summary
+  /// with the row, and no ledger credit keeps any of it (deleted is gone).
+  func testExpungeSplitRefundsAllChildren() async throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
     let (store, _) = try await seedStore(dir: dir)
@@ -334,11 +334,14 @@ final class BeginnerLensTests: XCTestCase {
     XCTAssertEqual(before, 10_000)
 
     await store.expungeTransaction(id: parent.id)
-    XCTAssertEqual(store.expungedUnassignedCents, 4_000)
+    XCTAssertEqual(store.expungedUnassignedCents, 0)
     let after =
       EnvelopeMath.totalSpentIncludingUnassigned(store.month, transactions: store.transactions)
       + store.expungedUnassignedCents
-    XCTAssertEqual(after, 10_000)
+    XCTAssertEqual(after, 0)
+    let foodSpent = store.month.groups.flatMap(\.categories)
+      .first(where: { $0.id == food })?.spent
+    XCTAssertEqual(foodSpent, 0)
   }
 
   /// Beginner spending must not inherit a payee's income-category
@@ -427,9 +430,8 @@ final class BeginnerLensTests: XCTestCase {
 
   /// Beginner history delete (same expunge path as Undo): deleting a
   /// logged income or spending row reverses the derived wallet balance
-  /// exactly; categorized spend stays in the historical category total
-  /// (permanent-delete semantics app-wide), uncategorized spend moves
-  /// to the expunge ledger so summary totals are invariant.
+  /// AND category spent exactly — deleted is gone app-wide, and no
+  /// expunge-ledger credit keeps uncategorized spend around.
   func testBeginnerDeleteReversesWalletForIncomeAndSpending() async throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -455,8 +457,8 @@ final class BeginnerLensTests: XCTestCase {
     XCTAssertEqual(store.currentBalance(accountID: wallet), 10_000)
     XCTAssertFalse(store.transactions.contains { $0.id == income.id })
 
-    // Mistyped categorized spend: wallet reverses, category spent stays
-    // historical (matches permanent-delete semantics everywhere).
+    // Mistyped categorized spend: wallet AND category spent reverse
+    // (deleted is gone everywhere).
     let spend = BudgetTransaction(
       date: day(9), payee: "Store", categoryID: food, amountCents: 3_000,
       cleared: true, accountID: wallet)
@@ -466,7 +468,7 @@ final class BeginnerLensTests: XCTestCase {
     XCTAssertEqual(store.currentBalance(accountID: wallet), 10_000)
     let foodSpent = store.month.groups.flatMap(\.categories)
       .first(where: { $0.id == food })?.spent
-    XCTAssertEqual(foodSpent, 3_000)
+    XCTAssertEqual(foodSpent, 0)
     XCTAssertEqual(store.expungedUnassignedCents, 0)
   }
 

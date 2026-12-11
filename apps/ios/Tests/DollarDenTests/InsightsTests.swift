@@ -360,8 +360,9 @@ final class InsightsTests: XCTestCase {
   }
 
   /// Spend attributable to trashed in-month rows under the pace exclusions
-  /// (third documented divergence): transfers/opening/income excluded, split
-  /// children fan out, unassigned children + unassigned rows count whole.
+  /// (the amount BOTH the summary and the curve now exclude): transfers/
+  /// opening/income excluded, split children fan out, unassigned children
+  /// + unassigned rows count whole.
   private func trashedSpend(
     in txs: [BudgetTransaction], incomeIDs: Set<UUID>
   ) -> Int {
@@ -384,17 +385,20 @@ final class InsightsTests: XCTestCase {
     return total
   }
 
-  func testPaceTrashDivergencePinsFormula() {
-    // Groceries spent INCLUDES the later-trashed 5_000 (folded, historical);
-    // the curve excludes trashed rows while the summary keeps them:
-    // curve.last + trashedSpend == summarySpent (document-and-pin, P1-1).
+  func testPaceCurveMatchesSummaryAfterTrash() {
+    // Deleted is gone on both sides: the store's Groceries spent holds
+    // only the ALIVE split child's 4_000 (the trashed 5_000 was unbumped
+    // at trash time), the summary's unassigned side drops the trashed
+    // 2_000 row, and the curve excludes trashed rows too — so
+    // curve.last == summarySpent, and both + trashedSpend reconstruct
+    // the pre-trash total (P1-1, deleted-is-gone revision).
     let groceriesID = UUID()
     let month = BudgetMonth(
       monthKey: "2026-12",
       groups: [CategoryGroup(
         name: "Everyday",
         categories: [
-          BudgetCategory(id: groceriesID, name: "Groceries", planned: 60_000, spent: 9_000),
+          BudgetCategory(id: groceriesID, name: "Groceries", planned: 60_000, spent: 4_000),
           BudgetCategory(name: "Vacation", planned: 30_000, spent: 0),
         ])])
     var spent = BudgetTransaction(
@@ -414,16 +418,18 @@ final class InsightsTests: XCTestCase {
     let curve = paceCurve(month: month, transactions: txs)
     let summary = EnvelopeMath.totalSpentIncludingUnassigned(month, transactions: txs)
     let trashed = trashedSpend(in: txs, incomeIDs: [])
-    XCTAssertEqual(summary, 13_000)
+    XCTAssertEqual(summary, 6_000)
     XCTAssertEqual(curve.last?.spentCumulative, 6_000)
     XCTAssertEqual(trashed, 7_000)
-    XCTAssertEqual((curve.last?.spentCumulative ?? 0) + trashed, summary)
+    XCTAssertEqual(curve.last?.spentCumulative, summary)
+    XCTAssertEqual(summary + trashed, 13_000, "pre-trash total")
   }
 
   func testParityThroughRealStore() async throws {
     // P1-4: digest/breakdown/leaderboard/trend built through a real
     // BudgetStore (add/splits/trash) vs store-state-derived numbers —
-    // including a trashed unassigned row (pins P1-1 end to end).
+    // including trashed categorized + unassigned rows, gone from every
+    // total end to end (pins P1-1, deleted-is-gone revision).
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -483,19 +489,20 @@ final class InsightsTests: XCTestCase {
     let summary =
       EnvelopeMath.totalSpentIncludingUnassigned(liveMonth, transactions: liveTxs) + expunged
     XCTAssertEqual(digest.spent, summary)
-    XCTAssertEqual(digest.spent, 13_000)
+    XCTAssertEqual(digest.spent, 6_000, "only the alive split parent counts")
     XCTAssertEqual(digest.assigned, EnvelopeMath.totalPlanned(liveMonth))
     XCTAssertEqual(digest.assigned, 90_000)
     XCTAssertEqual(digest.leftToAssign, liveMonth.plannedIncome - 90_000)
-    // Trash keeps folded spend; the curve excludes it (P1-1, end to end).
+    // Trash refunds spent everywhere; the curve agrees (P1-1, end to end).
     let curve = paceCurve(month: liveMonth, transactions: liveTxs)
     let trashed = trashedSpend(in: liveTxs, incomeIDs: incomeIDs)
     XCTAssertEqual(trashed, 7_000, "trashed categorized + trashed unassigned")
-    XCTAssertEqual((curve.last?.spentCumulative ?? 0) + trashed, digest.spent)
+    XCTAssertEqual(curve.last?.spentCumulative, digest.spent)
+    XCTAssertEqual(digest.spent + trashed, 13_000, "pre-trash total")
 
     // Breakdown reads the same category spent.
     let (income, expense) = categoryBreakdown(month: liveMonth)
-    XCTAssertEqual(expense.first(where: { $0.name == "Groceries" })?.spent, 9_000)
+    XCTAssertEqual(expense.first(where: { $0.name == "Groceries" })?.spent, 4_000)
     XCTAssertEqual(expense.first(where: { $0.name == "Vacation" })?.spent, 0)
     XCTAssertEqual(income.first(where: { $0.name == "Salary" })?.spent, 100_000)
 
@@ -522,7 +529,7 @@ final class InsightsTests: XCTestCase {
       expunged: expunged)])
     XCTAssertEqual(points.count, 1)
     XCTAssertEqual(points.first?.planned, 90_000)
-    XCTAssertEqual(points.first?.spent, 13_000)
+    XCTAssertEqual(points.first?.spent, 6_000)
 
     // Recents: alive only, newest first; pending attention intact.
     XCTAssertEqual(digest.recents.map(\.payee), ["Employer", "Split"])

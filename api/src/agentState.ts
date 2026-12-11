@@ -68,11 +68,6 @@ export interface BudgetState {
   // structure-sender value (iOS preserves local spent on adopt).
 }
 
-export interface ExpungedSpentEntry {
-  monthKey: string;
-  amounts: Map<string, number>; // categoryID -> cents expunged with the tx
-}
-
 export interface HouseholdState {
   accounts: Map<string, Account>;
   payees: Map<string, Payee>;
@@ -91,11 +86,6 @@ export interface HouseholdState {
   // winning fund row isFund && !tombstone, never removed (mirrors the iOS
   // flip-on-only carryover; unmake/tombstone do not clear it).
   fundCarryover: Set<string>;
-  // Per-tx expunged-spent ledger: deleting a tx keeps its spent
-  // contribution in server-derived spent (iOS expunge keeps folded spent);
-  // resurrection of the same tx id deletes its ledger entry so the live
-  // row is not double-counted.
-  expungedSpentByTx: Map<string, ExpungedSpentEntry>;
   months: Map<string, MonthDescriptor>;
   // Month-scoped payloads received while their month was closed, in seq
   // order per month; replayed when a reopen descriptor lands (iOS
@@ -121,7 +111,6 @@ export function emptyState(): HouseholdState {
     expectations: new Map(),
     funds: new Map(),
     fundCarryover: new Set(),
-    expungedSpentByTx: new Map(),
     months: new Map(),
     deferred: new Map(),
     skipped: 0,
@@ -199,19 +188,17 @@ function budgetFor(state: HouseholdState, monthKey: string): BudgetState {
 
 // System rows (opening-balance markers, transfer legs) are ledger
 // baselines/moves, never spend: excluded whole-row, splits included.
-// Trashed rows (deletedAt set) still count, matching iOS foldedSpent.
+// Trashed rows (deletedAt set) are likewise excluded — deleted is gone
+// from spend exactly as from iOS balances (and expunged rows are absent
+// from the map, so they count nowhere).
 function isSystemRow(t: Transaction): boolean {
   return t.isOpeningBalance || t.transferID !== undefined;
 }
 
 function spentOf(state: HouseholdState, monthKey: string, categoryID: string): number {
   let total = 0;
-  for (const entry of state.expungedSpentByTx.values()) {
-    if (entry.monthKey !== monthKey) continue;
-    total += entry.amounts.get(categoryID) ?? 0;
-  }
   for (const [id, t] of state.transactions) {
-    if (isSystemRow(t)) continue;
+    if (isSystemRow(t) || t.deletedAt !== undefined) continue;
     if ((state.txMonth.get(id) ?? monthOfDate(t.date)) !== monthKey) continue;
     if (t.splits && t.splits.length > 0) {
       for (const s of t.splits) if (s.categoryID === categoryID) total += s.amountCents;
@@ -220,25 +207,6 @@ function spentOf(state: HouseholdState, monthKey: string, categoryID: string): n
     }
   }
   return total;
-}
-
-// Spent contribution of one row (system rows excluded whole-row; splits
-// fan out per child category), recorded into the expunged-spent ledger
-// under the row's tx month at delete time so computeSpent keeps counting
-// expunged rows exactly as before the delete.
-function recordExpungedSpent(state: HouseholdState, t: Transaction): void {
-  if (isSystemRow(t)) return;
-  const amounts = new Map<string, number>();
-  if (t.splits && t.splits.length > 0) {
-    for (const s of t.splits) {
-      if (s.categoryID) amounts.set(s.categoryID, (amounts.get(s.categoryID) ?? 0) + s.amountCents);
-    }
-  } else if (t.categoryID) {
-    amounts.set(t.categoryID, t.amountCents);
-  }
-  if (amounts.size === 0) return;
-  const monthKey = state.txMonth.get(t.id) ?? monthOfDate(t.date);
-  state.expungedSpentByTx.set(t.id, { monthKey, amounts });
 }
 
 export function monthOfDate(iso: string): string {
@@ -377,11 +345,9 @@ export function applyPayload(
       synthesizePayeeLink(state, t);
       state.transactions.set(t.id, t);
       state.txMonth.set(t.id, monthKey);
-      // Resurrection after an expunge: drop the tx's expunged-spent ledger
-      // entry so its (possibly new) live contribution is not double-counted.
-      // A plain REPLACE of a live row has no tombstone and leaves any
-      // ledger untouched (the old version's spent drops out of the live sum).
-      if (tomb !== undefined) state.expungedSpentByTx.delete(t.id);
+      // Resurrection after an expunge: the live row counts once from
+      // scratch (no ledger kept its old contribution). A plain REPLACE
+      // likewise drops the old version's spent from the live sum.
       state.txTombstones.delete(t.id);
       return;
     }
@@ -636,20 +602,17 @@ function recordTombstone(state: HouseholdState, id: string, atIso: string): void
 // exists (and is not the deleted row itself) it is expunged
 // unconditionally under the same `at` — no partner-clock gate. An unknown
 // target records its tombstone but cascades nothing (its transferID is
-// unknowable). Every expunged row first records its spent contribution
-// into the expunged-spent ledger.
+// unknowable). No spent is preserved: expunged rows leave every total.
 function applyDelete(state: HouseholdState, id: string, atIso: string): void {
   const cur = state.transactions.get(id);
   if (cur && atIso <= cur.updatedAt) return;
   const deletedTx = cur;
-  if (cur) recordExpungedSpent(state, cur);
   state.transactions.delete(id);
   state.txMonth.delete(id);
   recordTombstone(state, id, atIso);
   if (!deletedTx || deletedTx.transferID === undefined) return;
   const partner = state.transactions.get(deletedTx.transferID);
   if (!partner || partner.id === id) return;
-  recordExpungedSpent(state, partner);
   state.transactions.delete(partner.id);
   state.txMonth.delete(partner.id);
   recordTombstone(state, partner.id, atIso);
@@ -844,18 +807,12 @@ async function loadStateImpl(
 }
 
 // Server-derived spent per category for a budget month (response shaping).
-// System rows (opening balances, transfer legs) never count; trashed rows
-// (deletedAt set) still do.
+// System rows (opening balances, transfer legs) never count; trashed
+// rows (deletedAt set) and expunged rows do not count either.
 export function computeSpent(state: HouseholdState, monthKey: string): Map<string, number> {
   const spent = new Map<string, number>();
-  for (const entry of state.expungedSpentByTx.values()) {
-    if (entry.monthKey !== monthKey) continue;
-    for (const [categoryID, cents] of entry.amounts) {
-      spent.set(categoryID, (spent.get(categoryID) ?? 0) + cents);
-    }
-  }
   for (const [id, t] of state.transactions) {
-    if (isSystemRow(t)) continue;
+    if (isSystemRow(t) || t.deletedAt !== undefined) continue;
     if ((state.txMonth.get(id) ?? monthOfDate(t.date)) !== monthKey) continue;
     if (t.splits && t.splits.length > 0) {
       for (const s of t.splits) {

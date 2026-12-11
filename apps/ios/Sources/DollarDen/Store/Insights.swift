@@ -156,14 +156,15 @@ public func paceCurve(
   // Spend per day, dated directly from the register (same exclusions as
   // the summary: transfers are movement, opening markers are baselines).
   // Ordinary rows count whole; split parents fan out per child (exactly
-  // the store's `bumpSpent` rule). Three intentional divergences from the
-  // Budget summary number: deleted categories take their folded spent
-  // with them (the register still dates it), the expunge ledger is
-  // undated by construction, and trashed rows are excluded (only alive
-  // rows date) while the summary keeps their folded spend — the curve is
-  // a pace guide, the summary stays authoritative. Pinned by
-  // `testPaceTrashDivergencePinsFormula`:
-  // `curve.last + trashedSpend == summarySpent`.
+  // the store's `bumpSpent` rule). Trashed rows are excluded on both
+  // sides now (deleted is gone from spent and from the curve alike), so
+  // the only remaining divergences from the Budget summary are deleted
+  // categories (their folded spent leaves the summary with the category
+  // while the register still dates those rows) and any legacy expunge
+  // ledger cents a caller still passes in (undated by construction;
+  // current stores retired it to 0). Pinned by
+  // `testPaceCurveMatchesSummaryAfterTrash`: `curve.last == summarySpent`
+  // when no category was deleted.
   for tx in transactions where tx.isAlive {
     let comps = calendar.dateComponents([.year, .month, .day], from: tx.date)
     guard comps.year == parts[0], comps.month == parts[1],
@@ -711,10 +712,11 @@ public func registerSliceAmounts(
 
 /// One month of on-budget cash flow (plan 04 §1): dated register money in vs
 /// out, off-budget account rows excluded. Like the pace curve this is a dated
-/// guide, not the summary: trashed rows are excluded (their spend stays
-/// folded in the summary — see the pace-curve divergence note), transfers
-/// and opening markers are excluded, and undated expunged cents ride on the
-/// outflow as on-budget by construction. Pure.
+/// guide, not the summary: trashed rows are excluded (deleted is gone
+/// from the summary too — see the pace-curve divergence note), transfers
+/// and opening markers are excluded, and any legacy undated expunged
+/// cents a caller still passes in ride on the outflow as on-budget by
+/// construction. Pure.
 public struct CashFlowPoint: Equatable {
   public var monthKey: String
   public var inflow: Int

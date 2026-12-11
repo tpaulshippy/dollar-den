@@ -26,12 +26,13 @@ public final class BudgetStore: ObservableObject {
   /// queries can assert freshness across sync pages.
   private var searchIndex = TransactionSearchIndex()
   public private(set) var searchIndexVersion: UInt64 = 0
-  /// Expunged uncategorized spend (plan 02): `spent` folded into categories
-  /// survives emptying the trash (it lives on the category), but unassigned
-  /// spend lives ONLY in `transactions` — without this ledger, expunging an
-  /// uncategorized row would refund it in the Budget summary. Credited on
-  /// every expunge (local `emptyTrash` and remote tombstones alike);
-  /// surfaced in the summary as historical spend. Persisted in the snapshot.
+  /// Retired expunge ledger (plan 02, deleted-is-gone revision): expunging
+  /// used to credit unassigned spend here so summaries kept it after the
+  /// row vanished. Deleted is now gone from every total, so nothing is
+  /// ever credited, and `load()` discards any legacy persisted value.
+  /// The property (and its snapshot field) stays for source/file
+  /// compatibility — views and digest builders still add it, now always
+  /// 0 for current stores.
   public private(set) var expungedUnassignedCents: Int = 0
   /// Structure clock + per-id delete clocks (plan 11): whole-month LWW for
   /// group/category membership/names/order/planned/hidden. Bumped on every
@@ -193,13 +194,13 @@ public final class BudgetStore: ObservableObject {
 
   /// Spend currently attributable to `categoryID` in this month's register
   /// (same exclusions as `bumpSpent`: transfers never bump, opening markers
-  /// never bump, split parents fan out per child; trashed rows keep their
-  /// folded spend, matching the summary). Used when a structure page
-  /// introduces an id this store has never seen.
+  /// never bump, split parents fan out per child, trashed rows excluded —
+  /// deleted is gone from spent exactly as from balances). Used when a
+  /// structure page introduces an id this store has never seen.
   private func foldedSpent(for categoryID: UUID) -> Int {
     var total = 0
     for tx in transactions {
-      guard tx.transferID == nil, !tx.isOpeningBalance else { continue }
+      guard tx.deletedAt == nil, tx.transferID == nil, !tx.isOpeningBalance else { continue }
       if let splits = tx.splits, !splits.isEmpty {
         for child in splits where child.categoryID == categoryID {
           total += child.amountCents
@@ -431,8 +432,9 @@ public final class BudgetStore: ObservableObject {
   }
 
   /// Whether any stored row references a category (directly or as a
-  /// split child). Counts trashed rows too — derived balances include
-  /// them, so they are exactly what the income-boundary guards protect.
+  /// split child). Counts trashed rows too — they can be restored into
+  /// spent and derived balances, so they are exactly what the
+  /// income-boundary guards protect.
   private func categoryHasTransactions(_ id: UUID) -> Bool {
     transactions.contains { tx in
       tx.categoryID == id || (tx.splits ?? []).contains { $0.categoryID == id }
@@ -818,13 +820,16 @@ public final class BudgetStore: ObservableObject {
   }
 
   /// Fold one row into its category (spent rule, plan 04/08): transfers never
-  /// bump (movement, not spend) and opening-balance markers never bump (the
-  /// starting balance is the baseline, not spend). Split parents fan out
-  /// per child category (plan 08 §3.2) instead of bumping the parent row.
-  /// Unknown categories no-op, like the original `addTransaction` inline
-  /// logic this replaces.
+  /// bump (movement, not spend), opening-balance markers never bump (the
+  /// starting balance is the baseline, not spend), and trashed rows never
+  /// bump (deleted is gone: trash reverses the fold with sign −1 on the
+  /// still-alive copy, restore re-folds the restored copy — the liveness
+  /// guard makes remote old→new deltas converge the same way). Split
+  /// parents fan out per child category (plan 08 §3.2) instead of bumping
+  /// the parent row. Unknown categories no-op, like the original
+  /// `addTransaction` inline logic this replaces.
   private func bumpSpent(for tx: BudgetTransaction, sign: Int) {
-    guard tx.transferID == nil, !tx.isOpeningBalance else { return }
+    guard tx.deletedAt == nil, tx.transferID == nil, !tx.isOpeningBalance else { return }
     if let splits = tx.splits, !splits.isEmpty {
       for child in splits {
         if let categoryID = child.categoryID {
@@ -1030,8 +1035,9 @@ public final class BudgetStore: ObservableObject {
   }
 
   /// Register header totals over ALIVE transactions only (trash lives on its
-  /// own screen). Spent accounting is historical: trashing never refunds
-  /// `spent`, so flags cannot move any budget total. Net-outflow signing
+  /// own screen). Cleared flags never move any total; trashing does —
+  /// the row leaves spent and derived balances until restored (deleted
+  /// is gone). Net-outflow signing
   /// matches the section totals: income credits negative and
   /// opening-balance markers contribute 0, so a $100 starting balance
   /// never reads as $100 of pending spend.
@@ -1078,10 +1084,12 @@ public final class BudgetStore: ObservableObject {
   /// Already-trashed or unknown ids are a no-op. Trash-time doubles as the
   /// mutation clock and advances monotonically (see `updateTransaction`).
   ///
-  /// Folded spend stays historical (never unbumped): the Budget summary
-  /// keeps it, while the Insights pace curve excludes trashed rows — the
-  /// third documented divergence (`curve.last + trashedSpend ==
-  /// summarySpent`, see `Insights.swift`).
+  /// Deleted is gone: trashing reverses the row everywhere at once —
+  /// categorized spend is unbumped here, unassigned spend drops out of
+  /// the summary (alive-only), and derived balances already exclude
+  /// trashed rows. Restoring re-folds/re-debits; expunging afterwards
+  /// moves nothing further. The Insights pace curve therefore agrees
+  /// with the summary on trashed rows (see `Insights.swift`).
   ///
   /// Transfer pairs trash atomically (cubic PR #11): trashing one leg trashes
   /// the partner in the same write, so `emptyTrash`/expunge can never strand
@@ -1097,6 +1105,9 @@ public final class BudgetStore: ObservableObject {
     var writes: [(change: OutboxChange, monthKey: String)] = []
     for i in targets {
       guard transactions[i].deletedAt == nil else { continue }
+      // Reverse the fold while the copy is still alive (`bumpSpent`
+      // refuses trashed rows by design).
+      bumpSpent(for: transactions[i], sign: -1)
       var next = transactions[i]
       next.deletedAt = max(Date(), next.updatedAt.addingTimeInterval(0.001))
       next.updatedAt = next.deletedAt!
@@ -1129,6 +1140,8 @@ public final class BudgetStore: ObservableObject {
       next.deletedAt = nil
       next.updatedAt = max(Date(), next.updatedAt.addingTimeInterval(0.001))
       transactions[i] = next
+      // Re-fold the restored (alive) copy — inverse of trash.
+      bumpSpent(for: next, sign: +1)
       indexUpsert(next)
       writes.append((.transaction(next), month.monthKey))
     }
@@ -1179,6 +1192,8 @@ public final class BudgetStore: ObservableObject {
       for i in chunk {
         if trash {
           guard txs[i].deletedAt == nil else { continue }
+          // Reverse the fold on the still-alive copy (see `trashTransaction`).
+          bumpSpent(for: txs[i], sign: -1)
           var next = txs[i]
           next.deletedAt = max(Date(), next.updatedAt.addingTimeInterval(0.001))
           next.updatedAt = next.deletedAt!
@@ -1191,6 +1206,8 @@ public final class BudgetStore: ObservableObject {
           next.deletedAt = nil
           next.updatedAt = max(Date(), next.updatedAt.addingTimeInterval(0.001))
           txs[i] = next
+          // Re-fold the restored (alive) copy.
+          bumpSpent(for: next, sign: +1)
           indexUpsert(next)
           writes.append((.transaction(next), month.monthKey))
         }
@@ -1454,10 +1471,9 @@ public final class BudgetStore: ObservableObject {
   /// Permanently remove every trashed transaction. Each removal enqueues a
   /// `.deleteTransaction` tombstone write (no-op when the trash is empty).
   /// One outbox batch + one snapshot write no matter the trash size.
-  /// `spent` is historical and untouched — emptying the trash cannot move
-  /// any budget total (documented divergence: the web register stops
-  /// counting tombstoned rows, iOS keeps the historical spent; unassigned
-  /// spend is preserved via `expungedUnassignedCents`).
+  /// These rows already left spent and derived balances at trash time
+  /// (deleted is gone), so emptying the trash moves no total — it only
+  /// makes the removal permanent and un-restorable.
   public func emptyTrash() {
     let trashed = transactions.filter { !isAlive($0) }
     guard !trashed.isEmpty else { return }
@@ -1468,34 +1484,26 @@ public final class BudgetStore: ObservableObject {
     persistSnapshot()
   }
 
-  /// Drop the row for `id`, recording the tombstone and crediting any
-  /// unassigned spend to the expunge ledger (its only source is the row).
-  /// Opening-balance markers are never spend, and transfer legs are movement
-  /// rather than spend (cubic PR #11) — neither credits the ledger, so a
-  /// partially applied or malformed single leg can never inflate the summary.
-  /// A transfer pair expunges as one unit: the partner leg cascades in the
-  /// same call (terminates — the partner points back at the removed row).
-  /// Returns true when state mutated (row removed and/or tombstone
-  /// recorded). Shared by local `emptyTrash` and remote tombstone apply so
-  /// both paths preserve historical totals identically.
+  /// Drop the row for `id`, recording the tombstone and reversing its
+  /// fold if it was still alive (a trashed row was already reversed at
+  /// trash time; `bumpSpent` refuses trashed/system rows, so opening
+  /// markers and transfer legs — never spend — stay untouched here too,
+  /// and a partially applied single leg can never move the summary).
+  /// Unassigned spend needs no ledger credit: it lived only in the row,
+  /// and `totalSpentIncludingUnassigned` sums alive rows, so removal
+  /// removes it. A transfer pair expunges as one unit: the partner leg
+  /// cascades in the same call (terminates — the partner points back at
+  /// the removed row). Returns true when state mutated (row removed
+  /// and/or tombstone recorded). Shared by local `emptyTrash`, local
+  /// permanent delete, and remote tombstone apply so both paths remove
+  /// totals identically.
   @discardableResult
   private func expunge(id: UUID, at: Date) -> Bool {
     var mutated = false
     if let idx = transactions.firstIndex(where: { $0.id == id }) {
       let tx = transactions[idx]
       let partnerID = tx.transferID
-      if !tx.isOpeningBalance && tx.transferID == nil {
-        if tx.isSplit {
-          // Only nil-category children rode outside category `spent`;
-          // crediting the full parent would double-count categorized
-          // children (their spent stays folded) in the summary.
-          expungedUnassignedCents += (tx.splits ?? [])
-            .filter { $0.categoryID == nil }
-            .map(\.amountCents).reduce(0, +)
-        } else if tx.categoryID == nil {
-          expungedUnassignedCents += tx.amountCents
-        }
-      }
+      bumpSpent(for: tx, sign: -1)
       // Plan 02 §5: a permanently removed bank row keeps its fid in the
       // deleted ledger, so future imports stay excluded unless the user
       // opts into Re-import deleted.
@@ -2212,9 +2220,13 @@ public final class BudgetStore: ObservableObject {
   }
 
   /// Derived balance (plan 04 §3): `startingBalance − Σ month spend` over
-  /// linked rows, with transfer legs signed (out positive, in negative).
-  /// Opening entries are markers, never deltas. `nil` for unknown or deleted
-  /// accounts. Never stored — same rule as category leftovers.
+  /// linked ALIVE rows, with transfer legs signed (out positive, in
+  /// negative). Opening entries are markers, never deltas. `nil` for
+  /// unknown or deleted accounts. Never stored — same rule as category
+  /// leftovers. Trashed rows are excluded here and from category/unassigned
+  /// `spent` alike (see `trashTransaction`): trashing refunds the wallet
+  /// and the envelope at once, restoring re-applies both, and emptying
+  /// the trash moves nothing further (the row was already out).
   ///
   /// Income rows credit the account (beginner lens #26): manual income
   /// rides as a POSITIVE amount in an income-group category (plan 05), so
@@ -2227,11 +2239,11 @@ public final class BudgetStore: ObservableObject {
     let incomeIDs = incomeCategoryIDs(in: month)
     var balance = acct.startingBalance
     for tx in transactions
-    where tx.accountID == accountID && !tx.isOpeningBalance {
+    where tx.accountID == accountID && !tx.isOpeningBalance && tx.isAlive {
       if tx.isSplit {
-        // Slice-aware (mirrors `registerSliceAmounts`, minus its liveness
-        // filter — balances count trashed rows): income slices credit,
-        // expense slices debit, whatever the parent's sign convention.
+        // Slice-aware (mirrors `registerSliceAmounts`): income slices
+        // credit, expense slices debit, whatever the parent's sign
+        // convention. Trashed parents never reach here (`isAlive` above).
         for child in tx.splits ?? [] {
           if let cid = child.categoryID, incomeIDs.contains(cid) {
             balance += abs(child.amountCents)
@@ -2251,10 +2263,11 @@ public final class BudgetStore: ObservableObject {
   /// Permanently remove ONE ordinary row (beginner-lens Undo, #26): the
   /// single-row counterpart of `emptyTrash`, sharing its expunge path so
   /// local and remote applies converge identically (tombstone + delete
-  /// envelope, unassigned spend credited to the expunge ledger, category
-  /// spent left historical). Because the row leaves `transactions`, the
-  /// derived wallet balance reverses — unlike `trashTransaction`, which
-  /// only hides the row and deliberately keeps it in every total.
+  /// envelope; the row's fold reverses). Expunging an ALIVE row removes
+  /// it from `transactions`, so both the derived wallet balance and
+  /// category/unassigned spent reverse here; a TRASHED row was already
+  /// excluded by `trashTransaction`, so expunge (via `emptyTrash`)
+  /// moves no total further.
   /// Opening markers and transfer legs are refused (pairs expunge whole
   /// via `emptyTrash` only); unknown/expunged ids are a no-op.
   public func expungeTransaction(id: UUID) {
@@ -3597,7 +3610,8 @@ public final class BudgetStore: ObservableObject {
   ///   and clears the tombstone. Concurrent clear/trash/restore therefore
   ///   converge deterministically on both devices.
   /// - `.deleteTransaction` records a tombstone and drops the row (idempotent;
-  ///   `spent` is historical and untouched — flags never move totals).
+  ///   an alive row's fold reverses on the way out — deleted is gone;
+  ///   cleared flags alone never move totals).
   /// - `.structure` adopts the whole-month payload when newer than
   ///   `structureVersion` (ties keep stored), preserving local `spent` by id
   ///   and filtering tombstoned ids — same idempotent contract as above.
@@ -3814,7 +3828,7 @@ public final class BudgetStore: ObservableObject {
       // delayed older delete must never erase a newer edit or restore) —
       // ignore it without recording, so the concurrent newer version is not
       // clobbered when it arrives. Otherwise drop the row via `expunge`
-      // (tombstone recorded, unassigned spend preserved).
+      // (tombstone recorded; its fold reverses — deleted is gone).
       if let idx = batchLookup(id: id, hint: &indexHint) {
         guard at > transactions[idx].updatedAt else { return false }
       }
@@ -4648,7 +4662,11 @@ public final class BudgetStore: ObservableObject {
       month = snapshot.month
       transactions = snapshot.transactions
       tombstones = snapshot.tombstones
-      expungedUnassignedCents = snapshot.expungedUnassignedCents
+      // Deleted-is-gone migration: the legacy expunge ledger preserved
+      // expunged unassigned spend in summaries; that spend is now gone,
+      // so the persisted value is deliberately discarded (decoded for
+      // file compatibility, never surfaced again).
+      expungedUnassignedCents = 0
       expectations = snapshot.expectations
       fundStates = snapshot.fundStates
       fundAssignments = snapshot.fundAssignments
