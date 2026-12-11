@@ -1452,6 +1452,10 @@ private struct BeginnerOnboardingView: View {
       VStack(spacing: 8) {
         ForEach(BeginnerOnboardingScenario.allCases) { scenario in
           let isSelected = scenario == scenarioChoice
+          // Sentence-terminate titles missing final punctuation (row 3)
+          // so the folded-in caption reads as its own sentence.
+          let labelTitle =
+            scenario.title.hasSuffix(".") ? scenario.title : "\(scenario.title)."
           Button {
             scenarioChoice = scenario
             beginnerAnnounce(
@@ -1493,7 +1497,7 @@ private struct BeginnerOnboardingView: View {
                 .stroke(isSelected ? Color.beginnerAccent : Color.clear, lineWidth: 2))
           }
           .buttonStyle(.plain)
-          .accessibilityLabel("\(scenario.title) \(scenario.caption)")
+          .accessibilityLabel("\(labelTitle) \(scenario.caption)")
           .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         }
       }
@@ -2417,13 +2421,14 @@ private struct BeginnerAddWalletSheet: View {
               .fixedSize(horizontal: false, vertical: true)
           }
 
-          Button("Add wallet") { addWallet() }
-            .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-            .font(.subheadline.bold())
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 52)
-            .disabled(balanceCents == nil)
+          Button { addWallet() } label: {
+            Text("Add wallet")
+              .font(.subheadline.bold())
+              .frame(maxWidth: .infinity, minHeight: 38)
+          }
+          .buttonStyle(.borderedProminent)
+          .tint(Color.beginnerAccentFill)
+          .disabled(balanceCents == nil)
 
           Button("Cancel") { dismiss() }
             .font(.footnote)
@@ -2480,15 +2485,16 @@ private struct BeginnerGraduateSheet: View {
             .foregroundStyle(Color.beginnerMuted)
             .fixedSize(horizontal: false, vertical: true)
 
-          Button("Switch to full version") {
+          Button {
             dismiss()
             onConfirm()
+          } label: {
+            Text("Switch to full version")
+              .font(.subheadline.bold())
+              .frame(maxWidth: .infinity, minHeight: 38)
           }
           .buttonStyle(.borderedProminent)
-        .tint(Color.beginnerAccentFill)
-          .font(.subheadline.bold())
-          .frame(maxWidth: .infinity)
-          .frame(minHeight: 52)
+          .tint(Color.beginnerAccentFill)
 
           Button("Stay in Beginner") { dismiss() }
             .font(.subheadline.bold())
