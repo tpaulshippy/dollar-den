@@ -82,13 +82,18 @@ final class QueryEngineTests: XCTestCase {
     let checkPool: [String?] = [nil, nil, "00123", "42", "7", "10.00"]
     var rng = LCG(state: 0x9E3779B97F4A7C15)
     // 300 rows: deterministic spread of payees/notes/checks/amounts/dates/
-    // cleared/trash/splits/transfers/unassigned.
+    // cleared/trash/splits/transfers/unassigned. Seeded via the batch add
+    // (same per-row mutation, ONE snapshot persist instead of 300 full-file
+    // rewrites — sequential adds dominated this test's runtime). The forced
+    // cleared rows are preset on the row; trash still applies per row after.
+    var seeded: [BudgetTransaction] = []
+    seeded.reserveCapacity(300)
     for i in 0..<300 {
       let payee = payeePool[rng.next(payeePool.count)]
       let note = notePool[rng.next(notePool.count)]
       let check = checkPool[rng.next(checkPool.count)]
       let centsChoices = [250, 1000, 1050, 9999, 42, 12345]
-      let tx = BudgetTransaction(
+      var tx = BudgetTransaction(
         date: day(rng.next(61) - 45, base: base, calendar: calendar),
         payee: payee,
         categoryID: [foodID, funID, nil][rng.next(3)],
@@ -96,13 +101,15 @@ final class QueryEngineTests: XCTestCase {
         note: note, checkNumber: check,
         cleared: rng.next(2) == 0,
         accountID: [nil, accounts[0].id, accounts[1].id][rng.next(3)])
-      await store.addTransaction(tx)
       if i % 37 == 0 {
-        await store.setCleared(id: tx.id, cleared: true)
+        tx.cleared = true
       }
-      if i % 41 == 0 {
-        await store.trashTransaction(id: tx.id)
-      }
+      seeded.append(tx)
+    }
+    let seededCount = await store.addTransactions(seeded)
+    XCTAssertEqual(seededCount, 300)
+    for i in stride(from: 0, to: 300, by: 41) {
+      await store.trashTransaction(id: seeded[i].id)
     }
     // Splits on a few rows (two children, one unassigned).
     let aliveForSplit = await store.aliveTransactions
@@ -379,13 +386,15 @@ final class QueryEngineTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: dir) }
     let (month, foodID, funID) = spendMonth()
     let (store, outbox) = try await seedStore(dir: dir, month: month)
-    var ids: [UUID] = []
-    for i in 0..<250 {
-      let tx = BudgetTransaction(
+    // Batch-seeded (one snapshot persist): per-row adds dominated this test
+    // without exercising the bulk ops under test.
+    let rows = (0..<250).map { i in
+      BudgetTransaction(
         payee: "Bulk \(i)", categoryID: foodID, amountCents: 100 + i, note: "n\(i)")
-      await store.addTransaction(tx)
-      ids.append(tx.id)
     }
+    let seededCount = await store.addTransactions(rows)
+    XCTAssertEqual(seededCount, 250)
+    let ids = rows.map(\.id)
     // Recategorize 250 (> 200-cap → chunked): spent moves exactly.
     let foodBefore = await store.month.groups.flatMap(\.categories)
       .first(where: { $0.id == foodID })!.spent
@@ -1006,13 +1015,15 @@ final class QueryEngineTests: XCTestCase {
       defer { try? FileManager.default.removeItem(at: dir) }
       let (month, foodID, _) = spendMonth()
       let (store, _) = try await seedStore(dir: dir, month: month)
-      var ids: [UUID] = []
-      for i in 0..<n {
-        let tx = BudgetTransaction(
+      // Batch-seeded (one snapshot persist per n): per-row adds dominated
+      // this test without exercising the chunk boundaries under test.
+      let rows = (0..<n).map { i in
+        BudgetTransaction(
           payee: "Bulk \(i)", categoryID: foodID, amountCents: 100 + i)
-        await store.addTransaction(tx)
-        ids.append(tx.id)
       }
+      let seededCount = await store.addTransactions(rows)
+      XCTAssertEqual(seededCount, n)
+      let ids = rows.map(\.id)
       // Every row moves exactly once across the 200-cap chunks, and undo
       // restores every row.
       let undo = await store.bulkDelete(ids: ids)
@@ -1024,6 +1035,42 @@ final class QueryEngineTests: XCTestCase {
       let aliveCount = await store.aliveTransactions.count
       XCTAssertEqual(aliveCount, n, "n=\(n)")
     }
+  }
+
+  /// Batch add mirrors single-add semantics (payee canonicalization +
+  /// sidecar, spent bump, invalid rows skipped) with one persisted write:
+  /// a reopened store over the same directory sees the valid row only.
+  func testBatchAddTransactionsPersistsAndSkipsInvalid() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (month, foodID, _) = spendMonth()
+    let (store, outbox) = try await seedStore(dir: dir, month: month)
+    let valid = BudgetTransaction(
+      payee: "Batch Shop", categoryID: foodID, amountCents: 1234)
+    let invalid = BudgetTransaction(
+      payee: "Batch Bad", categoryID: foodID, amountCents: -1)
+    let added = await store.addTransactions([valid, invalid])
+    XCTAssertEqual(added, 1)
+    let foodSpent = await store.month.groups.flatMap(\.categories)
+      .first(where: { $0.id == foodID })!.spent
+    XCTAssertEqual(foodSpent, 1234)
+    let aliveIDs = await store.aliveTransactions.map(\.id)
+    XCTAssertEqual(aliveIDs, [valid.id])
+    let payees = await store.payees
+    XCTAssertTrue(payees.contains(where: { $0.name == "Batch Shop" }))
+    XCTAssertTrue(outbox.pending.contains {
+      if case .payee = $0 { return true }
+      return false
+    })
+    let reopened = await BudgetStore(
+      monthKey: month.monthKey, directory: dir, outbox: outbox)
+    let reopenedIDs = await reopened.aliveTransactions.map(\.id)
+    XCTAssertEqual(reopenedIDs, [valid.id])
+    // A batch of only-invalid rows is a no-op: nothing added or enqueued.
+    let pendingBefore = outbox.pending.count
+    let addedInvalid = await store.addTransactions([invalid])
+    XCTAssertEqual(addedInvalid, 0)
+    XCTAssertEqual(outbox.pending.count, pendingBefore)
   }
 
   func testBulkRecategorizeSpentRoundTripWithSplitsAndTransfers() async throws {
