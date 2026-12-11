@@ -679,11 +679,13 @@ public final class BudgetStore: ObservableObject {
     let clock = Date()
     for row in rows {
       guard row.amountCents != 0 else { continue }
+      let effectiveAccountID =
+        row.accountID.flatMap { account(id: $0)?.id } ?? accountID
       var tx = BudgetTransaction(
         date: row.date, payee: row.payee, amountCents: row.amountCents,
         note: ImportDedupe.noteWithFID(memo: row.memo, fid: row.financialID),
         checkNumber: row.checkNumber,
-        importedName: row.payee, accountID: accountID,
+        importedName: row.payee, accountID: effectiveAccountID,
         updatedAt: clock)
       let cars = preparePayeeLink(for: &tx, fillCategory: true, clock: tx.updatedAt)
       sidecars.append(contentsOf: cars)
@@ -2204,6 +2206,78 @@ public final class BudgetStore: ObservableObject {
   /// Open accounts (default list; closed rows live under their own section).
   public var openAccounts: [Account] {
     accounts.filter { !$0.tombstone && $0.closedAt == nil }
+  }
+
+  /// Resolve a pay-stub distribution hint (e.g. "Checking ****1234") to
+  /// one open account, by priority tiers: nickname (whole-word phrase
+  /// contained in the hint — never reverse-substring, so a "Savings
+  /// goal" checking account can't steal a "Savings" hint), subtype
+  /// word, then institution. An ambiguous tier falls through to the
+  /// next; the account is returned only when some tier is unambiguous.
+  /// Blank/nil hints resolve to nil (the import flow's account wins
+  /// then). The hint's last-4 cannot be matched — accounts store no
+  /// account number — so a wrong-but-unique resolution is corrected
+  /// via the preview caption / Fix picker.
+  public func resolveAccount(forImportHint hint: String?) -> UUID? {
+    func normalize(_ s: String) -> String {
+      var t = s.lowercased()
+      if let re = try? NSRegularExpression(pattern: #"\d+"#) {
+        let ns = t as NSString
+        t = re.stringByReplacingMatches(
+          in: t, range: NSRange(location: 0, length: ns.length), withTemplate: " ")
+      }
+      t = t.replacingOccurrences(of: "*", with: " ")
+      return t.components(separatedBy: CharacterSet.alphanumerics.inverted)
+        .joined(separator: " ")
+        .split(separator: " ").joined(separator: " ")
+    }
+    guard let hint, !hint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { return nil }
+    let normHint = normalize(hint)
+    guard !normHint.isEmpty else { return nil }
+    let open = openAccounts
+    let hintWordList = normHint.split(separator: " ").map(String.init)
+    func containsPhrase(_ phrase: [String], in list: [String]) -> Bool {
+      guard !phrase.isEmpty, phrase.count <= list.count else { return false }
+      return (0...(list.count - phrase.count)).contains { start in
+        Array(list[start..<(start + phrase.count)]) == phrase
+      }
+    }
+    // (a) Nickname match: the nickname's words appear contiguously in
+    // the hint. Ambiguity falls through to the next tier.
+    let nicknameTier = open.filter { acct in
+      let nickWords = normalize(acct.nickname).split(separator: " ").map(String.init)
+      return containsPhrase(nickWords, in: hintWordList)
+    }
+    if nicknameTier.count == 1 {
+      return nicknameTier[0].id
+    }
+    // (b) Subtype word.
+    let hintWords = Set(hintWordList)
+    var wanted: Set<BankingSubtype> = []
+    if hintWords.contains("checking") { wanted.insert(.checking) }
+    if hintWords.contains("savings") || hintWords.contains("saving") {
+      wanted.insert(.savings)
+    }
+    if normHint.contains("money market") { wanted.insert(.moneyMarket) }
+    if !wanted.isEmpty {
+      let subtypeTier = open.filter { acct in
+        guard let subtype = acct.subtype else { return false }
+        return wanted.contains(subtype)
+      }
+      if subtypeTier.count == 1 {
+        return subtypeTier[0].id
+      }
+    }
+    // (c) Institution name as a whole-word phrase in the hint.
+    let institutionTier = open.filter { acct in
+      let instWords = normalize(acct.institutionName).split(separator: " ").map(String.init)
+      return containsPhrase(instWords, in: hintWordList)
+    }
+    if institutionTier.count == 1 {
+      return institutionTier[0].id
+    }
+    return nil
   }
 
   /// Closed (reopenable) accounts.

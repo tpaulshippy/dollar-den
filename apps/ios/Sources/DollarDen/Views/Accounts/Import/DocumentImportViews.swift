@@ -145,7 +145,9 @@ public struct DocumentReconciliationPanel: View {
     case .statement:
       return "Here's what the statement says, and whether the rows add up."
     case .paystub:
-      return "One paycheck, as read from the document."
+      return result.rows.count > 1
+        ? "One paycheck split across accounts, as read from the document."
+        : "One paycheck, as read from the document."
     case .activityList:
       return "Activity as it appeared on screen."
     case .unknown:
@@ -378,6 +380,7 @@ func copyTextToPasteboard(_ text: String) {
 /// reclassifies after saving.
 public struct ImportedRowEditSheet: View {
   public var row: ImportedRow
+  public var accounts: [Account]
   public var onSave: (ImportedRow) -> Void
   @Environment(\.dismiss) private var dismiss
 
@@ -385,6 +388,16 @@ public struct ImportedRowEditSheet: View {
   @State private var date: Date
   @State private var amountText: String
   @State private var isMoneyIn: Bool
+  @State private var selectedAccountID: UUID?
+  /// Initial picker selection for a hinted leg: the row's account when
+  /// it is among `accounts`, else the first account.
+  private let initialSelectedAccountID: UUID?
+
+  /// The deposit-account picker only applies to a hinted leg when the
+  /// caller supplied accounts to choose from.
+  private var showsDepositAccountPicker: Bool {
+    row.accountHint != nil && !accounts.isEmpty
+  }
 
   private enum Field {
     case payee, amount
@@ -399,6 +412,7 @@ public struct ImportedRowEditSheet: View {
       || CSVParser.dayPrecision(date) != CSVParser.dayPrecision(row.date)
       || amountCents != abs(row.amountCents)
       || isMoneyIn != (row.amountCents < 0)
+      || (showsDepositAccountPicker && selectedAccountID != initialSelectedAccountID)
   }
 
   /// The row exactly as read, shown read-only so clearing a field never
@@ -409,14 +423,24 @@ public struct ImportedRowEditSheet: View {
       + "\(row.date.formatted(.dateTime.month(.abbreviated).day().year()))"
   }
 
-  public init(row: ImportedRow, onSave: @escaping (ImportedRow) -> Void) {
+  public init(
+    row: ImportedRow, accounts: [Account] = [],
+    onSave: @escaping (ImportedRow) -> Void
+  ) {
     self.row = row
+    self.accounts = accounts
     self.onSave = onSave
     _payee = State(initialValue: row.payee)
     _date = State(initialValue: row.date)
     _amountText = State(initialValue: dollarsText(cents: abs(row.amountCents)))
     // Imported rows are signed: negative = money in, positive = money out.
     _isMoneyIn = State(initialValue: row.amountCents < 0)
+    // Keep the row's own account even when it is not in `accounts`
+    // (closed mid-flow): the picker then shows no selection instead
+    // of silently re-routing an amount-only fix to the first account.
+    let initialAccountID = row.accountID ?? accounts.first?.id
+    initialSelectedAccountID = initialAccountID
+    _selectedAccountID = State(initialValue: initialAccountID)
   }
 
   private var amountCents: Int? {
@@ -468,6 +492,19 @@ public struct ImportedRowEditSheet: View {
             .font(.footnote)
             .foregroundStyle(.secondary)
         }
+        if showsDepositAccountPicker, let hint = row.accountHint {
+          Section("Deposit account") {
+            Picker("Account", selection: $selectedAccountID) {
+              ForEach(accounts) { acct in
+                Text(acct.nickname).tag(acct.id as UUID?)
+              }
+            }
+            .accessibilityLabel("Deposit account")
+            Text("The stub says: \(hint)")
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+          }
+        }
         Section {
           Text("Fix anything that was misread. We'll check this row against what you already have again, then you can import.")
             .font(.footnote)
@@ -516,6 +553,9 @@ public struct ImportedRowEditSheet: View {
     updated.payee = payee.trimmingCharacters(in: .whitespacesAndNewlines)
     updated.date = CSVParser.dayPrecision(date)
     updated.amountCents = isMoneyIn ? -cents : cents
+    if showsDepositAccountPicker {
+      updated.accountID = selectedAccountID
+    }
     onSave(updated)
     dismiss()
   }

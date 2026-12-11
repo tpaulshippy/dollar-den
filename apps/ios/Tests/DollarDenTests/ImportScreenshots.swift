@@ -65,6 +65,49 @@
         text: text)
     }
 
+    private func paystubSplitResult(
+      checkingAccountID: UUID? = nil, savingsAccountID: UUID? = nil
+    ) -> DocumentImportResult {
+      var checking = row(
+        13, "Acme Robotics Inc", -450_000,
+        memo: "Net pay · gross $8,000.00 · direct deposit to Checking ****1234")
+      checking.accountHint = "Checking ****1234"
+      checking.accountID = checkingAccountID
+      checking.financialID =
+        "paystub:2026-11-13:450000:acme robotics inc:checking1234"
+      var savings = row(
+        13, "Acme Robotics Inc", -150_000,
+        memo: "Net pay · gross $8,000.00 · direct deposit to Savings ****5678")
+      savings.accountHint = "Savings ****5678"
+      savings.accountID = savingsAccountID
+      savings.financialID =
+        "paystub:2026-11-13:150000:acme robotics inc:savings5678"
+      return DocumentImportResult(
+        kind: .paystub,
+        rows: [checking, savings],
+        checks: [
+          StatementCheck(
+            label: "Net pay is not more than gross pay",
+            printedCents: 800_000, parsedCents: 600_000, matches: true),
+          StatementCheck(
+            label: "Deposits add up to net pay",
+            printedCents: 600_000, parsedCents: 600_000, matches: true),
+        ],
+        notes: [
+          "If you import this stub again, we'll spot it by its pay date and each deposit amount, so nothing lands twice.",
+          "This stub splits net pay across 2 deposits — each row below is one deposit. Tap the pencil on a row to change its account if needed.",
+        ],
+        text: """
+          EMPLOYER: Acme Robotics Inc
+          PAY DATE: 11/13/2026
+          GROSS PAY $8,000.00
+          NET PAY $6,000.00
+          DIRECT DEPOSIT
+          Checking ****1234 $4,500.00
+          Savings ****5678 $1,500.00
+          """)
+    }
+
     private func paystubResult() -> DocumentImportResult {
       DocumentImportResult(
         kind: .paystub,
@@ -74,7 +117,7 @@
             label: "Net pay is not more than gross pay",
             printedCents: 800_000, parsedCents: 600_000, matches: true)
         ],
-        notes: ["Paystubs carry no bank id — re-importing the same stub is deduped by pay date and net amount."],
+        notes: ["If you import this stub again, we'll spot it by its pay date and net amount, so nothing lands twice."],
         text: "EMPLOYER: Acme Robotics Inc\nPAY DATE: 11/13/2026\nGROSS PAY $8,000.00\nNET PAY $6,000.00")
     }
 
@@ -111,11 +154,25 @@
       let ok = statementResult(mismatch: false)
       let bad = statementResult(mismatch: true)
 
+      let checkingAccount = Account(
+        kind: .banking, subtype: .checking, institutionName: "Acme Bank",
+        nickname: "Checking")
+      let savingsAccount = Account(
+        kind: .banking, subtype: .savings, institutionName: "Acme Bank",
+        nickname: "Savings")
+      let split = paystubSplitResult(
+        checkingAccountID: checkingAccount.id,
+        savingsAccountID: savingsAccount.id)
+
       // Dark first: a light `preferredColorScheme` poisons later renders.
       try png(
         card(DocumentReconciliationPanel(result: ok), background: Color.black)
           .environment(\.colorScheme, .dark),
         named: "reconcile-dark.png")
+      try png(
+        card(DocumentReconciliationPanel(result: split), background: Color.black)
+          .environment(\.colorScheme, .dark),
+        named: "paystub-split-dark.png")
       try png(
         card(DocumentReconciliationPanel(result: ok), background: Color.white)
           .preferredColorScheme(.light),
@@ -140,6 +197,13 @@
         card(DocumentReconciliationPanel(result: paystubResult()), background: Color.white)
           .preferredColorScheme(.light),
         named: "paystub-light.png")
+      try png(
+        card(DocumentReconciliationPanel(result: split), background: Color.white)
+          .preferredColorScheme(.light),
+        named: "paystub-split-light.png")
+      // No ImportedRowEditSheet shot: ImageRenderer cannot render Form
+      // controls offscreen (yellow placeholders), so the Fix sheet's
+      // deposit-account picker has no screenshot proof here.
     }
   }
 #endif

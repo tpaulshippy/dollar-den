@@ -138,7 +138,7 @@ public struct ImportFlowView: View {
           }
         #endif
         .sheet(item: $editingRow) { row in
-          ImportedRowEditSheet(row: row) { updated in
+          ImportedRowEditSheet(row: row, accounts: store.openAccounts) { updated in
             applyRowEdit(updated)
           }
         }
@@ -461,6 +461,11 @@ public struct ImportFlowView: View {
     case .fresh(let r), .reimportable(let r):
       let excluded = isExcluded(r)
       let inflow = r.amountCents < 0
+      let depositNickname: String? =
+        r.accountHint != nil
+        ? (r.accountID.flatMap { store.account(id: $0) } ?? account)?.nickname
+        : nil
+      let depositA11ySuffix = depositNickname.map { ", deposit account \($0)" } ?? ""
       HStack {
         Button {
           toggleExcluded(r)
@@ -483,6 +488,10 @@ public struct ImportFlowView: View {
             Text(r.payee).font(.subheadline).lineLimit(isDocumentImport ? 2 : 1)
             Text(String("\(r.date.formatted(.dateTime.month(.abbreviated).day())) · \(r.memo)".prefix(80)))
               .font(.caption).foregroundStyle(.secondary).lineLimit(isDocumentImport ? 2 : 1)
+            if r.accountHint != nil, let depositNickname {
+              Text("Deposit account: \(depositNickname)")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
           }
           Spacer()
           // Non-color inflow cue: "+" prefix (VoiceOver names income/spend).
@@ -492,7 +501,7 @@ public struct ImportFlowView: View {
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(r.payee), \(inflow ? "income" : "spending") of \(Money.string(cents: abs(r.amountCents))), \(excluded ? "excluded from" : "included in") this import")
+        .accessibilityLabel("\(r.payee), \(inflow ? "income" : "spending") of \(Money.string(cents: abs(r.amountCents)))\(depositA11ySuffix), \(excluded ? "excluded from" : "included in") this import")
         if isDocumentImport {
           Button {
             editingRow = r
@@ -504,14 +513,22 @@ public struct ImportFlowView: View {
           .buttonStyle(.plain)
           .foregroundStyle(.secondary)
           .accessibilityLabel("Fix \(r.payee)")
-          .accessibilityHint("Fix the name, amount, or date before importing")
+          .accessibilityHint(
+            r.accountHint != nil
+              ? "Fix the name, amount, date, or deposit account before importing"
+              : "Fix the name, amount, or date before importing")
         }
       }
       // Document rows keep the edit button reachable on its own; other
       // imports keep the single combined element they have today.
       .accessibilityElement(children: isDocumentImport ? .contain : .combine)
-      .accessibilityLabel("\(r.payee), \(inflow ? "income" : "spending") of \(Money.string(cents: abs(r.amountCents))), \(excluded ? "excluded from" : "included in") this import")
+      .accessibilityLabel("\(r.payee), \(inflow ? "income" : "spending") of \(Money.string(cents: abs(r.amountCents)))\(depositA11ySuffix), \(excluded ? "excluded from" : "included in") this import")
     case .duplicate(let r, let reason):
+      let depositNickname: String? =
+        r.accountHint != nil
+        ? (r.accountID.flatMap { store.account(id: $0) } ?? account)?.nickname
+        : nil
+      let depositA11ySuffix = depositNickname.map { ", deposit account \($0)" } ?? ""
       HStack {
         Image(systemName: "minus.circle").foregroundStyle(.secondary)
         HStack(spacing: 8) {
@@ -520,6 +537,10 @@ public struct ImportFlowView: View {
               .lineLimit(isDocumentImport ? 2 : 1)
             Text(reason).font(.caption).foregroundStyle(.secondary)
               .lineLimit(isDocumentImport ? 2 : 1)
+            if r.accountHint != nil, let depositNickname {
+              Text("Deposit account: \(depositNickname)")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
           }
           Spacer()
           Text(Money.string(cents: abs(r.amountCents)))
@@ -527,7 +548,7 @@ public struct ImportFlowView: View {
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(r.payee), \(Money.string(cents: abs(r.amountCents))), skipped: \(reason)")
+        .accessibilityLabel("\(r.payee), \(Money.string(cents: abs(r.amountCents)))\(depositA11ySuffix), skipped: \(reason)")
         // A row misread *into* a duplicate is exactly the row that needs
         // fixing; applyRowEdit reclassifies it after the save.
         if isDocumentImport {
@@ -541,11 +562,14 @@ public struct ImportFlowView: View {
           .buttonStyle(.plain)
           .foregroundStyle(.secondary)
           .accessibilityLabel("Fix \(r.payee)")
-          .accessibilityHint("Fix the name, amount, or date — this row was read as a duplicate")
+          .accessibilityHint(
+            r.accountHint != nil
+              ? "Fix the name, amount, date, or deposit account — this row was read as a duplicate"
+              : "Fix the name, amount, or date — this row was read as a duplicate")
         }
       }
       .accessibilityElement(children: isDocumentImport ? .contain : .combine)
-      .accessibilityLabel("\(r.payee), \(Money.string(cents: abs(r.amountCents))), skipped: \(reason)")
+      .accessibilityLabel("\(r.payee), \(Money.string(cents: abs(r.amountCents)))\(depositA11ySuffix), skipped: \(reason)")
     }
   }
 
@@ -729,6 +753,12 @@ public struct ImportFlowView: View {
         case .success(let result):
           self.documentResult = result
           self.rows = result.rows
+          for i in self.rows.indices
+          where self.rows[i].accountHint != nil && self.rows[i].accountID == nil {
+            self.rows[i].accountID =
+              self.store.resolveAccount(forImportHint: self.rows[i].accountHint)
+              ?? self.accountID
+          }
           self.reclassify()
           if self.rows.isEmpty {
             self.announceToVoiceOver("Reading finished. No transactions found in that document.")
@@ -822,10 +852,50 @@ public struct ImportFlowView: View {
   }
 
   private func reclassify() {
-    let deleted = DeletedFIDStore.load(forAccount: accountID)
-    decisions = ImportDedupe.classify(
-      rows, existing: store.transactions.filter { $0.accountID == accountID },
-      deletedFIDs: deleted, allowReimportDeleted: allowReimportDeleted)
+    // Group by effective account (a hinted leg's resolved account, else
+    // this flow's account) so each leg dedupes against its own account;
+    // merge back in original row order.
+    var groups: [UUID: [Int]] = [:]
+    for (idx, row) in rows.enumerated() {
+      let effective = row.accountID.flatMap { store.account(id: $0)?.id } ?? accountID
+      groups[effective, default: []].append(idx)
+    }
+    var decisionsByIndex: [Int: ImportDecision] = [:]
+    for (effective, indices) in groups {
+      let groupRows = indices.map { rows[$0] }
+      let classified = ImportDedupe.classify(
+        groupRows,
+        existing: store.transactions.filter { $0.accountID == effective },
+        deletedFIDs: DeletedFIDStore.load(forAccount: effective),
+        allowReimportDeleted: allowReimportDeleted)
+      for (pos, idx) in indices.enumerated() {
+        decisionsByIndex[idx] = classified[pos]
+      }
+    }
+    decisions = rows.indices.compactMap { decisionsByIndex[$0] }
+    // A hinted leg's fid does not encode its account: if it was Fixed
+    // into another account on first import (or resolution changed
+    // since), the per-account classify above can't see the existing
+    // row and would import it fresh — double-counting the deposit.
+    // Exact fids of hinted legs are therefore also checked globally.
+    let (globalLive, globalDeleted) = ImportDedupe.allAccountFIDs(
+      in: store.transactions, deletedRaw: DeletedFIDStore.load())
+    for idx in rows.indices where idx < decisions.count {
+      guard rows[idx].accountHint != nil,
+        let fid = rows[idx].financialID, !fid.isEmpty
+      else { continue }
+      switch decisions[idx] {
+      case .fresh(let r), .reimportable(let r):
+        if globalLive.contains(fid) {
+          decisions[idx] = .duplicate(r, reason: "Already imported")
+        } else if !allowReimportDeleted, globalDeleted.contains(fid) {
+          decisions[idx] = .duplicate(
+            r, reason: "Deleted earlier — enable Re-import deleted to restore")
+        }
+      case .duplicate:
+        continue
+      }
+    }
   }
 
   private func commit() {

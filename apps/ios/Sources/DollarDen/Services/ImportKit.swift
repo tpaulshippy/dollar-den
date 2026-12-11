@@ -26,6 +26,15 @@ public struct ImportedRow: Equatable, Identifiable {
   /// would otherwise share one fid and dedupe the whole file.
   public var financialID: String?
   public var checkNumber: String?
+  /// Sanitized distribution label from the document (e.g. "Checking
+  /// ****1234") for one leg of a split paycheck. Never a full account
+  /// number — digit runs of 5+ are masked by the parser before this is
+  /// set. Nil for ordinary rows.
+  public var accountHint: String?
+  /// Target account for commit, set by the import flow (or the Fix
+  /// sheet) when a hinted leg resolves to a specific account. Nil =
+  /// the import flow's account (`commitImportedTransactions` parameter).
+  public var accountID: UUID?
 
   /// Bank placeholder ids that carry no identity (uppercased, trimmed).
   public static let placeholderFIDs: Set<String> = [
@@ -34,13 +43,16 @@ public struct ImportedRow: Equatable, Identifiable {
 
   public init(
     id: UUID = UUID(), date: Date, payee: String, amountCents: Int,
-    memo: String = "", financialID: String? = nil, checkNumber: String? = nil
+    memo: String = "", financialID: String? = nil, checkNumber: String? = nil,
+    accountHint: String? = nil, accountID: UUID? = nil
   ) {
     self.id = id
     self.date = date
     self.payee = payee
     self.amountCents = amountCents
     self.memo = memo
+    self.accountHint = accountHint
+    self.accountID = accountID
     if let raw = financialID?.trimmingCharacters(in: .whitespacesAndNewlines),
       !raw.isEmpty, !Self.placeholderFIDs.contains(raw.uppercased())
     {
@@ -939,6 +951,32 @@ public enum ImportDedupe {
     let aw = Set(a.split(separator: " ")), bw = Set(b.split(separator: " "))
     guard !aw.isEmpty, !bw.isEmpty else { return 0 }
     return Double(aw.intersection(bw).count) / Double(aw.union(bw).count)
+  }
+
+  /// FIDs across EVERY account (live or trashed rows), plus the
+  /// deleted-FID ledger with account scoping stripped. Per-account
+  /// `classify` cannot see a hinted paystub leg that was Fixed into
+  /// another account on first import, whose account was renamed or
+  /// closed, or that now resolves ambiguously — its fid does not
+  /// encode the account, so re-import would land it fresh and
+  /// double-count the deposit. Hinted legs therefore also check this
+  /// set globally; ordinary rows keep per-account semantics
+  /// (synthetic statement fids legitimately collide across accounts).
+  public static func allAccountFIDs(
+    in transactions: [BudgetTransaction], deletedRaw: Set<String>
+  ) -> (live: Set<String>, deleted: Set<String>) {
+    let live = Set(transactions.compactMap { fidTag(in: $0) })
+    var deleted: Set<String> = []
+    for entry in deletedRaw {
+      if let bar = entry.firstIndex(of: "|"),
+        UUID(uuidString: String(entry[..<bar])) != nil
+      {
+        deleted.insert(String(entry[entry.index(after: bar)...]))
+      } else {
+        deleted.insert(entry)
+      }
+    }
+    return (live, deleted)
   }
 
   /// FID the committer embeds in `note` as `⟦fid:XYZ⟧`.
