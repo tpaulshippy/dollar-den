@@ -516,13 +516,62 @@ public final class BudgetStore: ObservableObject {
   /// income category would otherwise turn a beginner "spend" into a
   /// wallet credit via the balance derivation.
   public func addTransaction(_ tx: BudgetTransaction, fillCategoryFromPayee: Bool = true) {
+    guard let (next, allSidecars) = appendTransaction(
+      tx, fillCategoryFromPayee: fillCategoryFromPayee) else { return }
+    if allSidecars.isEmpty {
+      save(enqueue: .transaction(next))
+    } else {
+      outbox.append(
+        contentsOf: allSidecars.map { ($0, "") } + [(.transaction(next), month.monthKey)])
+      savePayeeLedger()
+      persistSnapshot()
+    }
+  }
+
+  /// Batch add: every row goes through the exact per-row `addTransaction`
+  /// mutation (rules, payee canonicalization, spent bump, index upsert),
+  /// but the I/O is paid ONCE — one outbox write, one payee-ledger persist
+  /// (only if a row synthesized a sidecar), one snapshot persist — instead
+  /// of three full-file rewrites per row. Invalid/gated rows are skipped
+  /// exactly as the single-add path skips them. Returns the count added.
+  @discardableResult
+  public func addTransactions(
+    _ txs: [BudgetTransaction], fillCategoryFromPayee: Bool = true
+  ) -> Int {
+    var batch: [(change: OutboxChange, monthKey: String)] = []
+    var added = 0
+    var hasSidecars = false
+    for tx in txs {
+      guard let (next, sidecars) = appendTransaction(
+        tx, fillCategoryFromPayee: fillCategoryFromPayee) else { continue }
+      hasSidecars = hasSidecars || !sidecars.isEmpty
+      batch.append(contentsOf: sidecars.map { ($0, "") })
+      batch.append((.transaction(next), month.monthKey))
+      added += 1
+    }
+    guard added > 0 else { return 0 }
+    outbox.append(contentsOf: batch)
+    if hasSidecars { savePayeeLedger() }
+    persistSnapshot()
+    return added
+  }
+
+  /// Per-row mutation shared by `addTransaction`/`addTransactions`:
+  /// validation, rules, payee canonicalization, spent bump, and index
+  /// upsert — everything except persistence. Returns the stored row and
+  /// its payee sidecars, or nil when the row is rejected (invalid, or the
+  /// same-month gate rolled its synthesized payee rows back). Callers own
+  /// the I/O: `addTransaction` persists immediately, a batch once at the end.
+  private func appendTransaction(
+    _ tx: BudgetTransaction, fillCategoryFromPayee: Bool
+  ) -> (next: BudgetTransaction, sidecars: [OutboxChange])? {
     // amountCents is positive-outflow; ignore invalid negatives (UI validates separately).
-    guard tx.amountCents >= 0 else { return }
+    guard tx.amountCents >= 0 else { return nil }
     // Split invariant (plan 08): children sum to the parent, cap 20,
     // non-negative children; system rows (opening/transfer) never split.
-    guard validatedSplits(tx.splits, amountCents: tx.amountCents) else { return }
+    guard validatedSplits(tx.splits, amountCents: tx.amountCents) else { return nil }
     guard (tx.splits ?? []).isEmpty || (!tx.isOpeningBalance && tx.transferID == nil) else {
-      return
+      return nil
     }
     // The entry's original day: the same-month gate below only fires when a
     // rule-rewritten date LEAVES this month (plan 02 `setDate`). Manual or
@@ -580,7 +629,7 @@ public final class BudgetStore: ObservableObject {
       payees.removeLast(payees.count - payeeCountBefore)
       aliases.removeLast(aliases.count - aliasCountBefore)
       bumpPayeeLedgerVersion()
-      return
+      return nil
     }
     // Parent category forced nil when split (plan 08): AFTER payee fill, so
     // a payee default can never reattach a category to a split parent.
@@ -609,15 +658,7 @@ public final class BudgetStore: ObservableObject {
     transactions.append(next)
     bumpSpent(for: next, sign: +1)
     indexUpsert(next)
-    let allSidecars = sidecars + relinkSidecars + learnSidecars
-    if allSidecars.isEmpty {
-      save(enqueue: .transaction(next))
-    } else {
-      outbox.append(
-        contentsOf: allSidecars.map { ($0, "") } + [(.transaction(next), month.monthKey)])
-      savePayeeLedger()
-      persistSnapshot()
-    }
+    return (next, sidecars + relinkSidecars + learnSidecars)
   }
 
   /// Batch import commit (plan 02 §5): N rows → existing envelopes, ONE
