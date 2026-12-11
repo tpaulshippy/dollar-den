@@ -6,8 +6,13 @@
 	     no watch). Referenced as a resource from the DollarDen target in
 	     project.yml. No tracking. Collected data types: what the app sends
 	     to the user's own shim server (app.dollarden backend) for app
-	     functionality — user ID (linked, no tracking) and financial info
-	     (budgets/transactions the user enters, synced to their shim). -->
+	     functionality — user ID (linked, no tracking), a per-install device
+	     ID used to authenticate sync requests (linked, no tracking), and
+	     financial info (budgets/transactions the user enters, synced to
+	     their shim). Data that never leaves the device (imported statements
+	     and photos, beginner name, reminder settings, Face ID state) is
+	     not collected. Keep this in step with the App Privacy labels in
+	     App Store Connect (see SUBMISSION.md). -->
 	<key>NSPrivacyTracking</key>
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>
@@ -17,6 +22,18 @@
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeUserID</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeDeviceID</string>
 			<key>NSPrivacyCollectedDataTypeLinked</key>
 			<true/>
 			<key>NSPrivacyCollectedDataTypeTracking</key>

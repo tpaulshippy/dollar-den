@@ -5,9 +5,11 @@ Minimal single-target SwiftUI app. Mirrors the Keep Cooking lane, simplified
 
 ## Identity
 
-- **Bundle ID:** `app.dollarden` (reverse-DNS for the `dollarden.app` domain — confirmed correct)
-- **Team:** `KRF39C6NC9` (same as Keep Cooking)
-  - TODO: verify `KRF39C6NC9` in the Apple Developer portal before first upload.
+- **Bundle ID:** `app.dollarden` (reverse-DNS for the `dollarden.app` domain — confirmed correct;
+  registered under the team and uploading builds since 2026-12-06)
+- **Team:** `KRF39C6NC9` (same as Keep Cooking) — verified in the portal/API 2026-12-11
+- **ASC app:** "DollarDen Budget" (`6843835541`), SKU `app-dollarden-001`. Submission state,
+  filled metadata, and remaining manual steps: see [`SUBMISSION.md`](SUBMISSION.md).
 - **Display name:** DollarDen · **Version:** 1.0.0 (build stamped per upload)
 
 ## Generate the project
@@ -43,14 +45,13 @@ here):
 - The `ci_scripts/ci_pre_xcodebuild.sh` hook stamps `CURRENT_PROJECT_VERSION`
   from `CI_BUILD_NUMBER` so every upload has a unique build number.
 
-## App Store Connect record (browser step)
+## App Store Connect record
 
-The ASC app record + Xcode Cloud workflow must be created in the App Store
-Connect UI:
-
-1. App Store Connect → Apps → **+** → New App → bundle `app.dollarden`, name DollarDen.
-2. Xcode Cloud → New Workflow → point at `tpaulshippy/dollarden`, project/scheme above.
-3. First archive → TestFlight internal testers.
+Created 2026-12-06 (app `6843835541`, bundle `app.dollarden`); Xcode Cloud
+workflow exists and builds upload on pushes to `main` (build numbers stamped
+by `ci_scripts/ci_pre_xcodebuild.sh`). Metadata was filled via the ASC API —
+see [`SUBMISSION.md`](SUBMISSION.md) for what remains (App Privacy labels in
+the UI, review contact phone, agreements check, then submit).
 
 ## Files
 

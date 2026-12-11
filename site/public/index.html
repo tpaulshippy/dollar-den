@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollarDen Budget — a private, local-first budget for your household</title>
+<meta name="description" content="DollarDen is a local-first household budgeting app for iPhone and iPad. Your money data lives on your device, syncs end-to-end encrypted, and is never sold or tracked.">
+<style>
+  :root { --green:#0e7c61; --ink:#14201b; --muted:#5b6b64; --card:#f2f6f4; --line:#dce5e0; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; color:var(--ink); line-height:1.55; background:#fff; }
+  header, main, footer { max-width:880px; margin:0 auto; padding:0 24px; }
+  header { padding-top:32px; display:flex; justify-content:space-between; align-items:center; }
+  .brand { font-weight:800; font-size:20px; color:var(--green); text-decoration:none; }
+  nav a { color:var(--ink); text-decoration:none; margin-left:20px; font-size:15px; }
+  nav a:hover { text-decoration:underline; }
+  .hero { text-align:center; padding:64px 0 40px; }
+  .hero img { width:112px; height:112px; border-radius:24px; }
+  h1 { font-size:40px; margin:24px 0 8px; letter-spacing:-0.02em; }
+  .tagline { font-size:20px; color:var(--muted); max-width:620px; margin:0 auto; }
+  .soon { display:inline-block; margin-top:24px; background:var(--green); color:#fff; padding:10px 22px; border-radius:999px; font-weight:600; font-size:15px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:16px; padding:32px 0 48px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:20px; }
+  .card h2 { font-size:17px; margin:0 0 8px; }
+  .card p { margin:0; color:var(--muted); font-size:15px; }
+  .privacy-note { border-top:1px solid var(--line); padding:28px 0 8px; color:var(--muted); font-size:15px; }
+  footer { border-top:1px solid var(--line); margin-top:32px; padding:24px; color:var(--muted); font-size:14px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+  footer a { color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/">DollarDen</a>
+  <nav>
+    <a href="/privacy/">Privacy</a>
+    <a href="/support/">Support</a>
+  </nav>
+</header>
+<main>
+  <section class="hero">
+    <img src="/icon-1024.png" alt="DollarDen app icon">
+    <h1>DollarDen Budget</h1>
+    <p class="tagline">A household budget that lives on your devices first. Plan every dollar,
+    track spending, watch debts shrink — with end-to-end encrypted sync and no account to create.</p>
+    <span class="soon">Coming soon to the App Store for iPhone and iPad</span>
+  </section>
+  <section class="grid">
+    <div class="card">
+      <h2>Local-first, no account</h2>
+      <p>There is no sign-up, no email, no password. Your budget works fully offline on your
+      device from the first launch — you can skip setup and start exploring right away.</p>
+    </div>
+    <div class="card">
+      <h2>Private by design</h2>
+      <p>Sync is end-to-end encrypted: the server only ever stores ciphertext. We include no
+      analytics, ads, or tracking, and we never sell your data. Bank statements and screenshots
+      you import are read on your device and never uploaded.</p>
+    </div>
+    <div class="card">
+      <h2>Built for real budgets</h2>
+      <p>Zero-based envelope planning, spend pacing, debt payoff strategies (avalanche and
+      snowball), milestones, CSV export, widgets, and optional Face ID app lock.</p>
+    </div>
+  </section>
+  <p class="privacy-note">Sync between your own devices is optional and encrypted with keys that
+  stay in your iCloud-free device Keychain. Read the details in our
+  <a href="/privacy/">privacy policy</a>, or visit <a href="/support/">support</a>.</p>
+</main>
+<footer>
+  <span>© 2026 DollarDen</span>
+  <span><a href="/privacy/">Privacy Policy</a> · <a href="/support/">Support</a></span>
+</footer>
+</body>
+</html>

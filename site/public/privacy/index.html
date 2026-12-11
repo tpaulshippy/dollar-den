@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy — DollarDen Budget</title>
+<meta name="description" content="How DollarDen Budget handles your data: local-first storage, end-to-end encrypted sync, on-device imports, and no tracking or sale of data.">
+<style>
+  :root { --green:#0e7c61; --ink:#14201b; --muted:#5b6b64; --line:#dce5e0; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; color:var(--ink); line-height:1.6; background:#fff; }
+  header, main, footer { max-width:760px; margin:0 auto; padding:0 24px; }
+  header { padding-top:32px; display:flex; justify-content:space-between; align-items:center; }
+  .brand { font-weight:800; font-size:20px; color:var(--green); text-decoration:none; }
+  nav a { color:var(--ink); text-decoration:none; margin-left:20px; font-size:15px; }
+  nav a:hover { text-decoration:underline; }
+  h1 { font-size:32px; margin:40px 0 8px; letter-spacing:-0.02em; }
+  h2 { font-size:19px; margin:32px 0 8px; }
+  p, li { font-size:16px; }
+  .meta { color:var(--muted); }
+  ul { padding-left:22px; }
+  footer { border-top:1px solid var(--line); margin-top:48px; padding:24px; color:var(--muted); font-size:14px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+  footer a { color:var(--muted); }
+  a { color:var(--green); }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/">DollarDen</a>
+  <nav>
+    <a href="/">Home</a>
+    <a href="/support/">Support</a>
+  </nav>
+</header>
+<main>
+  <h1>Privacy Policy</h1>
+  <p class="meta">Effective December 11, 2026 · DollarDen Budget for iPhone and iPad</p>
+
+  <p>DollarDen is a local-first household budgeting app. Your budget data is stored on your
+  device first, and the app works without an account. This policy explains the small amount of
+  additional processing that happens when you choose to sync between your own devices, and the
+  data that stays on your device.</p>
+
+  <h2>Information stored on your device</h2>
+  <p>The app stores the information you enter — accounts, transactions, budgets, categories,
+  debts, payees, and notes — in the app's private storage on your device. It also stores, in the
+  iOS Keychain restricted to this device, the cryptographic keys used for encrypted sync and for
+  the optional Face ID app lock. Private keys are never uploaded to our server.</p>
+  <p>When you import a bank statement, CSV file, PDF, or screenshot, the file is read and parsed
+  <strong>on your device only</strong>. The raw file or photo is never uploaded. Transactions
+  created from an import become part of your budget data and, like other budget data, are only
+  sent anywhere if you later sync.</p>
+  <p>Reminders are scheduled locally on your device. Notification content is generated on your
+  device and is not sent to our server. Face ID verification happens entirely on your device;
+  biometric data never leaves it, and the app never receives it.</p>
+
+  <h2>Optional encrypted sync</h2>
+  <p>Sync is off until you tap “Sync now” or enroll a device. When you sync, your budget changes
+  are encrypted end-to-end on your device (ChaCha20-Poly1305) before leaving it. Our sync server
+  receives and stores only:</p>
+  <ul>
+    <li>the encrypted payload (ciphertext) of your changes;</li>
+    <li>a household identifier derived with SHA-256 from your household secret — we never receive
+    the secret itself, and cannot read your data;</li>
+    <li>a per-device identifier, your device's public key, and timestamps needed to route,
+    order, and authenticate sync requests;</li>
+    <li>the standard technical request metadata (such as IP address and request time) that our
+    hosting provider, Cloudflare, logs to operate and secure the service.</li>
+  </ul>
+  <p>Other household members join by an invite code that you generate and share yourself. An
+  invite code carries your household secret, so anyone holding it can decrypt that household's
+  synced data — only share it with devices and people you trust.</p>
+  <p>Advanced users may optionally enroll an “agent” device for a REST API integration. When an
+  enrolled agent device you control makes a request, the server decrypts that request's data in
+  memory only to serve it. Plaintext is never persisted or logged, and the database at rest
+  remains encrypted. Do not enable agent access for a household unless you accept this trade-off.</p>
+
+  <h2>What we do not do</h2>
+  <ul>
+    <li>We do not sell or share your data for advertising or marketing.</li>
+    <li>We include no analytics, crash-reporting, or advertising SDKs, and we do not track you
+    across other apps or websites. The app does not use the advertising identifier.</li>
+    <li>We do not collect your name, email address, contacts, location, or device model. The
+    beginner-mode name you optionally enter stays on your device.</li>
+  </ul>
+
+  <h2>Sharing you control</h2>
+  <p>CSV exports and reports leave the app only when you use the iOS share sheet to send them.
+  They are created on your device and go only where you choose.</p>
+
+  <h2>Retention and deletion</h2>
+  <p>Data on your device is deleted when you delete the app or erase the household from the app.
+  You can revoke a device at any time in Settings → Devices. Encrypted synced envelopes are kept
+  so your devices can sync, until the household's synced data is deleted. To request deletion of
+  your household's synced data, contact us at the address below and include the household
+  fingerprint shown in the app's device settings so we can locate the right records; note that
+  deleting server data does not delete copies already synced to your devices.</p>
+
+  <h2>Children</h2>
+  <p>DollarDen is a general household budgeting tool and is not directed at children under 13.
+  We do not knowingly collect personal information from children.</p>
+
+  <h2>Changes</h2>
+  <p>If we change this policy, we will post the updated version here with a new effective date.
+  Material changes to how sync data is handled will be called out on this page.</p>
+
+  <h2>Contact</h2>
+  <p>Questions or deletion requests: <a href="mailto:pshippy@gmail.com">pshippy@gmail.com</a>
+  or via our <a href="/support/">support page</a>.</p>
+</main>
+<footer>
+  <span>© 2026 DollarDen</span>
+  <span><a href="/">Home</a> · <a href="/support/">Support</a></span>
+</footer>
+</body>
+</html>

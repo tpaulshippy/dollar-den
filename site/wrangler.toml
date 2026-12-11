@@ -1,0 +1,13 @@
+# DollarDen marketing / legal site (static assets only, no server code).
+# Serves the zone apex (dollarden.app/*). The API worker owns the more
+# specific dollarden.app/api/* route (see api/wrangler.toml) — Cloudflare
+# routes by most-specific pattern, so /api/* keeps hitting the sync worker.
+name = "dollarden-web"
+compatibility_date = "2025-10-01"
+
+routes = [{ pattern = "dollarden.app/*", zone_name = "dollarden.app" }]
+
+[assets]
+directory = "./public"
+not_found_handling = "404-page"
+html_handling = "auto-trailing-slash"
