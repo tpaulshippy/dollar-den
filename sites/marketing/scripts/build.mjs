@@ -31,7 +31,7 @@ for (const s of ["tour", "how", "free", "get", "faq", "contact"]) {
 }
 check("hero section present", index.includes('class="hero"') && index.includes('id="hero-title"'));
 // Feature tour coverage
-for (const w of ["safe to spend", "Give every dollar a job", "Pay off debt", "Track it by hand", "Import on your phone", "Goals, insights"]) {
+for (const w of ["safe to spend", "Plan the month, envelope by envelope", "Pay off debt", "Track it by hand", "Import on your phone", "Goals, insights"]) {
   check(`tour card "${w}"`, index.includes(w));
 }
 for (const w of ["zero-based", "held for next month", "auto-assign", "avalanche", "snowball", "Face ID", "Sync now", "invite code", "24 hours", "never expires", "CAMT.053", "CSV"]) {
@@ -61,6 +61,8 @@ check("no positive bank-linking claims", !/bank (connection|link|login)\b|connec
 check("no bank linking stated as a feature of privacy", /no bank linking/i.test(allCopy));
 // Sync claims: manual "Sync now" only — forbid background/automatic phrasing
 check("no background/auto sync claims", !/background sync|auto-?sync|automatic sync|automatically sync|syncs?\s+automatically|in the background|without\s+(you\s+)?having\s+to/i.test(allCopy));
+// Tagline must not echo EveryDollar/YNAB ("give every dollar a job")
+check("no every-dollar-a-job tagline", !/every dollar a job/i.test(allCopy));
 check("no iPad-optimized claim", !/ipad-optimized|optimised for ipad|optimized for ipad/i.test(allCopy));
 check("no 'encrypted at rest on device' overclaim", !/encrypted at rest/i.test(allCopy));
 check("no read-capability-only invite claim", !/carries the household&rsquo;s read capability|invite code[^<]*read capability/i.test(allCopy));
