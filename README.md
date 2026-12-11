@@ -33,8 +33,12 @@ only enable agent access for households that accept that trade-off.
     bound into a second signature; plaintext in memory only. See
     [`api/AGENT.md`](api/AGENT.md) for enrollment, endpoints, errors, and
     the runtime trust trade-off
+- `sites/marketing/` — static apex site for `dollarden.app` (Cloudflare
+  Pages, direct-upload via `deploy-marketing.yml`); `/api/*` stays with
+  the worker above.
 - `.github/workflows/` — `ios-check.yml` (pbxproj lists every source file),
-  `ios-testflight.yml` (dispatch Xcode Cloud), `api.yml` (test + D1 deploy).
+  `ios-testflight.yml` (dispatch Xcode Cloud), `api.yml` (test + D1 deploy),
+  `deploy-marketing.yml` (marketing site check + Pages deploy).
 
 ## API quickstart
 

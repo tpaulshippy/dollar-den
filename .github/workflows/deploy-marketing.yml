@@ -1,0 +1,76 @@
+name: Deploy Marketing
+
+on:
+  pull_request:
+    paths: ['sites/marketing/**', '.github/workflows/deploy-marketing.yml']
+  push:
+    branches: [main]
+    paths: ['sites/marketing/**', '.github/workflows/deploy-marketing.yml']
+  workflow_dispatch:
+
+# Independent of the API deploy (own Pages project, no shared infra):
+# extra runs wait their turn, same as production-deploy.
+concurrency:
+  group: marketing-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check (build + content checks, no deploy)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR commit
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          # NOTE: no `cache: npm` -- sites/marketing/ has no lockfile and
+          # zero dependencies, so there is nothing to cache.
+
+      - name: Build + content checks
+        # Content checks (sections, copy accuracy, OG/JSON-LD, images,
+        # path-collision) gate the PR; nothing is deployed from here.
+        run: npm run build --prefix sites/marketing
+
+  deploy:
+    name: deploy (Cloudflare Pages)
+    # Production deploys only from main, for BOTH push and manual
+    # dispatch (a dispatch from any other ref must not publish). The
+    # deploy job runs the same build checks itself before uploading.
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout deploy commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          # NOTE: no `cache: npm` -- sites/marketing/ has no lockfile and
+          # zero dependencies, so there is nothing to cache.
+
+      - name: Build + deploy marketing site
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          # Content checks + fresh rebuild of sites/marketing/dist/
+          # (gitignored, built here).
+          npm run build --prefix sites/marketing
+          # Direct-upload Pages project (no Git integration): the
+          # `dollar-den` project serves dollarden.app + www; production
+          # branch is main, so --branch=main publishes to the custom
+          # domains. /api/* stays with the worker (api/wrangler.toml
+          # route dollarden.app/api/*), which takes precedence there.
+          # Pinned Wrangler: npx resolves floating tags, so pin the exact
+          # version tested in api.yml rather than executing the newest.
+          npx -y wrangler@4.171.0 pages deploy sites/marketing/dist --project-name=dollar-den --branch=main

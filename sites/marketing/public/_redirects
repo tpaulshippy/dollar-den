@@ -1,0 +1,6 @@
+# App Store Connect metadata (apps/ios/SUBMISSION.md) points at the
+# trailing-slash URLs served by the previous dollarden-web worker site.
+# Pages already 308s these to the extensionless canonicals; keep the
+# rules explicit so the switch cannot silently break those URLs.
+/privacy/ /privacy 308
+/support/ /support 308

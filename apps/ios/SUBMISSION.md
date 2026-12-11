@@ -14,7 +14,7 @@ via the ASC API with the team key in `~/shared_config`
 | Bundle ID | `app.dollarden` (registered, team `KRF39C6NC9` — verified) |
 | SKU | `app-dollarden-001` |
 | Version | `1.0` (marketing `1.0.0` in `project.yml`, build stamped by Xcode Cloud) |
-| Site | https://dollarden.app/ · Privacy https://dollarden.app/privacy/ · Support https://dollarden.app/support/ (source in `site/`, deployed as the `dollarden-web` worker; `/api/*` still routes to the sync worker) |
+| Site | https://dollarden.app/ · Privacy https://dollarden.app/privacy/ · Support https://dollarden.app/support/ (source in `sites/marketing/`, deployed as Cloudflare Pages project `dollar-den` — supersedes the earlier `dollarden-web` worker site in the old `site/`, removed; trailing-slash URLs 308 to the extensionless canonicals; `/api/*` still routes to the sync worker) |
 
 ## Filled via API (2026-12-11)
 
