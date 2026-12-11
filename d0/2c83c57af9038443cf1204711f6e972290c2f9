@@ -1,0 +1,28 @@
+apps/ios/Sources/DollarDen/Services/ImportKit.swift
+  h_6bbd00fe0a456a 29-37,46-47,54-55,956-981
+apps/ios/Sources/DollarDen/Services/StatementKit.swift
+  h_6bbd00fe0a456a 1181-1183,1192-1230,1235,1239-1419,1673-1676
+apps/ios/Sources/DollarDen/Store/BudgetStore.swift
+  h_6bbd00fe0a456a 682-683,688,2211-2282
+apps/ios/Sources/DollarDen/Views/Accounts/Import/DocumentImportViews.swift
+  h_6bbd00fe0a456a 148-150,383,391-400,415,426-429,431,438-443,495-507,556-558
+apps/ios/Sources/DollarDen/Views/Accounts/Import/ImportFlowView.swift
+  h_6bbd00fe0a456a 141,464-468,491-494,504,516-519,525,527-531,540-543,551,565-568,572,756-761,855-898
+apps/ios/Tests/DollarDenTests/ImportKitTests.swift
+  h_6bbd00fe0a456a 494-656
+apps/ios/Tests/DollarDenTests/ImportScreenshots.swift
+  h_6bbd00fe0a456a 68-110,120,157-166,172-175,200-206
+apps/ios/Tests/DollarDenTests/StatementKitTests.swift
+  h_6bbd00fe0a456a 222-363
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d02c83c57af9038443cf1204711f6e972290c2f9",
+  "prompts": {},
+  "humans": {
+    "h_6bbd00fe0a456a": {
+      "author": "Paul Shippy <pshippy@gmail.com>"
+    }
+  }
+}
