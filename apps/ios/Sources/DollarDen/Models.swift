@@ -1177,18 +1177,21 @@ public enum EnvelopeMath {
   /// or malformed single leg must never move the spending total. Split
   /// parents never top up themselves (their children fan out individually);
   /// a malformed split on a system row still cannot double-count.
+  /// Trashed rows are excluded (`isAlive`): deleted is gone — the store
+  /// unbumps categorized spend at trash time and this filter drops the
+  /// unassigned side, so neither half counts a trashed row.
   public static func totalSpentIncludingUnassigned(
     _ month: BudgetMonth, transactions: [BudgetTransaction]
   ) -> Int {
     totalSpent(month)
       + transactions.reduce(0) { acc, tx in
         if tx.isSplit {
-          guard tx.transferID == nil, !tx.isOpeningBalance else { return acc }
+          guard tx.isAlive, tx.transferID == nil, !tx.isOpeningBalance else { return acc }
           return acc
             + (tx.splits ?? []).filter { $0.categoryID == nil }
             .reduce(0) { $0 + $1.amountCents }
         }
-        guard tx.categoryID == nil, !tx.isOpeningBalance, tx.transferID == nil
+        guard tx.isAlive, tx.categoryID == nil, !tx.isOpeningBalance, tx.transferID == nil
         else { return acc }
         return acc + tx.amountCents
       }

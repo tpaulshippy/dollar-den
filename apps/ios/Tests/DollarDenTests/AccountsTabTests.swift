@@ -42,12 +42,13 @@ final class AccountsTabTests: XCTestCase {
       ])
   }
 
-  /// Expected balance: starting − Σ linked non-opening amounts.
+  /// Expected balance: starting − Σ linked ALIVE non-opening amounts
+  /// (trashed rows are excluded — trashing refunds the wallet).
   private func expectedBalance(_ store: BudgetStore, accountID: UUID) -> Int {
     let acct = store.account(id: accountID)!
     var balance = acct.startingBalance
     for tx in store.transactions
-    where tx.accountID == accountID && !tx.isOpeningBalance {
+    where tx.accountID == accountID && !tx.isOpeningBalance && tx.deletedAt == nil {
       balance -= tx.amountCents
     }
     return balance

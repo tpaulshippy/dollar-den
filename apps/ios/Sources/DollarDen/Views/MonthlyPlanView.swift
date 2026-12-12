@@ -990,10 +990,9 @@ public struct BudgetHomeView: View {
 
   private var summaryCard: some View {
     let planned = EnvelopeMath.totalPlanned(store.month)
-    // Historical spend: assigned spend folded into categories, plus
-    // unassigned rows still in the register, plus unassigned spend whose
-    // rows were expunged from the trash (preserved via the ledger so
-    // emptying the trash never refunds the summary).
+    // Live spend: assigned spend folded into categories, plus unassigned
+    // ALIVE rows in the register. Trashed/expunged rows are gone from
+    // both halves (the retired expunge ledger term is 0).
     let spent = EnvelopeMath.totalSpentIncludingUnassigned(
       store.month, transactions: store.transactions) + store.expungedUnassignedCents
     let remaining = planned - spent

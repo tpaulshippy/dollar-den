@@ -233,7 +233,7 @@ public struct ReportsView: View {
       SegmentedOptions(title: "Mode", selection: $spec.mode, values: ReportMode.allCases, columns: 2)
       SegmentedOptions(title: "Split", selection: $spec.split, values: ReportSplit.allCases, columns: 3)
       SegmentedOptions(title: "Flow", selection: $spec.flow, values: ReportFlow.allCases, columns: 3)
-      Text("Over this month's on-device register (current month only). Transfers and opening balances never count.")
+      Text("Over this month's on-device register (current month only). Transfers, opening balances, and deleted transactions never count.")
         .font(.caption)
         .foregroundStyle(.secondary)
       if spec.mode == .overTime {

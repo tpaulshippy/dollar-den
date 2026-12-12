@@ -420,10 +420,10 @@ public struct BeginnerHomeView: View {
 
   private var plannedCents: Int { EnvelopeMath.totalPlanned(store.month) }
   private var spentCents: Int {
-    // Include the expunge ledger exactly like `MonthDigest.spent`, so
-    // this lens and the full app agree on the month's totals after an
-    // Undo (wallet reverses; historical spent stays — permanent-delete
-    // semantics app-wide).
+    // Include the (retired, now always-0) expunge ledger exactly like
+    // `MonthDigest.spent`, so this lens and the full app agree on the
+    // month's totals after an Undo (deleted is gone: wallet and spent
+    // both reverse app-wide).
     EnvelopeMath.totalSpentIncludingUnassigned(
       store.month, transactions: store.transactions)
       + store.expungedUnassignedCents

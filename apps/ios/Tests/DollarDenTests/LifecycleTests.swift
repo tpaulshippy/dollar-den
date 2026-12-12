@@ -599,8 +599,9 @@ final class LifecycleTests: XCTestCase {
       id: parent.id,
       splits: [TransactionSplit(categoryID: foodID, amountCents: 1_000)])
     _ = await store.setTransactionSplits(id: parent.id, splits: nil)
-    // Historical spent is untouched by the trash cycle: a separate plain
-    // row proves it (the split part above nets to zero by delta by design).
+    // Trash/restore refunds and re-folds symmetrically: a separate plain
+    // row proves the round-trip (the split part above nets to zero by
+    // delta by design).
     await store.addTransaction(BudgetTransaction(
       payee: "Keep", categoryID: foodID, amountCents: 500))
     let keepRows = await store.transactions
@@ -613,8 +614,9 @@ final class LifecycleTests: XCTestCase {
     XCTAssertEqual(EnvelopeMath.totalPlanned(after), beforePlanned)
     let txs = await store.transactions
     XCTAssertEqual(txs.count, 1, "emptyTrash expunged only the trashed split")
-    // The split fan-outs netted out by delta; the kept row's spend survives
-    // trash + emptyTrash (historical, never refunded).
+    // The split fan-outs netted out by delta; the kept row's spend is
+    // back after restore (trash refunded it, restore re-folded it) and
+    // emptyTrash expunging the split moves nothing further.
     let foodSpent = after.groups.flatMap(\.categories).first(where: { $0.id == foodID })?.spent
     let funSpent = after.groups.flatMap(\.categories).first(where: { $0.id == funID })?.spent
     XCTAssertEqual(foodSpent, 500)

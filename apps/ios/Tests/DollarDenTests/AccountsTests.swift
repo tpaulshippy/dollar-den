@@ -774,6 +774,11 @@ final class AccountsTests: XCTestCase {
     await store.trashTransaction(id: firstID)
     let trashed = await store.transactions.filter { $0.transferID != nil && $0.deletedAt != nil }
     XCTAssertEqual(trashed.count, 2, "trashing one leg trashes the partner")
+    // Trashed legs are out of BOTH derived balances (alive rows only).
+    let trashedBalanceA = await store.currentBalance(accountID: a)
+    let trashedBalanceB = await store.currentBalance(accountID: b)
+    XCTAssertEqual(trashedBalanceA, 10_000)
+    XCTAssertEqual(trashedBalanceB, 0)
     await store.restoreTransaction(id: firstID)
     let restored = await store.transactions.filter { $0.transferID != nil && $0.deletedAt == nil }
     XCTAssertEqual(restored.count, 2, "restoring one leg restores the partner")
@@ -782,6 +787,51 @@ final class AccountsTests: XCTestCase {
     let balanceB = await store.currentBalance(accountID: b)
     XCTAssertEqual(balanceA, 10_000 - 4_000)
     XCTAssertEqual(balanceB, 4_000)
+  }
+
+  /// Screenshot regression: $100 Cash starting balance + a $10 Groceries
+  /// row reads $90; trashing the row (the register's Delete) must refund
+  /// the wallet to $100 immediately — not only once the trash is emptied.
+  /// Restoring re-debits; emptying after a re-trash moves nothing further
+  /// (no double refund). The uncategorized $10 also leaves the spent
+  /// summary while trashed (deleted is gone everywhere).
+  func testTrashingRefundsDerivedBalanceImmediately() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (store, _) = try await seedStore(dir: dir)
+    let cashOpt = await store.addAccount(
+      kind: .cash, nickname: "Cash", startingBalance: 10_000)
+    let cash = try XCTUnwrap(cashOpt)
+    let groceries = BudgetTransaction(
+      payee: "Groceries", amountCents: 1_000, accountID: cash)
+    await store.addTransaction(groceries)
+    var balance = await store.currentBalance(accountID: cash)
+    XCTAssertEqual(balance, 9_000)
+
+    await store.trashTransaction(id: groceries.id)
+    balance = await store.currentBalance(accountID: cash)
+    XCTAssertEqual(
+      balance, 10_000,
+      "trashed row no longer counts against the derived balance")
+    var summary = EnvelopeMath.totalSpentIncludingUnassigned(
+      await store.month, transactions: await store.transactions)
+    XCTAssertEqual(summary, 0, "trashed row is gone from spent too")
+
+    await store.restoreTransaction(id: groceries.id)
+    balance = await store.currentBalance(accountID: cash)
+    XCTAssertEqual(balance, 9_000)
+    summary = EnvelopeMath.totalSpentIncludingUnassigned(
+      await store.month, transactions: await store.transactions)
+    XCTAssertEqual(summary, 1_000)
+
+    await store.trashTransaction(id: groceries.id)
+    await store.emptyTrash()
+    balance = await store.currentBalance(accountID: cash)
+    XCTAssertEqual(
+      balance, 10_000,
+      "emptying the trash must not refund twice")
+    let remaining = await store.transactions
+    XCTAssertFalse(remaining.contains { $0.id == groceries.id })
   }
 
   func testExpungeSkipsOpeningAndTransferMarkers() async throws {

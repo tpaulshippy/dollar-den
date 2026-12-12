@@ -138,10 +138,11 @@ public struct QuizQuestion: Equatable {
 }
 
 public enum AwarenessQuiz {
-  /// Shared Q1 / within-plan math: categorized + unassigned register spend
-  /// plus expunged unassigned cents (spend whose rows were expunged but
-  /// whose dollars still left the month). Both `questions` (Q1) and the
-  /// card's `isWithinPlan` go through here so they can never drift.
+  /// Shared Q1 / within-plan math: categorized + unassigned ALIVE
+  /// register spend, plus the caller-supplied expunged term (retired:
+  /// current stores always pass 0 — deleted spend is gone). Both
+  /// `questions` (Q1) and the card's `isWithinPlan` go through here so
+  /// they can never drift.
   public static func spentForPlan(
     month: BudgetMonth, transactions: [BudgetTransaction],
     expungedUnassignedCents: Int = 0

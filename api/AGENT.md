@@ -118,7 +118,7 @@ your own clock; re-read before patching (see LWW below).
 
 | Route | Notes |
 |---|---|
-| `GET /agent/budgets/:monthKey` | `{monthKey, plannedIncome, groups:[{id,name,categories:[{id,name,planned,spent,carryover,isHidden,goalDef?,emoji?,colorHex?}]}], deletedGroupIDs, deletedCategoryIDs, structureUpdatedAt}`. `spent` is **derived** from transactions (splits counted per split category; opening-balance and transfer legs excluded, trashed rows included — as on iOS); iOS treats structure-carried `spent` as non-authoritative too. `plannedIncome` is derived from live income-expectation rows when present (scalar otherwise). Unknown month → 404; month known but no structure ever announced (legacy months predating structure sync) → `404 structure-unknown` — set the structure first (see caveat below) |
+| `GET /agent/budgets/:monthKey` | `{monthKey, plannedIncome, groups:[{id,name,categories:[{id,name,planned,spent,carryover,isHidden,goalDef?,emoji?,colorHex?}]}], deletedGroupIDs, deletedCategoryIDs, structureUpdatedAt}`. `spent` is **derived** from transactions (splits counted per split category; opening-balance and transfer legs excluded, trashed/expunged rows excluded — as on iOS); iOS treats structure-carried `spent` as non-authoritative too. `plannedIncome` is derived from live income-expectation rows when present (scalar otherwise). Unknown month → 404; month known but no structure ever announced (legacy months predating structure sync) → `404 structure-unknown` — set the structure first (see caveat below) |
 | `PUT /agent/budgets/:monthKey/income` | `{plannedIncome}` (or `{cents}`) absolute set |
 | `PUT /agent/budgets/:monthKey/plan` | `{categoryID, cents}` or `{plans:[{categoryID,cents},…]}`; unknown category → `400 unknown-category` (set structure first) |
 | `PUT /agent/budgets/:monthKey/cover` | `{from, to, cents, opId?}` move planned `from`→`to`; iOS clamps to source remaining and target overspend hole, so an un-overspent target is a no-op — check the returned budget afterwards. `opId` (≤128 chars) makes retries idempotent: the envelope id is derived deterministically from the operation, and a retry whose id already exists in the store returns the current budget without re-sealing (use opId for any cover you might retry after a dropped response) |
@@ -239,9 +239,9 @@ secret and don't log it.)
   agent API returns `413 household-too-large` (iOS sync itself is
   unaffected). Repeat reads are incremental (watermark), so steady-state
   cost is per-new-envelope.
-- **Derived-spent parity edges:** expunged transactions keep their spent
-  contribution (like iOS), but resurrecting an expunged id counts it once
-  here, whereas iOS double-counts (expunge never un-bumps, re-append
-  bumps again). Fund `carryover` is sticky once a live fund lands for a
+- **Derived-spent parity edges:** deleted is gone on both sides —
+  trashed and expunged transactions contribute no spent (like iOS), and
+  resurrecting an expunged id counts it once, exactly once-derived.
+  Fund `carryover` is sticky once a live fund lands for a
   category-month (mirroring iOS flip-on-only), so a stale structure
   arriving later won't clear it in agent views.

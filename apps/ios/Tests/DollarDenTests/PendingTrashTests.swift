@@ -264,7 +264,7 @@ final class PendingTrashTests: XCTestCase {
     XCTAssertTrue(cleared)
   }
 
-  func testEmptyTrashTombstonesAndKeepsSpent() async throws {
+  func testTrashAndEmptyTrashRefundSpent() async throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
     let foodID = UUID()
@@ -277,15 +277,16 @@ final class PendingTrashTests: XCTestCase {
     let id = await store.transactions.first!.id
     await store.trashTransaction(id: id)
 
+    // Deleted is gone: trashing already refunded the categorized spend.
     let spentBefore = await store.month.groups.flatMap(\.categories).first?.spent
-    XCTAssertEqual(spentBefore, 1_000)
+    XCTAssertEqual(spentBefore, 0)
     let pendingBefore = outbox.pending.count
 
     await store.emptyTrash()
     let remaining = await store.transactions.count
     XCTAssertEqual(remaining, 0)
     let spentAfter = await store.month.groups.flatMap(\.categories).first?.spent
-    XCTAssertEqual(spentAfter, 1_000, "spent is historical: emptying trash never refunds")
+    XCTAssertEqual(spentAfter, 0, "emptying the trash must not refund twice")
     // One tombstone write enqueued; empty trash again is a no-op.
     XCTAssertEqual(outbox.pending.count, pendingBefore + 1)
     if case .deleteTransaction(let tombID, _) = outbox.pending.last {
@@ -306,7 +307,9 @@ final class PendingTrashTests: XCTestCase {
 
   // MARK: - Totals invariant (fuzz flags)
 
-  func testFlagsNeverMoveTotals() async throws {
+  /// Cleared flags never move totals; trash/restore/expunge move spent
+  /// exactly by the row's amount (deleted is gone, restored returns).
+  func testTrashRestoreExpungeMoveSpentExactly() async throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
     let foodID = UUID()
@@ -339,19 +342,20 @@ final class PendingTrashTests: XCTestCase {
     let baseline = await totals()
     XCTAssertEqual(baseline.spent, 4_200)
 
-    // Fuzz cleared/deletedAt across the month: totals must not move.
+    // Fuzz cleared/deletedAt across the month: only trash-state moves
+    // spent (by exactly the row), cleared flags never do.
     let ids = await store.transactions.map(\.id)
     await store.setCleared(id: ids[0], cleared: true)
     await checkTotals("clear", spent: baseline.spent, left: baseline.left)
-    await store.trashTransaction(id: ids[1])
-    await checkTotals("trash", spent: baseline.spent, left: baseline.left)
+    await store.trashTransaction(id: ids[1])  // B: unassigned 700
+    await checkTotals("trash unassigned", spent: 3_500, left: baseline.left)
     await store.setCleared(id: ids[2], cleared: true)
-    await store.trashTransaction(id: ids[2])
-    await checkTotals("clear+trash", spent: baseline.spent, left: baseline.left)
+    await store.trashTransaction(id: ids[2])  // C: categorized 500
+    await checkTotals("clear+trash categorized", spent: 3_000, left: baseline.left)
     await store.restoreTransaction(id: ids[1])
-    await checkTotals("restore", spent: baseline.spent, left: baseline.left)
-    await store.emptyTrash()
-    await checkTotals("emptyTrash", spent: baseline.spent, left: baseline.left)
+    await checkTotals("restore unassigned", spent: 3_700, left: baseline.left)
+    await store.emptyTrash()  // expunges still-trashed C: no further move
+    await checkTotals("emptyTrash", spent: 3_700, left: baseline.left)
   }
 
   // MARK: - Review regressions (cubic PR #8)
@@ -403,9 +407,9 @@ final class PendingTrashTests: XCTestCase {
     XCTAssertTrue(txs.isEmpty, "tombstone survived the save/reload round-trip")
   }
 
-  func testEmptyTrashPreservesUnassignedSpend() async throws {
-    // Expunging an uncategorized row must not refund the Budget summary:
-    // its only source was the row, so the amount moves to the ledger.
+  func testEmptyTrashRefundsUnassignedSpend() async throws {
+    // Deleted is gone: trashing (and expunging) an uncategorized row
+    // refunds the Budget summary, and no ledger credit keeps it alive.
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
     let foodID = UUID()
@@ -428,19 +432,21 @@ final class PendingTrashTests: XCTestCase {
 
     let cashID = await store.transactions.first { $0.payee == "Cash" }!.id
     await store.trashTransaction(id: cashID)
+    let afterTrash = await summary()
+    XCTAssertEqual(afterTrash, 1_000, "trashing already refunds unassigned spend")
     await store.emptyTrash()
     let ledger = await store.expungedUnassignedCents
-    XCTAssertEqual(ledger, 700)
+    XCTAssertEqual(ledger, 0, "no expunge credit: deleted spend stays gone")
     let after = await summary()
-    XCTAssertEqual(after, before, "expunge preserves unassigned historical spend")
+    XCTAssertEqual(after, 1_000, "emptying the trash must not refund twice")
 
-    // Reload persists the ledger.
+    // Reload: the retired ledger stays 0.
     let outbox2 = OutboxStore(directory: dir)
     let store2 = await BudgetStore(monthKey: "2026-12", directory: dir, outbox: outbox2)
     let ledger2 = await store2.expungedUnassignedCents
-    XCTAssertEqual(ledger2, 700)
+    XCTAssertEqual(ledger2, 0)
 
-    // Remote tombstones credit the ledger identically.
+    // Remote tombstones remove unassigned spend identically.
     let dirB = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dirB) }
     let (storeB, _) = try await seedStore(month: month, dir: dirB)
@@ -454,7 +460,95 @@ final class PendingTrashTests: XCTestCase {
     let txsB = await storeB.transactions
     XCTAssertTrue(txsB.isEmpty)
     let ledgerB = await storeB.expungedUnassignedCents
-    XCTAssertEqual(ledgerB, 250)
+    XCTAssertEqual(ledgerB, 0)
+    let monthB = await storeB.month
+    XCTAssertEqual(
+      EnvelopeMath.totalSpentIncludingUnassigned(monthB, transactions: txsB), 0)
+  }
+
+  /// Remote trash/restore versions move categorized spent exactly once
+  /// (the `bumpSpent` liveness guard on the old→new delta): a synced
+  /// trash refunds, a synced restore re-folds, no double-count either way.
+  func testRemoteTrashAndRestoreMoveSpent() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let foodID = UUID()
+    let month = BudgetMonth(
+      monthKey: "2026-12",
+      groups: [CategoryGroup(
+        name: "G", categories: [BudgetCategory(id: foodID, name: "Food", planned: 10_000)])])
+    let (store, _) = try await seedStore(month: month, dir: dir)
+    await store.addTransaction(BudgetTransaction(payee: "A", categoryID: foodID, amountCents: 1_000))
+    let base = await store.transactions.first!
+
+    func spent() async -> Int {
+      let m = await store.month
+      let txs = await store.transactions
+      return EnvelopeMath.totalSpentIncludingUnassigned(m, transactions: txs)
+    }
+    var spentNow = await spent()
+    XCTAssertEqual(spentNow, 1_000)
+
+    var trashed = base
+    trashed.deletedAt = Date()
+    trashed.updatedAt = base.updatedAt.addingTimeInterval(10)
+    await store.applyRemoteChange(monthKey: "2026-12", change: .transaction(trashed))
+    spentNow = await spent()
+    XCTAssertEqual(spentNow, 0, "remote trash refunds categorized spent")
+
+    // Re-delivery of the same trashed version is a no-op (LWW tie).
+    await store.applyRemoteChange(monthKey: "2026-12", change: .transaction(trashed))
+    spentNow = await spent()
+    XCTAssertEqual(spentNow, 0)
+
+    var restored = trashed
+    restored.deletedAt = nil
+    restored.updatedAt = trashed.updatedAt.addingTimeInterval(10)
+    await store.applyRemoteChange(monthKey: "2026-12", change: .transaction(restored))
+    spentNow = await spent()
+    XCTAssertEqual(spentNow, 1_000, "remote restore re-folds exactly once")
+  }
+
+  /// Upgrade migration (oracle P0): a legacy snapshot persists a trashed
+  /// row STILL folded into category `spent` (pre-change trash never
+  /// unbumped). First load must subtract exactly the trashed share, once
+  /// — reloads must not subtract again, and restoring the row afterwards
+  /// must fold exactly once (not double-count on the inflated base).
+  /// Legitimately seeded spent with no backing rows is untouched.
+  func testLegacySnapshotTrashedSpendMigratedOnce() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let foodID = UUID()
+    // Legacy persisted state: Food spent 1_500 = alive 500 + trashed 1_000
+    // (plus a 700 seeded baseline with no backing rows, which must stay).
+    let month = BudgetMonth(
+      monthKey: "2026-12",
+      groups: [CategoryGroup(
+        name: "G", categories: [BudgetCategory(id: foodID, name: "Food", planned: 10_000, spent: 2_200)])])
+    let alive = BudgetTransaction(payee: "Alive", categoryID: foodID, amountCents: 500, cleared: true)
+    let trashed = BudgetTransaction(
+      payee: "Trashed", categoryID: foodID, amountCents: 1_000, cleared: true,
+      deletedAt: Date(timeIntervalSince1970: 1_700_000_000))
+    let (store, outbox) = try await seedStore(month: month, txs: [alive, trashed], dir: dir)
+
+    func foodSpent(_ s: BudgetStore) async -> Int {
+      let m = await s.month
+      return m.groups.flatMap(\.categories).first(where: { $0.id == foodID })?.spent ?? -1
+    }
+    // 2_200 − 1_000 trashed share = 1_200 (500 alive + 700 seeded baseline).
+    var spentNow = await foodSpent(store)
+    XCTAssertEqual(spentNow, 1_200)
+
+    // Persist (stamps the migration flag) and reload: no second subtract.
+    await store.setPlannedIncome(123)
+    let store2 = await BudgetStore(monthKey: "2026-12", directory: dir, outbox: outbox)
+    spentNow = await foodSpent(store2)
+    XCTAssertEqual(spentNow, 1_200)
+
+    // Restoring the migrated row folds it back exactly once.
+    await store2.restoreTransaction(id: trashed.id)
+    spentNow = await foodSpent(store2)
+    XCTAssertEqual(spentNow, 2_200)
   }
 
   // MARK: - Sync convergence (live Keychain)

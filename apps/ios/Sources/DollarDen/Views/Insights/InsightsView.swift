@@ -648,7 +648,7 @@ public struct InsightsView: View {
             Divider()
           }
         }
-        Text("Off-budget account rows are excluded; trashed rows stay folded in the summary.")
+        Text("Off-budget and trashed transactions aren't counted in this chart.")
           .font(.caption)
           .foregroundStyle(.secondary)
       }

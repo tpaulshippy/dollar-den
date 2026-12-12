@@ -816,6 +816,34 @@ describe('agent REST API', () => {
     assert.ok((await closed.json()).data.account.closedAt);
   });
 
+  it('account balance excludes trashed rows (trash frees close/delete)', async () => {
+    const { agent } = await setupHousehold(env);
+    const created = await agentRequest(env, agent, 'POST', '/agent/accounts', {
+      body: { kind: 'cash', nickname: 'Cash' },
+    });
+    assert.equal(created.status, 201);
+    const account = (await created.json()).data.account;
+
+    const spend = await agentRequest(env, agent, 'POST', '/agent/transactions', {
+      body: { date: '2026-01-12T00:00:00.000Z', payee: 'Groceries', amountCents: 1000, accountID: account.id },
+    });
+    assert.equal(spend.status, 201);
+    const tx = (await spend.json()).data.transaction;
+    // Alive $10 spend on a $0 account → nonzero balance blocks close.
+    const blocked = await agentRequest(env, agent, 'POST', `/agent/accounts/${account.id}/close`, { body: {} });
+    assert.equal(blocked.status, 400);
+    assert.equal((await blocked.json()).reason, 'nonzero-balance');
+
+    const trashed = await agentRequest(env, agent, 'PATCH', `/agent/transactions/${tx.id}`, {
+      body: { deletedAt: new Date().toISOString() },
+    });
+    assert.equal(trashed.status, 200);
+    // Trashed rows don't count (matching iOS currentBalance) → balance 0.
+    const closed = await agentRequest(env, agent, 'POST', `/agent/accounts/${account.id}/close`, { body: {} });
+    assert.equal(closed.status, 200);
+    assert.ok((await closed.json()).data.account.closedAt);
+  });
+
   it('nicknames: blank 400, duplicate live (case-insensitive) 409 on create and patch', async () => {
     const { agent } = await setupHousehold(env);
     const a = await agentRequest(env, agent, 'POST', '/agent/accounts', {

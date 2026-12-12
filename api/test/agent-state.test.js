@@ -327,7 +327,7 @@ describe('agentState', () => {
     assert.equal(isMonthClosed(state, MONTH), false);
   });
 
-  it('spent excludes opening balances and transfer legs (incl. splits); trashed rows still count', () => {
+  it('spent excludes opening balances, transfer legs (incl. splits), and trashed rows', () => {
     const state = emptyState();
     applyTx(state, mkTx({ id: ID(401), categoryID: C1, amountCents: 500 }));
     applyTx(state, mkTx({ id: ID(402), categoryID: C1, amountCents: 700, isOpeningBalance: true }));
@@ -341,7 +341,7 @@ describe('agentState', () => {
     }));
     applyTx(state, mkTx({ id: ID(405), categoryID: C1, amountCents: 50, deletedAt: T1 }));
     const spent = computeSpent(state, MONTH);
-    assert.equal(spent.get(C1), 650); // 500 + split 100 + trashed 50
+    assert.equal(spent.get(C1), 600); // 500 + split 100; trashed 50 excluded
     assert.equal(spent.get(C2), 200);
   });
 
@@ -602,7 +602,7 @@ describe('agentState', () => {
     await assert.rejects(loadState(mockDb, 'hash-loopcap', KEY), HouseholdTooLargeError);
   });
 
-  it('expunged spent persists after delete; resurrection does not double-count', () => {
+  it('expunged spent is gone after delete; resurrection counts once', () => {
     const state = emptyState();
     applyTx(state, mkTx({ id: ID(1201), categoryID: C1, amountCents: 500 }));
     applyTx(state, mkTx({
@@ -619,30 +619,28 @@ describe('agentState', () => {
     apply(state, MONTH, { kind: 'deleteTransaction', id: ID(1201), at: T2 });
     assert.equal(state.transactions.has(ID(1201)), false);
     spent = computeSpent(state, MONTH);
-    assert.equal(spent.get(C1), 600); // expunged 500 still counts
+    assert.equal(spent.get(C1), 100); // expunged 500 is gone; split child remains
 
     apply(state, MONTH, { kind: 'deleteTransaction', id: ID(1202), at: T2 });
     spent = computeSpent(state, MONTH);
-    assert.equal(spent.get(C1), 600); // split ledger fans out per child
-    assert.equal(spent.get(C2), 200);
+    assert.equal(spent.get(C1) ?? 0, 0); // split children gone with the parent
+    assert.equal(spent.get(C2) ?? 0, 0);
 
-    // Resurrection (newer than the tombstone): ledger entry for that tx is
-    // dropped, live row counts once — 500 + split-ledger 100, not 1100.
+    // Resurrection (newer than the tombstone): live row counts once.
     applyTx(state, mkTx({ id: ID(1201), categoryID: C1, amountCents: 500, updatedAt: T3 }));
     assert.equal(state.transactions.has(ID(1201)), true);
     spent = computeSpent(state, MONTH);
-    assert.equal(spent.get(C1), 600);
+    assert.equal(spent.get(C1), 500);
 
     // Plain REPLACE of the live row: old amount drops out of the live sum.
     applyTx(state, mkTx({ id: ID(1201), categoryID: C1, amountCents: 650, updatedAt: T4 }));
     spent = computeSpent(state, MONTH);
-    assert.equal(spent.get(C1), 750);
+    assert.equal(spent.get(C1), 650);
 
-    // System rows record no expunged spent.
+    // System rows never counted, deleted or not.
     applyTx(state, mkTx({ id: ID(1203), categoryID: C1, amountCents: 999, isOpeningBalance: true }));
     apply(state, MONTH, { kind: 'deleteTransaction', id: ID(1203), at: T4 });
-    assert.equal(state.expungedSpentByTx.has(ID(1203)), false);
-    assert.equal(computeSpent(state, MONTH).get(C1), 750);
+    assert.equal(computeSpent(state, MONTH).get(C1), 650);
   });
 
   it('closed-month parking: month-scoped ops park while closed and replay on reopen (deferred queue)', () => {
