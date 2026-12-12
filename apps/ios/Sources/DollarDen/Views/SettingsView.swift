@@ -249,12 +249,10 @@ public struct SettingsView: View {
             .font(.footnote)
             .foregroundStyle(.secondary)
         }
-        // Lane F trust: daily log-expenses nudge (default OFF, soft-ask) and
-        // the opt-in Face ID / passcode app lock (default OFF). Clustered
-        // with Sync/Devices above Export/About: these protect and describe
-        // this device, so they belong with the device sections, not after
+        // Lane F trust: the opt-in Face ID / passcode app lock (default
+        // OFF). Clustered with Sync/Devices above Export/About: it protects
+        // this device, so it belongs with the device sections, not after
         // the About footer.
-        RemindersSection()
         AppLockSection(store: appLock)
         // On-device CSV safety valve: the ledger + envelope plan as plain
         // files via the share sheet. Nothing uploads — staging writes temp

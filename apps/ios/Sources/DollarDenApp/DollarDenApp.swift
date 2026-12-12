@@ -7,6 +7,7 @@
 #endif
 import Foundation
 import SwiftUI
+import UserNotifications
 
 #if canImport(CryptoKit)
   import CryptoKit
@@ -277,11 +278,20 @@ public struct DollarDenApp: App {
   /// replay deferred, and mark ready. A first-mint failure throws: the UI
   /// stays unready with a retry instead of opening `__signedOut` for edits.
   @MainActor private func boot() async {
-    // Lane F reminders reconcile first (idempotent, identity-independent):
-    // a failed identity mint below must not skip re-arming/cancelling the
-    // daily nudge. Off stays off: a disabled setting cancels strays.
-    ReminderSettings.reconcile(
-      scheduler: ReminderSettings.makeDefaultScheduler())
+    // One-time cleanup for the removed daily-log nudge: cancel any pending
+    // request scheduled by earlier versions and drop its persisted
+    // settings, so opted-in installs don't keep receiving it. Idempotent:
+    // removing an absent request/key is a no-op.
+    UNUserNotificationCenter.current().removePendingNotificationRequests(
+      withIdentifiers: ["den.dollar.reminder.daily-log"])
+    for key in [
+      "den.dollar.reminders.enabled",
+      "den.dollar.reminders.hour",
+      "den.dollar.reminders.minute",
+      "den.dollar.reminders.softAsked",
+    ] {
+      UserDefaults.standard.removeObject(forKey: key)
+    }
     do {
       let id = try Self.ensureLocalIdentity()
       identityError = nil
@@ -336,10 +346,6 @@ public struct DollarDenApp: App {
       // harness launch on the LockScreen.
       for key in [
         AppLock.enabledKey,
-        ReminderSettings.enabledKey,
-        ReminderSettings.hourKey,
-        ReminderSettings.minuteKey,
-        ReminderSettings.softAskedKey,
       ] {
         UserDefaults.standard.removeObject(forKey: key)
       }
@@ -429,10 +435,6 @@ public struct DollarDenApp: App {
     // into the app lock would land harness launches on the LockScreen.
     for key in [
       AppLock.enabledKey,
-      ReminderSettings.enabledKey,
-      ReminderSettings.hourKey,
-      ReminderSettings.minuteKey,
-      ReminderSettings.softAskedKey,
     ] {
       UserDefaults.standard.removeObject(forKey: key)
     }
@@ -540,8 +542,6 @@ public struct DollarDenApp: App {
         // and rebuild the budget store if the month changed.
         guard newPhase == .active else { return }
         appLock.refresh()
-        ReminderSettings.reconcile(
-          scheduler: ReminderSettings.makeDefaultScheduler())
         let current = MonthKey.current
         if current != monthKey {
           rebuild(accountID: householdID.isEmpty ? nil : householdID, monthKey: current)
