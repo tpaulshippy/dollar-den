@@ -1,0 +1,16 @@
+apps/ios/Sources/DollarDenApp/DollarDenApp.swift
+  h_6bbd00fe0a456a 10-12,283-294,355,440
+sites/marketing/scripts/build.mjs
+  h_6bbd00fe0a456a 127-128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "27caa64909e47dbc7da9c35b4ef10ee123a4accc",
+  "prompts": {},
+  "humans": {
+    "h_6bbd00fe0a456a": {
+      "author": "Paul Shippy <pshippy@gmail.com>"
+    }
+  }
+}
