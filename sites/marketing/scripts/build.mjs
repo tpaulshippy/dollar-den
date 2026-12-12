@@ -124,8 +124,8 @@ for (const [name, { html, canonical }] of Object.entries(pages)) {
 check("support: For app reviewers section", support.includes("For app reviewers"));
 check("support: no login required", /no account/i.test(support) && /opens straight to your budget/i.test(support));
 check("support: backend health URL", support.includes("https://dollarden.app/api/health"));
-check("support: offline + import + export/delete",
-  /offline/i.test(support) && /import/i.test(support) && /tombstone/.test(support));
+check("support: offline + import + export/delete + device lock",
+  /offline/i.test(support) && /import/i.test(support) && /tombstone/.test(support) && /device lock/i.test(support));
 check("support: one-time 24h server code mentioned", /one-time server code/.test(support) && /24 hours/.test(support));
 
 // Privacy page coverage
