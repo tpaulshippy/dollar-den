@@ -10,7 +10,7 @@
 	     ID used to authenticate sync requests (linked, no tracking), and
 	     financial info (budgets/transactions the user enters, synced to
 	     their shim). Data that never leaves the device (imported statements
-	     and photos, beginner name, reminder settings, Face ID state) is
+	     and photos, beginner name, Face ID state) is
 	     not collected. Keep this in step with the App Privacy labels in
 	     App Store Connect (see SUBMISSION.md). -->
 	<key>NSPrivacyTracking</key>

@@ -95,7 +95,7 @@
         <li><strong>Delete in the app.</strong> Deleting a record removes it from your devices and records a tombstone — a deletion marker — that propagates to the server and your other devices on sync, so the record stays deleted everywhere. The tombstone marker, with its ciphertext, is retained on the server so the deletion does not resurrect. There is no household-wide deletion endpoint, so server-held copies are removed record by record as you delete them in the app.</li>
         <li><strong>Remove a device.</strong> Revoke an enrolled device&rsquo;s key so it can no longer write to the household. (Reads are based on the household hash capability, so revoking a device stops its writes; the invite code still never expires and is not rotated by revocation.)</li>
         <li><strong>Stay local.</strong> Use Dollar Den entirely on-device and never sync, in which case no budget data ever leaves your devices.</li>
-        <li><strong>Optional protections.</strong> The device lock (Face ID, Touch ID, or device passcode — it gates the app&rsquo;s screen only) and the daily reminder are both opt-in and off by default; enable either in the app&rsquo;s settings.</li>
+        <li><strong>Optional protections.</strong> The device lock (Face ID, Touch ID, or device passcode — it gates the app&rsquo;s screen only) is opt-in and off by default; enable it in the app&rsquo;s settings.</li>
         <li><strong>Help with devices and records.</strong> Write to <a href="mailto:support@dollarden.app">support@dollarden.app</a> for help revoking devices or deleting records in your household.</li>
       </ul>
 

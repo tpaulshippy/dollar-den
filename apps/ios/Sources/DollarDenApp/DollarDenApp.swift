@@ -7,6 +7,9 @@
 #endif
 import Foundation
 import SwiftUI
+#if canImport(UserNotifications)
+  import UserNotifications
+#endif
 
 #if canImport(CryptoKit)
   import CryptoKit
@@ -277,11 +280,26 @@ public struct DollarDenApp: App {
   /// replay deferred, and mark ready. A first-mint failure throws: the UI
   /// stays unready with a retry instead of opening `__signedOut` for edits.
   @MainActor private func boot() async {
-    // Lane F reminders reconcile first (idempotent, identity-independent):
-    // a failed identity mint below must not skip re-arming/cancelling the
-    // daily nudge. Off stays off: a disabled setting cancels strays.
-    ReminderSettings.reconcile(
-      scheduler: ReminderSettings.makeDefaultScheduler())
+    // Idempotent cleanup for the removed daily-log nudge (runs every
+    // launch; absent request/keys are no-ops): cancel any pending or
+    // delivered copy scheduled by earlier versions and drop its persisted
+    // settings, so opted-in installs stay stopped. The identifiers are
+    // the former ReminderSettings.requestID / *.Key constants, now
+    // literals since the type is gone.
+    #if canImport(UserNotifications)
+      UNUserNotificationCenter.current().removePendingNotificationRequests(
+        withIdentifiers: ["den.dollar.reminder.daily-log"])
+      UNUserNotificationCenter.current().removeDeliveredNotifications(
+        withIdentifiers: ["den.dollar.reminder.daily-log"])
+    #endif
+    for key in [
+      "den.dollar.reminders.enabled",
+      "den.dollar.reminders.hour",
+      "den.dollar.reminders.minute",
+      "den.dollar.reminders.softAsked",
+    ] {
+      UserDefaults.standard.removeObject(forKey: key)
+    }
     do {
       let id = try Self.ensureLocalIdentity()
       identityError = nil
@@ -334,15 +352,7 @@ public struct DollarDenApp: App {
       UserDefaults.standard.set(true, forKey: beginnerFlag)
       // Lane-F harness hygiene (mirrors the screenshot seed): never land a
       // harness launch on the LockScreen.
-      for key in [
-        AppLock.enabledKey,
-        ReminderSettings.enabledKey,
-        ReminderSettings.hourKey,
-        ReminderSettings.minuteKey,
-        ReminderSettings.softAskedKey,
-      ] {
-        UserDefaults.standard.removeObject(forKey: key)
-      }
+      UserDefaults.standard.removeObject(forKey: AppLock.enabledKey)
       UserDefaults.standard.set(true, forKey: BeginnerMode.storageKey)
       UserDefaults.standard.set(true, forKey: BeginnerMode.initializedKey)
       UserDefaults.standard.set("Alex", forKey: BeginnerMode.nameKey)
@@ -427,15 +437,7 @@ public struct DollarDenApp: App {
     }
     // Lane-F harness hygiene: a simulator whose defaults already opted
     // into the app lock would land harness launches on the LockScreen.
-    for key in [
-      AppLock.enabledKey,
-      ReminderSettings.enabledKey,
-      ReminderSettings.hourKey,
-      ReminderSettings.minuteKey,
-      ReminderSettings.softAskedKey,
-    ] {
-      UserDefaults.standard.removeObject(forKey: key)
-    }
+    UserDefaults.standard.removeObject(forKey: AppLock.enabledKey)
     // Harness hygiene: a sim previously launched with `dd-beginner-seed`
     // must not land screenshot-seed launches on BeginnerHome (which
     // ignores `initialTab`). Erase between harness modes.
@@ -540,8 +542,6 @@ public struct DollarDenApp: App {
         // and rebuild the budget store if the month changed.
         guard newPhase == .active else { return }
         appLock.refresh()
-        ReminderSettings.reconcile(
-          scheduler: ReminderSettings.makeDefaultScheduler())
         let current = MonthKey.current
         if current != monthKey {
           rebuild(accountID: householdID.isEmpty ? nil : householdID, monthKey: current)
