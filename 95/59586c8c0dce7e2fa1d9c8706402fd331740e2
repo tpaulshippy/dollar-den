@@ -1,0 +1,26 @@
+apps/ios/Config/PrivacyInfo.xcprivacy
+  h_6bbd00fe0a456a 13
+apps/ios/Sources/DollarDen/Views/SettingsView.swift
+  h_6bbd00fe0a456a 252-254
+apps/ios/Sources/DollarDenApp/DollarDenApp.swift
+  h_6bbd00fe0a456a 10,281-294
+sites/marketing/public/index.html
+  h_6bbd00fe0a456a 130,214-215
+sites/marketing/public/privacy.html
+  h_6bbd00fe0a456a 98
+sites/marketing/public/support.html
+  h_6bbd00fe0a456a 7
+sites/marketing/scripts/build.mjs
+  h_6bbd00fe0a456a 127-128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9559586c8c0dce7e2fa1d9c8706402fd331740e2",
+  "prompts": {},
+  "humans": {
+    "h_6bbd00fe0a456a": {
+      "author": "Paul Shippy <pshippy@gmail.com>"
+    }
+  }
+}
